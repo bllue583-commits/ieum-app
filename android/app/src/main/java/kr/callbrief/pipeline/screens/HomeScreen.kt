@@ -454,6 +454,23 @@ internal object CallCardAsk {
         p.edit().putBoolean(CARD_REQUIRED,fresh).apply()
         return fresh
     }
+    /** v4.9 r30-3: the line under the call card group when Android 16 or later says this app's Live Updates are off. */
+    const val PROMOTE_OFF="통화 중 맨 윗줄 표시가 꺼져 있어요. 켜면 통화 화면 맨 위에 작은 표시가 남아요."
+    /** v4.9 r30-3: (API 36 or later, [android.app.NotificationManager.canPostPromotedNotifications]: null when not read). Test hook. */
+    @androidx.annotation.VisibleForTesting @Volatile internal var promoteHook:((android.content.Context)->Pair<Boolean,Boolean?>)?=null
+    /** v4.9 r30-3: the line shows only on API 36 or later with the promotion read as off (not when on or not read). */
+    fun promoteOff(c:android.content.Context):Boolean {
+        val (api36,canPost)=promoteHook?.invoke(c) ?: Pair(android.os.Build.VERSION.SDK_INT>=kr.callbrief.pipeline.call.CallCardOverlay.PROMOTE_SDK,
+            kr.callbrief.pipeline.call.CardStats.canPostPromoted(c))
+        return api36 && canPost==false
+    }
+    /** v4.9 r30-3: this app's Live Update switch (`Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS`, API 36), else this
+     * app's notification settings. */
+    fun openPromotionSettings(a:android.app.Activity) {
+        val ok=android.os.Build.VERSION.SDK_INT>=android.os.Build.VERSION_CODES.BAKLAVA && runCatching {
+            a.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,a.packageName)) }.isSuccess
+        if(!ok) runCatching { a.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,a.packageName)) }
+    }
     /** "다른 앱 위에 표시" for this app, else the list of all apps. */
     fun openOverlaySettings(a:android.app.Activity) {
         runCatching { a.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:${a.packageName}"))) }

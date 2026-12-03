@@ -726,6 +726,11 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
             CallUi.BODY,overlay,if(overlay) CallUi.OK else CallUi.INK).apply { tag="card_overlay_state" })
         // v4.3 r24-1 (DESIGN_V8 6-3): during a call the phone may not let the card be drawn; then the notice is the card.
         body.addView(aside("카드를 그릴 수 없는 통화에서는 같은 내용을 알림으로 보여 드려요.").apply { tag="card_notice_note" })
+        // v4.9 r30-3: Android 16's Live Update for that notice turned off for this app: one line and the way to the switch.
+        if(CallCardAsk.promoteOff(a)) {
+            body.addView(aside(CallCardAsk.PROMOTE_OFF).apply { tag="card_promote_note";setPadding(0,CallUi.dp(a,8),0,0) })
+            body.addView(button("맨 윗줄 표시 켜기") { CallCardAsk.openPromotionSettings(a) }.apply { tag="card_promote_allow" })
+        }
         if(!overlay) body.addView(button("카드 보기 허용") { CallCardAsk.openOverlaySettings(a) }.apply { tag="card_overlay_allow" })
         body.addView(CallUi.divider(a))
         body.addView(switchRow("card_incoming_switch",s.optBoolean(PipelineSettingsKeys.CARD_INCOMING,true),PipelineSettingsKeys.CARD_INCOMING) { "전화 올 때" })
