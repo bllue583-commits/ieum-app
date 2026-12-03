@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v4.9 r30-1: the call card's notice may be a Live Update on Android 16 (normal, not asked at run time). -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Text messages are read on the phone; the analysis keeps work ones and drops personal ones. -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <!-- The call log is matched with the recordings on the phone (number, direction, calls without a recording). -->

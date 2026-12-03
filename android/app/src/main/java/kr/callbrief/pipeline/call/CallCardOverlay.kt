@@ -675,7 +675,7 @@ internal object CallCardOverlay {
         val title=data.noticeTitle()
         val big=Notification.BigTextStyle().setBigContentTitle(title).bigText(data.noticeBody().joinToString("\n"))
         data.noticeSummary()?.let { big.setSummaryText(it) }
-        return Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setColor(accent(c)).setOnlyAlertOnce(alertOnce)
+        val b=Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setColor(accent(c)).setOnlyAlertOnce(alertOnce)
             .setContentTitle(title).setContentText(data.noticeText())
             .setStyle(big)
             // Kept: no Samsung paper says how it treats a call-category notice of another app during a call (DESIGN_V8 6-3, r24-1).
@@ -683,7 +683,36 @@ internal object CallCardOverlay {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(tapIntent(c,data))
             .setPublicVersion(publicNotice(c,data,lockDetail(c)))
-            .build()
+        // v4.9 r30-1: on Android 16 the notice asks to be a Live Update (the status bar's chip, the top of the shade). What it
+        // asks with already meets the rules (big text, ongoing, a title, not colorized, no group, no custom view, a high
+        // channel); the system decides.
+        if(promotes(sdk())) {
+            b.addExtras(android.os.Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING,true) })
+            // The chip's words: an API 36 method (the host runs an older SDK: the words are [chipText]'s, tested there).
+            if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.BAKLAVA) chipText(data)?.let { b.setShortCriticalText(it) }
+        }
+        return b.build()
+    }
+    /** v4.9 r30-1: Android 16 (API 36, [Build.VERSION_CODES.BAKLAVA]) and later ask for the promotion; earlier ones as before. */
+    const val PROMOTE_SDK=36
+    /** v4.9 r30-1: `Notification.EXTRA_REQUEST_PROMOTED_ONGOING` ("Added in version 36.1", so not in the compile SDK's
+     * android.jar 36; the reference's constant value). The same as `Builder.setRequestPromotedOngoing(true)`. */
+    const val EXTRA_REQUEST_PROMOTED_ONGOING="android.requestPromotedOngoing"
+    /** The SDK the notice is built for. Replaceable in host tests (the host's SDK is older than 36). */
+    @Volatile internal var sdk:()->Int={ Build.VERSION.SDK_INT }
+    internal fun promotes(sdk:Int):Boolean = sdk>=PROMOTE_SDK
+    /** v4.9 r30-1: the chip's words (6 letters at most: the chip shows fewer than 7 whole, facts only): the open check items
+     * ("할 일 3건"; from 10 without the space, "할일 12건", past 99 "할일 99+"), else today's call with
+     * this number not sorted out yet ("오늘 통화"), else none (the icon alone). */
+    internal fun chipText(data:CallCardView.Content):String? {
+        val open=if(data.unknown) 0 else data.noticeTasks.size+data.noticeMore
+        return when {
+            open>99 -> "할일 99+"
+            open>9 -> "할일 ${open}건"
+            open>0 -> "할 일 ${open}건"
+            data.repeat!=null -> "오늘 통화"
+            else -> null
+        }
     }
     /** r24 review 6: the action of the notice's tap ([tapIntent]). */
     const val TAP_ACTION="kr.callbrief.CALL_CARD"
@@ -824,5 +853,6 @@ internal object CallCardOverlay {
         exitRead=null;exitDone=false;noticeCheck=defaultNoticeCheck;onNotice={ c -> CardStats.noticeShown(c) };onNoticeAgain={ c,ms,late -> CardStats.noticeAgain(c,ms,late) };posted={}
         post={ m,tag,id,n -> m.notify(tag,id,n) };displayOn=defaultDisplayOn;watchDisplay=defaultWatchDisplay;channelLoud={ c -> loud(c.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL)) };onFallbackSeen={ c -> CardStats.fallbackSeen(c) }
         repeatInfo={ c,k -> RepeatCalls.forCall(c,k) };onRepeatShown={ c -> CardStats.repeatShown(c) }
+        sdk={ Build.VERSION.SDK_INT }
     }
 }
