@@ -35,7 +35,7 @@ class R30PromoteSettingsTest:ProtectedTextHostTestBase() {
     @Test fun theLineOnlyWhenApi36SaysOff() {
         val a=open(true,false)
         assertEquals(CallCardAsk.PROMOTE_OFF,tag<TextView>(a,"card_promote_note")!!.text.toString())
-        assertEquals("통화 중 맨 윗줄 표시가 꺼져 있어요. 켜면 통화 화면 맨 위에 작은 표시가 남아요.",CallCardAsk.PROMOTE_OFF)
+        assertEquals("통화 중 맨 윗줄 표시가 꺼져 있어요. 켜면 통화 중 화면 맨 위에 작은 표시가 뜰 수 있어요.",CallCardAsk.PROMOTE_OFF)
         val b=tag<TextView>(a,"card_promote_allow")!!
         assertEquals("맨 윗줄 표시 켜기",b.text.toString())
         // Below API 36 on the host: the app's notification settings.

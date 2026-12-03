@@ -455,7 +455,7 @@ internal object CallCardAsk {
         return fresh
     }
     /** v4.9 r30-3: the line under the call card group when Android 16 or later says this app's Live Updates are off. */
-    const val PROMOTE_OFF="통화 중 맨 윗줄 표시가 꺼져 있어요. 켜면 통화 화면 맨 위에 작은 표시가 남아요."
+    const val PROMOTE_OFF="통화 중 맨 윗줄 표시가 꺼져 있어요. 켜면 통화 중 화면 맨 위에 작은 표시가 뜰 수 있어요."
     /** v4.9 r30-3: (API 36 or later, [android.app.NotificationManager.canPostPromotedNotifications]: null when not read). Test hook. */
     @androidx.annotation.VisibleForTesting @Volatile internal var promoteHook:((android.content.Context)->Pair<Boolean,Boolean?>)?=null
     /** v4.9 r30-3: the line shows only on API 36 or later with the promotion read as off (not when on or not read). */
