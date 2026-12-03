@@ -288,6 +288,15 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(titles(phone=phone(callCard=seen(fallback=1))),
                          titles(phone=phone(callCard=seen(fallback=1, noticeAgain=1, noticeAgainMs=1000))))
 
+    def test_call_card_promote_keys_r30(self):
+        # v4.9 r30-2: callCard.promote and today's promoteAsked/promoted are optional and open no issue by themselves.
+        seen = lambda promote, **t: {"day": 20261203, "recent": [], "promote": promote, "today": dict({"drawn": 5}, **t)}
+        for p in ({"api36": True, "canPost": None, "asked": 4, "promoted": 0}, {"api36": False, "canPost": False, "asked": 0, "promoted": 0},
+                  None, "x", {"api36": "yes", "asked": "4"}):
+            self.assertEqual([], titles(phone=phone(callCard=seen(p, promoteAsked=4, promoted=0))))
+            self.assertEqual(titles(phone=phone(callCard=seen(None, fallback=1))),
+                             titles(phone=phone(callCard=seen(p, fallback=1, promoteAsked=1, promoted=1))))
+
     def test_call_card_a_notice_that_showed_is_no_issue_r24(self):
         # r24 review 2: a notice instead of the card is fine; only a call where neither showed opens the issue.
         seen = lambda **t: {"day": 20261121, "recent": [], "today": dict({"drawn": 0}, **t)}

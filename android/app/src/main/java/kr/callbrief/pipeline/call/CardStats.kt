@@ -60,13 +60,19 @@ internal object CardStats {
     /** Every count the heartbeat carries (zeros when missing). */
     val KINDS=listOf(CALLS,SHOWN,SHOWN_OUTGOING,ELIGIBLE_OUTGOING,NO_CARD,THIN,NO_NUMBER,NO_NUMBER_IN,NO_NUMBER_OUT,NO_ROLE,
         IGNORED,OFF,LOCKED,COLD,FGS_REFUSED,NO_PERMISSION,NO_NOTIFY,EXPANDED,CLOSED_UNDER_2S,DRAWN,FALLBACK,HIDDEN,UNCONFIRMED,RETRIED,
-        FLIP_CALLS,DENIED_AT_START,DENIED_AT_END,FALLBACK_SHOWN,FALLBACK_MUTED,NOTICE_TAPS,FALLBACK_SEEN,REPEAT_TODAY,REPEAT_PENDING,REPEAT_SHOWN,REPEAT_FACT,NOTICE_AGAIN,NOTICE_AGAIN_LATE)
+        FLIP_CALLS,DENIED_AT_START,DENIED_AT_END,FALLBACK_SHOWN,FALLBACK_MUTED,NOTICE_TAPS,FALLBACK_SEEN,REPEAT_TODAY,REPEAT_PENDING,REPEAT_SHOWN,REPEAT_FACT,NOTICE_AGAIN,NOTICE_AGAIN_LATE,
+        PROMOTE_ASKED,PROMOTED)
     /** v4.8 r29-2: calls coming in whose notice (the card not drawn) alerted once more after the answer
      * ([CallCardOverlay.NOTICE_AGAIN_MS], [noticeAgain]); today's time from the answer (OFFHOOK) to it, the median in ms (the
      * heartbeat's `today.noticeAgainMs`; kept as `today.noticeAgainSamples`, never sent). */
     /** v4.8 r29-4: of [NOTICE_AGAIN], the calls whose alert waited for the display to come on (the phone taken from the ear). */
     const val NOTICE_AGAIN_LATE="noticeAgainLate"
     const val NOTICE_AGAIN="noticeAgain";const val NOTICE_AGAIN_MS="noticeAgainMs";const val NOTICE_AGAIN_SAMPLES="noticeAgainSamples"
+    /** v4.9 r30-2 (once per call each): calls whose card notice asked to be a Live Update (Android 16,
+     * [CallCardOverlay.EXTRA_REQUEST_PROMOTED_ONGOING]); of those, calls whose notice was found with
+     * [android.app.Notification.FLAG_PROMOTED_ONGOING] a second after it was posted (the system made it one: the chip). The
+     * heartbeat's `callCard.promote` {api36, canPost, asked, promoted} ([heartbeat]) carries today's. */
+    const val PROMOTE_ASKED="promoteAsked";const val PROMOTED="promoted";const val PROMOTE="promote"
     /** v4.7 r28-2 (once per call, never for an ignored one): calls with a number already called today ([REPEAT_TODAY]); of those,
      * calls whose card was due with today's "정리 중이에요" line ([REPEAT_PENDING], [RepeatCalls]); r28-3: calls whose card was due
      * with the line of the facts only ("오늘 09:12 통화(3분)", [REPEAT_FACT]); calls where either line went up in the card's window
@@ -281,6 +287,14 @@ internal object CardStats {
     }
     /** v4.3 r24-1: the app was opened by a tap on the card's notice ([kr.callbrief.pipeline.MainActivity]). */
     fun fallbackSeen(context:Context) { write(context,mapOf(FALLBACK_SEEN to 1),null) }
+    /** v4.9 r30-2: this call's notice asked to be a Live Update ([CallCardOverlay], once per call). */
+    fun promoteAsked(context:Context) { write(context,mapOf(PROMOTE_ASKED to 1),null) }
+    /** v4.9 r30-2: this call's notice was found promoted ([CallCardOverlay], once per call). */
+    fun promoted(context:Context) { write(context,mapOf(PROMOTED to 1),null) }
+    /** v4.9 r30-2: [android.app.NotificationManager.canPostPromotedNotifications] now (API 36; the person may turn it off in
+     * the app's notification settings); null below API 36 or when it cannot be read. */
+    fun canPostPromoted(c:Context):Boolean? = if(android.os.Build.VERSION.SDK_INT<android.os.Build.VERSION_CODES.BAKLAVA) null else
+        runCatching { c.getSystemService(NotificationManager::class.java)?.canPostPromotedNotifications() }.getOrNull()
     fun noticeTap(context:Context) { write(context,mapOf(NOTICE_TAPS to 1),null) }
     /** Every call state the service sees ([CallCardService.follow]), with its verdict [reason]: [CallCardService.SHOW],
      * [NO_NUMBER], [NO_CARD], [CallCardService.IGNORED], [CallCardService.OFF], [CallCardService.WAITING] or null. IDLE ends the
@@ -470,7 +484,7 @@ internal object CardStats {
      * so a quiet day closes the watchdog's issue), `ringToCardMs`, `ringToCardMsCold`, `cardOpenMs` and (v3.6.1) `recent`, the
      * newest [RECENT] calls ([entry], oldest first). Null before this
      * version saw any call. [now] null: the day as stored. */
-    fun heartbeat(s:JSONObject,now:Long?=null,installedMs:Long?=null):JSONObject? {
+    fun heartbeat(s:JSONObject,now:Long?=null,installedMs:Long?=null,api36:Boolean=false,canPost:Boolean?=null):JSONObject? {
         val st=read(s)
         if(KINDS.none { st.has(it) }) return null
         val stored=st.optInt("day",0);val day=now?.let(::day) ?: stored
@@ -485,8 +499,14 @@ internal object CardStats {
         out.put("ringToCardMs",summary(numbers(st.optJSONArray("ring")))).put("ringToCardMsCold",summary(numbers(st.optJSONArray("ringCold"))))
         (st.opt("cardOpenMs") as? Number)?.toLong()?.let { out.put("cardOpenMs",it) }
         out.put("recent",JSONArray(recent(st.optJSONArray("recent")).takeLast(RECENT)))
+        out.put(PROMOTE,promote(t,api36,canPost))
         return out
     }
+
+    /** v4.9 r30-2: `callCard.promote`: Android 16 or later ([api36]), the promotion allowed now ([canPost], null when not
+     * read), and today's calls that asked ([PROMOTE_ASKED]) and were promoted ([PROMOTED]). */
+    internal fun promote(today:JSONObject,api36:Boolean,canPost:Boolean?):JSONObject = JSONObject().put("api36",api36)
+        .put("canPost",canPost ?: JSONObject.NULL).put("asked",today.optInt(PROMOTE_ASKED,0)).put("promoted",today.optInt(PROMOTED,0))
 
     /** Host tests: back to the start. */
     internal fun resetForHost() {

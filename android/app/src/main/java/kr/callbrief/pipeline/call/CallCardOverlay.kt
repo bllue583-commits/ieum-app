@@ -328,11 +328,16 @@ internal object CallCardOverlay {
     private var noticeTold=false
     /** r24 review 5: this call was not drawn (a fallback or unconfirmed verdict) and its notice was found up: counted once as
      * [CardStats.FALLBACK_SEEN]. One object per call, so a check that comes back after the call ended still counts for it. */
-    private class Seen { var notDrawn=false;var noticeFound=false;var told=false }
+    private class Seen { var notDrawn=false;var noticeFound=false;var told=false
+        /** v4.9 r30-2: this call's notice asked to be a Live Update ([CardStats.PROMOTE_ASKED]); it was found promoted ([CardStats.PROMOTED]). */
+        var asked=false;var promoted=false }
     private var seen=Seen()
     private fun seenNow(c:Context,s:Seen) { if(s.notDrawn && s.noticeFound && !s.told) { s.told=true;worker.execute { runCatching { onFallbackSeen(c) }.onFailure(::warn) } } }
     /** r24 review 5: a call not drawn whose notice was seen. Replaceable in host tests. */
     @Volatile internal var onFallbackSeen:(Context)->Unit={ c -> CardStats.fallbackSeen(c) }
+    /** v4.9 r30-2: a call whose notice asked to be a Live Update; one whose notice was found promoted. Replaceable in host tests. */
+    @Volatile internal var onPromoteAsked:(Context)->Unit={ c -> CardStats.promoteAsked(c) }
+    @Volatile internal var onPromoted:(Context)->Unit={ c -> CardStats.promoted(c) }
 
     private fun showNow(c:Context,phoneKey:String?,to:CallSession.State) {
         app=c
@@ -685,7 +690,7 @@ internal object CallCardOverlay {
             .setPublicVersion(publicNotice(c,data,lockDetail(c)))
         // v4.9 r30-1: on Android 16 the notice asks to be a Live Update (the status bar's chip, the top of the shade). What it
         // asks with already meets the rules (big text, ongoing, a title, not colorized, no group, no custom view, a high
-        // channel); the system decides.
+        // channel); the system decides ([Notification.FLAG_PROMOTED_ONGOING], read in [promotedCheck]).
         if(promotes(sdk())) {
             b.addExtras(android.os.Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING,true) })
             // The chip's words: an API 36 method (the host runs an older SDK: the words are [chipText]'s, tested there).
@@ -714,6 +719,8 @@ internal object CallCardOverlay {
             else -> null
         }
     }
+    /** v4.9 r30-2: the system made this notice a Live Update (its flags as posted). */
+    internal fun promoted(flags:Int):Boolean = flags and Notification.FLAG_PROMOTED_ONGOING!=0
     /** r24 review 6: the action of the notice's tap ([tapIntent]). */
     const val TAP_ACTION="kr.callbrief.CALL_CARD"
     /** v4.3 r24-1: the app's accent (light set: the notice shade is the phone's own). */
@@ -764,7 +771,14 @@ internal object CallCardOverlay {
             if(!noticeTold) { noticeTold=true;worker.execute { runCatching { onNotice(c) }.onFailure(::warn) } }
             // v4.1 r22-2: a second later, whether the notice is really up and whether it could be heard (counts only).
             val merged=noticeMerged;val s=seen
-            main.postDelayed({ worker.execute { runCatching { if(noticeCheck(c,merged)) main.post { s.noticeFound=true;seenNow(c,s) } }.onFailure(::warn) } },NOTICE_CHECK_MS)
+            // v4.9 r30-2: a notice that asked to be a Live Update ([buildNotice]): counted once per call, and whether the
+            // system made it one is read in the same check (the flag as the notice is now up).
+            val asked=promotes(sdk())
+            if(asked && !s.asked) { s.asked=true;worker.execute { runCatching { onPromoteAsked(c) }.onFailure(::warn) } }
+            main.postDelayed({ worker.execute {
+                runCatching { if(noticeCheck(c,merged)) main.post { s.noticeFound=true;seenNow(c,s) } }.onFailure(::warn)
+                if(asked) runCatching { if(promotedCheck(c,merged)) main.post { if(!s.promoted) { s.promoted=true;worker.execute { runCatching { onPromoted(c) }.onFailure(::warn) } } } }.onFailure(::warn)
+            } },NOTICE_CHECK_MS)
             true
         }.onFailure(::warn).getOrDefault(false)
     }
@@ -782,6 +796,14 @@ internal object CallCardOverlay {
     }
     /** Returns whether the notice was found up (r24 review 5). */
     @Volatile internal var noticeCheck:(Context,Boolean)->Boolean=defaultNoticeCheck
+    /** v4.9 r30-2: the card's notice (in the slot it was posted to, [merged]: the service's) is up with
+     * [Notification.FLAG_PROMOTED_ONGOING] set by the system. Nothing is changed. Replaceable in host tests. */
+    private val defaultPromotedCheck:(Context,Boolean)->Boolean={ c,merged ->
+        c.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.firstOrNull { if(merged) it.id==CallCardService.NOTIFICATION_ID && it.tag==null else it.id==NOTICE_ID && it.tag==NOTICE_TAG }
+            ?.let { it.notification.channelId==CHANNEL && promoted(it.notification.flags) }==true
+    }
+    @Volatile internal var promotedCheck:(Context,Boolean)->Boolean=defaultPromotedCheck
     private fun cancelNotice(c:Context) {
         runCatching {
             val m=c.getSystemService(NotificationManager::class.java) ?: return@runCatching
@@ -853,6 +875,6 @@ internal object CallCardOverlay {
         exitRead=null;exitDone=false;noticeCheck=defaultNoticeCheck;onNotice={ c -> CardStats.noticeShown(c) };onNoticeAgain={ c,ms,late -> CardStats.noticeAgain(c,ms,late) };posted={}
         post={ m,tag,id,n -> m.notify(tag,id,n) };displayOn=defaultDisplayOn;watchDisplay=defaultWatchDisplay;channelLoud={ c -> loud(c.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL)) };onFallbackSeen={ c -> CardStats.fallbackSeen(c) }
         repeatInfo={ c,k -> RepeatCalls.forCall(c,k) };onRepeatShown={ c -> CardStats.repeatShown(c) }
-        sdk={ Build.VERSION.SDK_INT }
+        sdk={ Build.VERSION.SDK_INT };promotedCheck=defaultPromotedCheck;onPromoteAsked={ c -> CardStats.promoteAsked(c) };onPromoted={ c -> CardStats.promoted(c) }
     }
 }

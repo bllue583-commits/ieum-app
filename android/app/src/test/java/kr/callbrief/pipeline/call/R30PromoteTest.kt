@@ -6,10 +6,14 @@ import android.os.Looper
 import android.telephony.TelephonyManager
 import android.view.WindowManager
 import kr.callbrief.ProtectedTextHostTestBase
+import kr.callbrief.SecureSettings
 import kr.callbrief.ShadowTextAtomicFile
 import kr.callbrief.ShadowTextKeys
 import kr.callbrief.pipeline.ContactCard
 import kr.callbrief.pipeline.ContactCards
+import kr.callbrief.pipeline.PhoneStatus
+import kr.callbrief.pipeline.PipelineSettingsKeys
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -25,9 +29,9 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import java.time.Duration
 
-/** v4.9 r30-1: on Android 16 (API 36) the card's notice asks to be a Live Update (the status bar's chip) with the
- * chip's words; below it nothing changes. The rest of the notice is the same, and it goes with the call (either slot).
- * The host runs SDK 35: the SDK is given ([CallCardOverlay.sdk]).
+/** v4.9 r30-1, r30-2: on Android 16 (API 36) the card's notice asks to be a Live Update (the status bar's chip) with the
+ * chip's words; below it nothing changes. The rest of the notice is the same, it goes with the call (either slot), and the
+ * phone counts the calls that asked and the ones the system promoted. The host runs SDK 35: the SDK is given ([CallCardOverlay.sdk]).
  * Generated numbers, names and cards only. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],qualifiers="w360dp-h800dp-xxhdpi",shadows=[ShadowTextKeys::class,ShadowTextKeys.ExistingApprovedSettings::class,ShadowTextAtomicFile::class])
@@ -43,6 +47,8 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
     private val now=System.currentTimeMillis()
     private val day=86_400_000L
     private val posts=mutableListOf<Notification>()
+    private var asked=0;private var promoted=0
+    private var systemPromotes=true
 
     private fun card()=ContactCard(key,listOf(ContactCard.Person("pe_3","나은솔","주임",false)),ContactCard.Company("co_3","마바상사","자재"),now-2*day,"in",
         listOf(ContactCard.Recent(now-2*day,"통화","철근은 목요일에 들어와요.")),
@@ -59,6 +65,8 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
         CallCardOverlay.noticeCheck={ _,_ -> true };CallCardOverlay.onFallbackSeen={};CallCardOverlay.onNoticeAgain={ _,_,_ -> }
         CallCardOverlay.displayOn={ true };CallCardOverlay.channelLoud={ false }
         CallCardOverlay.posted={ n -> synchronized(posts) { posts+=n } }
+        CallCardOverlay.promotedCheck={ _,_ -> systemPromotes }
+        CallCardOverlay.onPromoteAsked={ synchronized(posts) { asked++ } };CallCardOverlay.onPromoted={ synchronized(posts) { promoted++ } }
         shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         ContactCards.shutdown();ContactCards.clearPending()
         ContactCards.write(app,mapOf(key to card()),replaceAll=true)
@@ -101,10 +109,25 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
         idle()
     }
 
-    @Test fun api35NothingAsked() {
+    @Test fun api35NothingAskedNothingCounted() {
         CallCardOverlay.sdk={ 35 }
         ring();settle(50);answer();settle(CallCardOverlay.NOTICE_CHECK_MS*2)
         assertTrue(synchronized(posts) { posts.isNotEmpty() && posts.none(::asks) })
+        assertEquals(0,asked);assertEquals(0,promoted)
+        idle()
+    }
+
+    @Test fun everyDrawingAsksAlsoTheSecondAlertAndTheCountsAreOncePerCall() {
+        CallCardOverlay.sdk={ 36 }
+        ring();settle(50);answer();settle(CallCardOverlay.NOTICE_AGAIN_MS+CallCardOverlay.NOTICE_CHECK_MS*2)
+        val all=synchronized(posts) { posts.toList() }
+        assertTrue("drawn more than once (r29's alert again too)",all.size>=3);assertTrue(all.all(::asks))
+        assertEquals("asked once per call",1,asked);assertEquals("promoted once per call",1,promoted)
+        idle()
+        // Not promoted by the system (the person or Samsung said no): asked, not promoted.
+        systemPromotes=false
+        ring();settle(50);settle(CallCardOverlay.NOTICE_CHECK_MS*2)
+        assertEquals(2,asked);assertEquals(1,promoted)
         idle()
     }
 
@@ -146,5 +169,27 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
             assertTrue("$n: $w",w.length<=6)
         }
         assertTrue(CallCardOverlay.promotes(36));assertTrue(CallCardOverlay.promotes(37));assertFalse(CallCardOverlay.promotes(35))
+        // The flag the system sets (android.jar 36: 262144).
+        assertTrue(CallCardOverlay.promoted(Notification.FLAG_ONGOING_EVENT or 262144));assertFalse(CallCardOverlay.promoted(Notification.FLAG_ONGOING_EVENT))
+    }
+
+    @Test fun heartbeatPromoteKeys() {
+        val t0=CardStats.add(JSONObject(),mapOf(CardStats.CALLS to 3,CardStats.PROMOTE_ASKED to 2,CardStats.PROMOTED to 1),now)
+        val s=JSONObject().put(PipelineSettingsKeys.CARD_STATS,t0)
+        val hb=CardStats.heartbeat(s,now,null,api36=true,canPost=true)!!
+        val p=hb.getJSONObject("promote")
+        assertTrue(p.getBoolean("api36"));assertTrue(p.getBoolean("canPost"));assertEquals(2,p.getInt("asked"));assertEquals(1,p.getInt("promoted"))
+        // Through the heartbeat's filter: numbers and yes/no; canPost not read stays null.
+        val out=PhoneStatus.callCardJson(CardStats.heartbeat(s,now,null,api36=false,canPost=null)!!).getJSONObject("promote")
+        assertFalse(out.getBoolean("api36"));assertTrue(out.has("canPost") && out.isNull("canPost"));assertEquals(2,out.getInt("asked"))
+        assertEquals(setOf("api36","canPost","asked","promoted"),out.keys().asSequence().toSet())
+        // A new day: today's counts from zero.
+        val next=CardStats.heartbeat(s,now+2*day,null,api36=true,canPost=false)!!.getJSONObject("promote")
+        assertEquals(0,next.getInt("asked"));assertEquals(0,next.getInt("promoted"));assertFalse(next.getBoolean("canPost"))
+        // Written through CardStats (once per call each, told by the card).
+        CardStats.promoteAsked(app);CardStats.promoted(app);CardStats.awaitIdle()
+        val stored=CardStats.heartbeat(SecureSettings(app).snapshot(),System.currentTimeMillis())!!.getJSONObject("promote")
+        assertEquals(1,stored.getInt("asked"));assertEquals(1,stored.getInt("promoted"))
+        assertNull("no API 36 on the host",CardStats.canPostPromoted(app))
     }
 }

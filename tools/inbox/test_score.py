@@ -217,6 +217,16 @@ class CardReachV5Test(unittest.TestCase):
         more = score.item_call_card(self.cfg3, self.window, ASOF, self.daily(dict(base, noticeAgain=6, noticeAgainLate=4, noticeAgainMs=1000)))
         self.assertEqual(plain, more)
 
+    def test_r30_promote_keys_are_optional_and_change_nothing(self):
+        # v4.9 r30-2: callCard.promote {api36, canPost, asked, promoted} and today's promoteAsked/promoted are read by nothing here.
+        base = {"calls": 10, "drawn": 2, "fallback": 8, "fallbackShown": 8, "ignored": 0, "off": 0}
+        plain = score.item_call_card(self.cfg3, self.window, ASOF, self.daily(base))
+        for canPost in (True, False, None):
+            d = self.daily(dict(base, promoteAsked=8, promoted=3))
+            for b in d.values():
+                b["callCard"]["promote"] = {"api36": True, "canPost": canPost, "asked": 8, "promoted": 3}
+            self.assertEqual(plain, score.item_call_card(self.cfg3, self.window, ASOF, d))
+
     def test_a_shown_fallback_notice_counts(self):
         # 10통화 중 2통화만 그려지고 8통화는 대체 알림이 실제로 떴다(삼성 제한): v5는 닿음, 옛 식은 20%.
         d = self.daily({"calls": 10, "drawn": 2, "fallback": 8, "fallbackShown": 8, "ignored": 0, "off": 0})
