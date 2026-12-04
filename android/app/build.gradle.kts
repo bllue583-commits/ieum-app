@@ -23,6 +23,11 @@ android {
         require(inboxToken.matches(Regex("[A-Za-z0-9_]*"))) { "IEUM_INBOX_TOKEN format" }
         buildConfigField("String","IEUM_INBOX_TOKEN","\""+inboxToken+"\"")
         buildConfigField("String","IEUM_INBOX_REPO","\"bllue583-commits/ieum-inbox\"")
+        // 확인 요청 (DESIGN_V8 10, user 12/4): the reviewer's public key (base64 P-256 SPKI, made on docs/review/), pinned in the
+        // build so a config change cannot redirect the clips. Public by nature; empty file or none = the feature stays off.
+        val reviewKey=rootProject.file("../ops/review-key.pub").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+        require(reviewKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "ops/review-key.pub format" }
+        buildConfigField("String","IEUM_REVIEW_KEY","\""+reviewKey+"\"")
         // v3.5 (DESIGN_V5): Kakao native app key (CI secret IEUM_KAKAO_APP_KEY, release-apk). Empty = the KakaoTalk morning
         // report hides itself in settings. Not a secret in itself, but the repository is public, so it is never in the code.
         val kakaoKey=(System.getenv("IEUM_KAKAO_APP_KEY") ?: "").trim()

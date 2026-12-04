@@ -316,6 +316,13 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 - 하트비트 `samples{on,uploaded,minutes,deleted,failed,live,overdue,orphans,revoked,cleared,lastCode,deleteCode}`. `overdue` = 7일 넘었는데(또는 꺼졌는데) 지우지 못하고 남은 자산 수(0이 아니면 바로 볼 것), `orphans` = 지운 고아 수, `deleteCode` = 마지막 삭제 실패 부호(업로드 성공으로 지워지지 않고, 실패 없는 정리가 한 번 지나가야 지워짐). `lastCode`가 `SAMPLE_HTTP_403`/`404`면 우편함 토큰에 릴리스 쓰기 권한이 없는 것(폰에서 확인 못 함 — release-apk는 같은 비밀로 릴리스를 만든다). 실패는 녹음당 3번까지 다시 한다.
 - 받는 법(작업 공간): `gh release download bench-samples -R <owner>/ieum-inbox -D <임시 폴더>`. 자막·녹음 본문은 숫자만 남기고 결과에 옮기지 않는다.
 
+### 확인 요청 (DESIGN_V8 10절 — 관리자가 듣고 고친다)
+
+- 켜기: `ops/review-key.pub`(관리자 브라우저의 공개 키)가 빌드에 들어간 뒤 `ops/inbox-config.json`의 `review.on`을 true로. 끄면 폰이 우편함의 녹음·답과 `review` 브랜치를 모두 지운다.
+- 페이지: `https://bllue583-commits.github.io/ieum-app/review/`. 개인 키는 그 브라우저에만 있다. 브라우저 데이터를 지우면 새 키 → 새 빌드가 필요하다(기다리던 녹음은 7일 뒤 폰이 지운다).
+- 하트비트 `review{on,keyed,sent,random,answered,applied,expired,live,failed,lastCode}`와 `status/review.json{on,pending,oldestH}`는 숫자만이다. 루틴과 Claude는 `review` 브랜치를 열지 않는다.
+- 점수: `review/outcomes.json`(숫자만) → `status/gold-transcript.json`, `status/gold-commit.json`(무작위 통화만).
+
 ## 5. 배포와 업데이트 흐름
 
 1. `feature/lean-calls`(또는 `main`)에 push한다. 앱 작업은 시험 브랜치에서 CI를 통과시킨 뒤 합친다.

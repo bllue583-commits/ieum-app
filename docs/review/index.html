@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<!-- 확인 요청 (user 12/4): the reviewer's page. The phone seals each clip to this browser's key (ECDH P-256 + AES-GCM, see
+     crypto.js); the private key is made here, cannot be exported, and stays in this browser. The page talks to the GitHub API
+     only. No call content is in this file or anywhere on this site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://api.github.com; media-src blob:; img-src data:; form-action 'none'; base-uri 'none'">
+<title>이음 확인 요청</title>
+<style>
+:root{--bg:#f2f4f6;--card:#ffffff;--ink:#191f28;--sub:#6b7684;--line:#e5e8eb;--accent:#3268f0;--warn:#d98a00;--bad:#e5484d;--ok:#12a150;--pick:#e8efff}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#101215;--card:#1b1e23;--ink:#eceef1;--sub:#9aa4b0;--line:#2b3038;--accent:#6f96ff;--warn:#f0b030;--bad:#ff6b6f;--ok:#3dcc7a;--pick:#22304f}}
+:root[data-theme="dark"]{--bg:#101215;--card:#1b1e23;--ink:#eceef1;--sub:#9aa4b0;--line:#2b3038;--accent:#6f96ff;--warn:#f0b030;--bad:#ff6b6f;--ok:#3dcc7a;--pick:#22304f}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.55 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:620px;margin:0 auto;padding:20px 16px calc(40px + env(safe-area-inset-bottom))}
+h1{font-size:24px;line-height:1.3;margin:4px 0 6px}
+h2{font-size:19px;margin:0 0 10px;color:var(--accent)}
+section{background:var(--card);border-radius:16px;padding:16px;margin-top:14px}
+.sub{color:var(--sub);font-size:16px}
+.note{color:var(--sub);font-size:15px;margin:8px 0 0}
+button{font:inherit;font-size:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 12px;min-height:44px;cursor:pointer}
+button.main{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700;width:100%}
+button[aria-pressed="true"]{background:var(--pick);border-color:var(--accent);font-weight:700}
+button:disabled{opacity:.5;cursor:default}
+input,textarea{font:inherit;font-size:16px;width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg);color:var(--ink)}
+textarea{min-height:70px}
+code,.key{font:14px/1.4 ui-monospace,Menlo,monospace;word-break:break-all;background:var(--bg);border-radius:8px;padding:8px;display:block;margin:8px 0}
+audio{width:100%;margin:6px 0 4px}
+.line{padding:10px 0;border-top:1px solid var(--line)}
+.line:first-child{border-top:0}
+.line.ctx{color:var(--sub)}
+.line.focus .said{font-weight:700}
+.choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.fix{margin-top:6px}
+.task{padding:12px;border:1px solid var(--line);border-radius:12px;margin-top:10px}
+.task .who{font-size:14px;font-weight:700;color:var(--warn)}
+.quote{color:var(--sub);font-size:16px}
+.stats{display:flex;gap:8px;flex-wrap:wrap}
+.stat{flex:1;min-width:120px;background:var(--bg);border-radius:12px;padding:10px;text-align:center}
+.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.stat span{color:var(--sub);font-size:14px}
+.err{color:var(--bad)}
+.okmsg{color:var(--ok)}
+.row{display:flex;gap:8px;align-items:center}
+.row > *{flex:1}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>확인 요청</h1>
+<p class="sub" id="head">불러오는 중…</p>
+
+<section id="setup" hidden>
+  <h2>처음 한 번</h2>
+  <ol class="sub">
+    <li>아래 <b>키 만들기</b>를 누르고 나온 공개 키를 Claude에게 주세요. 앱에 넣어 새로 빌드해야 폰이 이 브라우저로만 보낼 수 있어요.</li>
+    <li>GitHub에서 우편함 저장소 하나만, Contents 읽기·쓰기 권한의 토큰(fine-grained)을 만들어 붙여 넣으세요.</li>
+  </ol>
+  <div id="keyBox">
+    <button id="makeKey">키 만들기</button>
+    <p class="note">개인 키는 이 브라우저 안에만 있고 꺼낼 수 없어요. 브라우저 데이터를 지우면 새 키와 새 빌드가 필요해요(기다리던 확인 요청은 7일 뒤 폰이 지워요).</p>
+  </div>
+  <div id="pubBox" hidden>
+    <p class="sub">공개 키 (Claude에게 주세요)</p>
+    <span class="key" id="pub"></span>
+    <button id="copyPub">복사</button>
+  </div>
+  <div style="margin-top:14px">
+    <label class="sub" for="token">우편함 토큰</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+    <div class="row" style="margin-top:8px"><button id="saveToken">저장</button><button id="forgetToken">이 기기에서 지우기</button></div>
+    <p class="note">토큰은 이 브라우저(이 사이트 저장소)에만 저장돼요. 공용 컴퓨터에서는 쓰지 마세요.</p>
+  </div>
+</section>
+
+<section id="work" hidden>
+  <h2 id="itemHead">확인할 것</h2>
+  <p class="sub" id="itemWhen"></p>
+  <audio id="player" controls preload="auto"></audio>
+  <p class="note" id="clipNote"></p>
+  <div id="lines"></div>
+  <div id="tasks"></div>
+  <div id="wholeExtra" hidden>
+    <div class="task">
+      <div class="sub">빠진 약속이 있으면 한 줄에 하나씩 적어 주세요 (없으면 비워 두기)</div>
+      <textarea id="missed" class="fix"></textarea>
+    </div>
+    <div class="task">
+      <div class="sub">통화에 나온 사람·업체 이름 (쉼표로, 없으면 비워 두기)</div>
+      <input id="names" class="fix" autocomplete="off">
+    </div>
+  </div>
+  <p class="err" id="workErr"></p>
+  <button class="main" id="send" style="margin-top:12px" disabled>보내고 다음</button>
+  <p class="note">보내면 이 녹음은 우편함에서 바로 지워지고, 답은 폰이 반영한 뒤 지워요.</p>
+</section>
+
+<section id="done" hidden>
+  <h2>지금은 확인할 것이 없어요</h2>
+  <p class="sub" id="doneNote"></p>
+</section>
+
+<section id="scores" hidden>
+  <h2>지금까지 잰 정확도</h2>
+  <div class="stats" id="statRow"></div>
+  <p class="note">무작위로 뽑은 짧은 통화(3분 이하) 전체만으로 계산해요. 확인이 필요하다고 표시된 줄은 일부러 어려운 곳이라 여기 넣지 않아요. 긴 통화는 아직 재지 못해요.</p>
+</section>
+
+<p class="note"><button id="openSetup">설정</button></p>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

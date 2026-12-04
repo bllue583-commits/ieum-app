@@ -1,0 +1,260 @@
+// 확인 요청 page logic. See index.html for what this page may touch (GitHub API only) and crypto.js for the clip format.
+import { newKeyPair, publicKeyB64, openSealed, unpack } from "./crypto.js";
+import { outcomeOf, aggregate } from "./score.js";
+
+const REPO = "bllue583-commits/ieum-inbox";
+const BRANCH = "review";
+const API = "https://api.github.com";
+const OUTCOMES = "review/outcomes.json";
+const $ = id => document.getElementById(id);
+
+// ---- storage: the key pair in IndexedDB (a CryptoKey survives structured clone, still not extractable); the token in
+// localStorage. Both wrapped: a blocked store means setup again, never a broken page.
+function db() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open("ieum-review", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("k");
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+async function idb(mode, f) {
+  const d = await db();
+  return new Promise((ok, no) => { const t = d.transaction("k", mode); const req = f(t.objectStore("k"));
+    t.oncomplete = () => ok(req?.result); t.onerror = () => no(t.error); });
+}
+const loadKeys = () => idb("readonly", s => s.get("pair")).catch(() => null);
+const saveKeys = pair => idb("readwrite", s => s.put(pair, "pair"));
+const getToken = () => { try { return localStorage.getItem("ieum-review-token") || ""; } catch { return ""; } };
+const setToken = t => { try { t ? localStorage.setItem("ieum-review-token", t) : localStorage.removeItem("ieum-review-token"); } catch {} };
+
+// ---- GitHub contents API
+async function gh(path, opts = {}) {
+  const r = await fetch(API + path, { ...opts, headers: { Authorization: `Bearer ${getToken()}`, "X-GitHub-Api-Version": "2022-11-28",
+    Accept: "application/vnd.github+json", ...(opts.headers || {}) } });
+  if (!r.ok && r.status !== 404) throw new Error(`GitHub ${r.status}`);
+  return r;
+}
+const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+const utf8b64 = text => b64(new TextEncoder().encode(text));
+const fromB64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, "")), c => c.charCodeAt(0)));
+
+async function listClips() {
+  const r = await gh(`/repos/${REPO}/contents/clips?ref=${BRANCH}`);
+  if (r.status === 404) return []; // no branch or no clips: nothing waits
+  return (await r.json()).filter(f => f.type === "file" && f.name.endsWith(".bin")).map(f => ({ name: f.name, sha: f.sha }));
+}
+async function rawClip(name) {
+  const r = await gh(`/repos/${REPO}/contents/clips/${name}?ref=${BRANCH}`, { headers: { Accept: "application/vnd.github.raw" } });
+  if (r.status === 404) return null;
+  return r.arrayBuffer();
+}
+async function readJson(path, ref) {
+  const r = await gh(`/repos/${REPO}/contents/${path}${ref ? `?ref=${ref}` : ""}`);
+  if (r.status === 404) return { sha: null, data: null };
+  const j = await r.json();
+  return { sha: j.sha, data: JSON.parse(fromB64(j.content)) };
+}
+async function putJson(path, data, sha, message, branch) {
+  const body = { message, content: utf8b64(JSON.stringify(data, null, 1) + "\n") };
+  if (sha) body.sha = sha; if (branch) body.branch = branch;
+  const r = await fetch(`${API}/repos/${REPO}/contents/${path}`, { method: "PUT", body: JSON.stringify(body),
+    headers: { Authorization: `Bearer ${getToken()}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+  if (!r.ok) { const e = new Error(`GitHub ${r.status}`); e.status = r.status; throw e; }
+}
+async function deleteFile(path, sha, branch) {
+  await gh(`/repos/${REPO}/contents/${path}`, { method: "DELETE", body: JSON.stringify({ message: "확인 끝: 녹음 지움", sha, branch }) });
+}
+// Read, change, write; again when someone else wrote in between (409/422 on a stale sha).
+async function updateJson(path, change, message) {
+  for (let i = 0; i < 4; i++) {
+    const { sha, data } = await readJson(path);
+    try { await putJson(path, change(data), sha, message); return; }
+    catch (e) { if (e.status !== 409 && e.status !== 422) throw e; }
+  }
+  throw new Error("동시에 고쳐져서 저장하지 못했어요");
+}
+
+// ---- view
+const OWNER = { me: "우리가 할 일", them: "상대가 할 일" };
+const LINE_CHOICES = [["ok", "맞아요"], ["fixed", "고쳐 적기"], ["unclear", "잘 안 들려요"]];
+const TASK_CHOICES = [["ok", "맞아요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "내용이 달라요"]];
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "text" ? (e.textContent = v) : e.setAttribute(k, v);
+  for (const k of kids) if (k) e.append(k);
+  return e;
+}
+function choiceGroup(choices, onPick, withText) {
+  const box = el("div");
+  const row = el("div", { class: "choices", role: "group" });
+  const fix = withText ? el("textarea", { class: "fix", hidden: "" }) : null;
+  const state = { status: null, get text() { return fix ? fix.value.trim() : ""; } };
+  for (const [code, label] of choices) {
+    const b = el("button", { type: "button", "aria-pressed": "false", text: label });
+    b.onclick = () => {
+      state.status = code;
+      for (const o of row.children) o.setAttribute("aria-pressed", String(o === b));
+      if (fix) fix.hidden = !withText.includes(code);
+      onPick();
+    };
+    row.append(b);
+  }
+  box.append(row); if (fix) box.append(fix);
+  return { box, state, fix };
+}
+
+let queue = [], current = null, keys = null;
+
+function show(id) { for (const s of ["setup", "work", "done"]) $(s).hidden = s !== id; }
+
+async function render(item) {
+  const { meta, wav } = item;
+  const whole = meta.kind === "whole";
+  $("itemHead").textContent = whole ? "통화 전체" : "이 부분";
+  $("head").textContent = `확인할 것 ${queue.length + 1}건`;
+  $("itemWhen").textContent = `${meta.call?.at || ""} · ${meta.call?.who || ""} · ${Math.round((meta.call?.durationS || 0))}초`;
+  if ($("player").src) URL.revokeObjectURL($("player").src);
+  $("player").src = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+  $("clipNote").textContent = meta.clip?.silenceRemoved ? "말 없는 부분을 빼고 이어 붙인 녹음이에요." : "";
+  const lines = $("lines"); lines.replaceChildren();
+  const tasks = $("tasks"); tasks.replaceChildren();
+  const ui = { lines: [], task: null, tasks: [] };
+  (meta.lines || []).forEach((text, i) => {
+    const asked = whole || i === meta.focus;
+    const row = el("div", { class: `line ${asked ? (whole ? "" : "focus") : "ctx"}` }, el("div", { class: "said", text }));
+    if (asked) {
+      const g = choiceGroup(LINE_CHOICES, check, ["fixed"]);
+      g.fix.value = text;
+      row.append(g.box); ui.lines[i] = g.state;
+    }
+    lines.append(row);
+  });
+  const taskBox = t => {
+    const box = el("div", { class: "task" }, el("div", { class: "who", text: OWNER[t.owner] || "누가 할지 모름" }),
+      el("div", { text: t.title }), t.quote ? el("div", { class: "quote", text: `“${t.quote}”` }) : null);
+    const g = choiceGroup(TASK_CHOICES, check, ["owner", "wrong"]);
+    g.fix.placeholder = "맞는 내용 (예: 2톤이 아니라 12톤)";
+    box.append(g.box); tasks.append(box);
+    return { state: g.state, itemId: t.itemId };
+  };
+  if (meta.task) ui.task = taskBox(meta.task);
+  if (whole) for (const t of meta.tasks || []) ui.tasks.push(taskBox(t));
+  if (whole && !(meta.tasks || []).length) tasks.append(el("p", { class: "sub", text: "이 통화에서 앱이 찾은 약속은 없어요." }));
+  $("wholeExtra").hidden = !whole;
+  $("missed").value = ""; $("names").value = "";
+  $("workErr").textContent = "";
+  current = { ...item, ui };
+  check();
+  show("work");
+}
+
+function check() {
+  if (!current) return;
+  const { ui } = current;
+  const all = [...ui.lines.filter(Boolean), ...(ui.task ? [ui.task.state] : []), ...ui.tasks.map(t => t.state)];
+  $("send").disabled = all.some(s => !s.status);
+}
+
+function answerOf() {
+  const { meta, ui } = current;
+  const line = s => s ? { status: s.status, ...(s.status === "fixed" ? { text: s.text } : {}) } : null;
+  const task = t => ({ itemId: t.itemId, status: t.state.status, ...(t.state.text && t.state.status !== "ok" && t.state.status !== "notPromise" ? { text: t.state.text } : {}) });
+  const a = { schema: "ieum.review.answer.v1", id: meta.id, kind: meta.kind, atMs: Date.now(),
+    lines: (meta.lines || []).map((_, i) => line(ui.lines[i])) };
+  if (ui.task) a.task = task(ui.task);
+  if (meta.kind === "whole") {
+    a.tasks = ui.tasks.map(task);
+    a.missed = $("missed").value.split("\n").map(s => s.trim()).filter(Boolean);
+    a.names = $("names").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  }
+  return a;
+}
+
+async function send() {
+  $("send").disabled = true; $("workErr").textContent = "";
+  try {
+    const answer = answerOf();
+    const { meta } = current;
+    // 1. the answer (the phone applies it, then deletes it and the clip); 2. the clip, at once; 3. numbers only, on main.
+    const path = `answers/${meta.id}.json`;
+    try { await putJson(path, answer, null, "확인 답", BRANCH); }
+    catch (e) { if (e.status !== 422) throw e; // sent before, then something after it failed: replace it
+      await putJson(path, answer, (await readJson(path, BRANCH)).sha, "확인 답", BRANCH); }
+    await deleteFile(`clips/${current.name}`, current.sha, BRANCH).catch(() => {});
+    const outcome = outcomeOf(meta, answer, answer.atMs);
+    let all = [];
+    await updateJson(OUTCOMES, d => { all = [...((d && d.outcomes) || []).filter(o => o.id !== outcome.id), outcome];
+      return { schema: "ieum.review.outcomes.v1", note: "숫자만. 글자·이름·녹음은 없음.", outcomes: all }; }, "확인 결과 숫자");
+    await writeScores(all);
+    await next();
+  } catch (e) {
+    $("workErr").textContent = `보내지 못했어요 (${e.message}). 잠시 뒤 다시 눌러 주세요.`;
+    $("send").disabled = false;
+  }
+}
+
+async function writeScores(outcomes) {
+  const g = aggregate(outcomes, Date.now());
+  if (g.transcript) await updateJson("status/gold-transcript.json", () => g.transcript, "자막 정확도(무작위 확인)");
+  if (g.commit) await updateJson("status/gold-commit.json", () => g.commit, "약속 정확도(무작위 확인)");
+  showScores(g);
+}
+
+function showScores(g) {
+  const row = $("statRow"); row.replaceChildren();
+  const pct = v => v == null ? "–" : `${Math.round(v * 1000) / 10}%`;
+  const stat = (v, label) => row.append(el("div", { class: "stat" }, el("b", { text: v }), el("span", { text: label })));
+  if (g.transcript) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
+  if (g.commit) { stat(pct(g.commit.commitRecall), "약속 재현율"); stat(pct(g.commit.commitPrecision), "약속 정밀도"); stat(`${g.commit.commitCalls}건`, "무작위 통화"); }
+  if (g.flags.asked) stat(`${g.flags.hit}/${g.flags.asked}`, "표시된 줄 중 실제 문제");
+  $("scores").hidden = !row.children.length;
+}
+
+async function next() {
+  current = null;
+  while (queue.length) {
+    const f = queue.shift();
+    try {
+      const buf = await rawClip(f.name);
+      if (!buf) continue; // the phone took it down meanwhile
+      const { meta, wav } = unpack(await openSealed(keys.privateKey, buf));
+      return render({ ...f, meta, wav });
+    } catch (e) {
+      $("head").textContent = `열 수 없는 녹음이 있어요(${f.name}). 이 브라우저의 키로 잠긴 것이 아니거나 손상됐어요.`;
+    }
+  }
+  $("doneNote").textContent = "새 확인 요청이 오면 우편함에 알림이 올라와요.";
+  show("done");
+}
+
+async function start() {
+  keys = await loadKeys();
+  if (keys) { $("pub").textContent = await publicKeyB64(keys.publicKey); $("pubBox").hidden = false; $("keyBox").hidden = true; }
+  if (!keys || !getToken()) { $("head").textContent = "처음 설정이 필요해요."; show("setup"); return; }
+  $("head").textContent = "확인 요청을 불러오는 중…";
+  try {
+    queue = await listClips();
+    $("head").textContent = queue.length ? `확인할 것 ${queue.length}건` : "확인할 것이 없어요";
+    readJson(OUTCOMES).then(({ data }) => data && showScores(aggregate(data.outcomes || [], Date.now()))).catch(() => {});
+    await next();
+  } catch (e) {
+    $("head").textContent = `우편함을 열지 못했어요 (${e.message}). 토큰을 확인해 주세요.`;
+    show("setup");
+  }
+}
+
+$("makeKey").onclick = async () => {
+  if (await loadKeys() && !confirmReplace()) return;
+  const pair = await newKeyPair();
+  await saveKeys(pair);
+  start();
+};
+// A second key would orphan every clip sealed to the first: only from the setup button, and the page says so.
+function confirmReplace() { $("head").textContent = "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return false; }
+$("copyPub").onclick = () => navigator.clipboard?.writeText($("pub").textContent).then(() => { $("copyPub").textContent = "복사됨"; });
+$("saveToken").onclick = () => { setToken($("token").value.trim()); $("token").value = ""; start(); };
+$("forgetToken").onclick = () => { setToken(""); $("head").textContent = "토큰을 지웠어요."; };
+$("openSetup").onclick = () => show("setup");
+$("send").onclick = send;
+start();

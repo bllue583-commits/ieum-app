@@ -21,7 +21,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in ("bench", "samples", "power", "kakao", "site"):
+        if k not in ("bench", "samples", "power", "kakao", "site", "review"):
             out.append(f"unknown block: {k}")
     b = cfg.get("bench")
     if b is not None:
@@ -75,6 +75,22 @@ def problems(cfg):
             # v4.6 r27-1: the share of the battery (%) a day's battery runs may take (absent: 5).
             if "budgetPct" in p and not _int(p["budgetPct"], 3, 15):
                 out.append("power.budgetPct must be a whole number 3..15")
+    # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
+    rv = cfg.get("review")
+    if rv is not None:
+        if not isinstance(rv, dict):
+            out.append("review must be an object")
+        else:
+            for k in rv:
+                if k not in ("on", "perDay", "randomShare"):
+                    out.append(f"review: unknown key {k}")
+            if not isinstance(rv.get("on"), bool):
+                out.append("review.on must be true or false (not a string)")
+            if "perDay" in rv and not _int(rv["perDay"], 1, 20):
+                out.append("review.perDay must be a whole number 1..20")
+            rs = rv.get("randomShare")
+            if rs is not None and not (isinstance(rs, (int, float)) and not isinstance(rs, bool) and 0.1 <= rs <= 1):
+                out.append("review.randomShare must be 0.1..1 (the random share is what the scorecard counts)")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
