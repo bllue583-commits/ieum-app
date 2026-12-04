@@ -70,9 +70,10 @@ class ReviewPickTest {
     @Test fun answersBecomeEffects() {
         val a=JSONObject().put("task",JSONObject().put("itemId","w1").put("status","notPromise"))
             .put("tasks",JSONArray().put(JSONObject().put("itemId","w2").put("status","owner")).put(JSONObject().put("itemId","w3").put("status","wrong").put("text","2톤이 아니라 12톤"))
-                .put(JSONObject().put("itemId","w4").put("status","ok")).put(JSONObject().put("status","wrong")))
+                .put(JSONObject().put("itemId","w4").put("status","ok")).put(JSONObject().put("status","wrong"))
+                .put(JSONObject().put("itemId","w5").put("status","number").put("text","3시가 아니라 4시")))
         val e=Review.effects(a)
-        assertEquals(listOf("w1","w2","w3"),e.map { it.itemId })
+        assertEquals(listOf("w1","w2","w3","w5"),e.map { it.itemId })
         assertTrue(e[0].wrong)
         assertEquals("관리자 확인: 2톤이 아니라 12톤",e[2].note)
     }
@@ -98,6 +99,8 @@ class ReviewPickTest {
         val hub=FakeHub()
         hub.files["clips/c_a.bin"]="x";hub.files["clips/c_old.bin"]="x";hub.files["clips/c_orphan.bin"]="x"
         hub.files["answers/c_a.json"]=JSONObject().put("id","c_a").put("task",JSONObject().put("itemId","w9").put("status","notPromise")).toString()
+        // An answer to a clip this phone never sent changes nothing (and is taken down).
+        hub.files["answers/c_zz.json"]=JSONObject().put("id","c_zz").put("task",JSONObject().put("itemId","w8").put("status","notPromise")).toString()
         val applied=ArrayList<Review.Effect>()
         val key=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public
         var queued=0

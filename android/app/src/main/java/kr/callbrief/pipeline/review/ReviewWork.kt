@@ -140,7 +140,7 @@ internal object Review {
             when(t.optString("status")) {
                 "notPromise" -> out+=Effect(id,true,null)
                 "owner" -> out+=Effect(id,false,"관리자 확인: 맡는 쪽이 반대예요"+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.let { ", $it" } ?: ""))
-                "wrong" -> out+=Effect(id,false,"관리자 확인: "+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.take(80) ?: "내용이 달라요"))
+                "wrong","number" -> out+=Effect(id,false,"관리자 확인: "+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.take(80) ?: "내용이 달라요"))
             }
         }
         one(answer.optJSONObject("task"))
@@ -174,9 +174,15 @@ internal object Review {
         val done=HashSet<String>()
         // Answers first: apply, then take the answer and its clip down.
         val clips=h.list("clips").toMap()
+        val seen=(s.optJSONArray("answeredIds") ?: JSONArray()).let { a -> (0 until a.length()).map { a.optString(it) }.toMutableList() }
         for((name,sha) in h.list("answers")) {
             val id=name.removeSuffix(".json")
-            runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { if(apply(it)) applied++ } }
+            // Review M3: only an answer to a clip this phone sent, and only once (a failed delete must not apply it again).
+            if(id in byId && id !in seen) {
+                runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { if(apply(it)) applied++ } }
+                seen+=id
+                settings.update { val c=parse(it.optString(KEY));c.put("answeredIds",JSONArray(seen.takeLast(100)));it.put(KEY,c.toString()) }
+            }
             h.delete("answers/$name",sha)
             clips["$id.bin"]?.let { h.delete("clips/$id.bin",it) }
             if(id in byId) { answered++;done+=id }
@@ -230,7 +236,7 @@ internal object Review {
     fun meta(id:String,item:ReviewPick.Item,who:String,from:Int,to:Int,clipFromMs:Long,clipToMs:Long):JSONObject {
         val c=item.call
         fun task(t:ReviewPick.Task)=JSONObject().put("itemId",t.itemId ?: JSONObject.NULL).put("title",t.title).put("owner",t.owner).put("quote",t.quote)
-        return JSONObject().put("schema","ieum.review.v1").put("id",id).put("kind",item.kind.code)
+        return JSONObject().put("schema","ieum.review.v1").put("app",kr.callbrief.BuildConfig.VERSION_NAME).put("id",id).put("kind",item.kind.code)
             .put("call",JSONObject().put("at",WHEN.format(Instant.ofEpochMilli(c.atMs).atZone(KST))).put("durationS",c.durationMs/1000).put("who",who))
             .put("lines",JSONArray().apply { for(i in from until to) put(c.lines[i]) })
             .put("focus",if(item.line<0) -1 else item.line-from)
@@ -295,15 +301,23 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
                 val (wav,from,to)=clip(app,bench,item)
                 val window=if(item.line<0) 0 to item.call.lines.size else (item.line-2).coerceAtLeast(0) to (item.line+3).coerceAtMost(item.call.lines.size)
                 val meta=Review.meta(id,item,who,window.first,window.second,from,to)
-                hub.ensureBranch()
-                hub.putBytes("clips/$id.bin",ReviewCrypto.seal(key,ReviewCrypto.pack(meta.toString(),wav)))
                 val at=System.currentTimeMillis()
+                // Known before it is on the server (review M2): a sweep in between neither deletes it as unknown nor drops the branch.
+                settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
+                    val live=c.optJSONArray("live") ?: JSONArray().also { a -> c.put("live",a) }
+                    live.put(JSONObject().put("id",id).put("atMs",at).put("kind",item.kind.code));o.put(Review.KEY,c.toString()) }
+                try {
+                    hub.ensureBranch()
+                    hub.putBytes("clips/$id.bin",ReviewCrypto.seal(key,ReviewCrypto.pack(meta.toString(),wav)))
+                } catch(e:Exception) {
+                    settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
+                        c.put("live",JSONArray(Review.live(c).filter { x -> x.optString("id")!=id }));o.put(Review.KEY,c.toString()) }
+                    throw e
+                }
                 settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
                     if(c.optString("day")!=today) { c.put("day",today).put("dayCount",0).put("dayRandom",0) }
                     c.put("dayCount",c.optInt("dayCount",0)+1);if(item.random) c.put("dayRandom",c.optInt("dayRandom",0)+1)
                     c.put("sent_total",c.optLong("sent_total",0)+1);if(item.random) c.put("random_total",c.optLong("random_total",0)+1)
-                    val live=c.optJSONArray("live") ?: JSONArray().also { a -> c.put("live",a) }
-                    live.put(JSONObject().put("id",id).put("atMs",at).put("kind",item.kind.code))
                     val sent=Review.sent(c).toList().filter { it!=Review.hash(item.key) }+Review.hash(item.key)
                     c.put("sent",JSONArray(sent.takeLast(Review.SENT_KEEP)));c.remove("lastCode")
                     o.put(Review.KEY,c.toString()) }

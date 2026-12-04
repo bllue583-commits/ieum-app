@@ -40,7 +40,7 @@ const NUMBERISH = /[0-9]|[일이삼사오육칠팔구십백천만]\s?(?:층|톤|
 /** The numbers one answer gives (no text). meta: the clip's JSON; answer: what the page writes to answers/<id>.json. */
 export function outcomeOf(meta, answer, atMs) {
   const random = meta.kind === "whole";
-  const out = { id: meta.id, random, kind: random ? "whole" : "line", durationS: meta.call?.durationS ?? 0, atMs };
+  const out = { id: meta.id, random, kind: random ? "whole" : "line", app: meta.app ?? null, durationS: meta.call?.durationS ?? 0, atMs };
   const lines = meta.lines || [];
   const marks = answer.lines || [];
   let refChars = 0, ed = 0, numTotal = 0, numHit = 0, unclear = 0, fixed = 0;
@@ -57,7 +57,12 @@ export function outcomeOf(meta, answer, atMs) {
     numTotal += rn.length; numHit += bagHits(rn, hn);
     hypAll.push(h);
   });
-  out.text = { refChars, edits: ed, numTotal, numHit, fixed, unclear };
+  // Speech the recognizer left out entirely (review: otherwise deletions never count): every letter is both reference and error.
+  const unheard = random ? [...norm(answer.unheard || "")].length : 0;
+  refChars += unheard; ed += unheard;
+  const un = random ? numbers(answer.unheard || "") : [];
+  numTotal += un.length;
+  out.text = { refChars, edits: ed, numTotal, numHit, fixed, unclear, unheard };
   if (random) {
     const names = (answer.names || []).map(norm).filter(n => n.length >= 2);
     const joined = hypAll.join("");
@@ -70,7 +75,7 @@ export function outcomeOf(meta, answer, atMs) {
       if (!st) return;
       if (st === "notPromise") { fp++; return; }
       tp++;
-      if (NUMBERISH.test(`${t.title} ${t.quote}`)) { numPromise++; if (st !== "wrong") numExact++; }
+      if (NUMBERISH.test(`${t.title} ${t.quote}`)) { numPromise++; if (st !== "number") numExact++; }
     });
     const missed = (answer.missed || []).filter(s => (s || "").trim()).length;
     out.commit = { tp, fp, fn: missed, numPromise, numExact };

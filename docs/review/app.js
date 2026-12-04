@@ -77,7 +77,7 @@ async function updateJson(path, change, message) {
 // ---- view
 const OWNER = { me: "우리가 할 일", them: "상대가 할 일" };
 const LINE_CHOICES = [["ok", "맞아요"], ["fixed", "고쳐 적기"], ["unclear", "잘 안 들려요"]];
-const TASK_CHOICES = [["ok", "맞아요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "내용이 달라요"]];
+const TASK_CHOICES = [["ok", "맞아요"], ["number", "숫자가 틀려요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "다른 게 틀려요"]];
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -133,7 +133,7 @@ async function render(item) {
   const taskBox = t => {
     const box = el("div", { class: "task" }, el("div", { class: "who", text: OWNER[t.owner] || "누가 할지 모름" }),
       el("div", { text: t.title }), t.quote ? el("div", { class: "quote", text: `“${t.quote}”` }) : null);
-    const g = choiceGroup(TASK_CHOICES, check, ["owner", "wrong"]);
+    const g = choiceGroup(TASK_CHOICES, check, ["number", "owner", "wrong"]);
     g.fix.placeholder = "맞는 내용 (예: 2톤이 아니라 12톤)";
     box.append(g.box); tasks.append(box);
     return { state: g.state, itemId: t.itemId };
@@ -142,7 +142,7 @@ async function render(item) {
   if (whole) for (const t of meta.tasks || []) ui.tasks.push(taskBox(t));
   if (whole && !(meta.tasks || []).length) tasks.append(el("p", { class: "sub", text: "이 통화에서 앱이 찾은 약속은 없어요." }));
   $("wholeExtra").hidden = !whole;
-  $("missed").value = ""; $("names").value = "";
+  $("missed").value = ""; $("names").value = ""; $("unheard").value = "";
   $("workErr").textContent = "";
   current = { ...item, ui };
   check();
@@ -159,7 +159,7 @@ function check() {
 function answerOf() {
   const { meta, ui } = current;
   const line = s => s ? { status: s.status, ...(s.status === "fixed" ? { text: s.text } : {}) } : null;
-  const task = t => ({ itemId: t.itemId, status: t.state.status, ...(t.state.text && t.state.status !== "ok" && t.state.status !== "notPromise" ? { text: t.state.text } : {}) });
+  const task = t => ({ itemId: t.itemId, status: t.state.status, ...(t.state.text && ["number", "owner", "wrong"].includes(t.state.status) ? { text: t.state.text } : {}) });
   const a = { schema: "ieum.review.answer.v1", id: meta.id, kind: meta.kind, atMs: Date.now(),
     lines: (meta.lines || []).map((_, i) => line(ui.lines[i])) };
   if (ui.task) a.task = task(ui.task);
@@ -167,8 +167,16 @@ function answerOf() {
     a.tasks = ui.tasks.map(task);
     a.missed = $("missed").value.split("\n").map(s => s.trim()).filter(Boolean);
     a.names = $("names").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    a.unheard = $("unheard").value;
   }
   return a;
+}
+
+// What goes to the mailbox: the item judgments only (the phone reads nothing else), notes cut to 80 letters. Corrected
+// lines, missed promises and names stay in this page: they only feed the numbers (review M1: the token carries no text).
+function wireOf(a) {
+  const t = x => x && { itemId: x.itemId, status: x.status, ...(x.text ? { text: x.text.slice(0, 80) } : {}) };
+  return { schema: a.schema, id: a.id, kind: a.kind, atMs: a.atMs, ...(a.task ? { task: t(a.task) } : {}), ...(a.tasks ? { tasks: a.tasks.map(t) } : {}) };
 }
 
 async function send() {
@@ -178,9 +186,10 @@ async function send() {
     const { meta } = current;
     // 1. the answer (the phone applies it, then deletes it and the clip); 2. the clip, at once; 3. numbers only, on main.
     const path = `answers/${meta.id}.json`;
-    try { await putJson(path, answer, null, "확인 답", BRANCH); }
+    const wire = wireOf(answer);
+    try { await putJson(path, wire, null, "확인 답", BRANCH); }
     catch (e) { if (e.status !== 422) throw e; // sent before, then something after it failed: replace it
-      await putJson(path, answer, (await readJson(path, BRANCH)).sha, "확인 답", BRANCH); }
+      await putJson(path, wire, (await readJson(path, BRANCH)).sha, "확인 답", BRANCH); }
     await deleteFile(`clips/${current.name}`, current.sha, BRANCH).catch(() => {});
     const outcome = outcomeOf(meta, answer, answer.atMs);
     let all = [];
