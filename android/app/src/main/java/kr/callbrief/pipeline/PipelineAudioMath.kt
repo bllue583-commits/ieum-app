@@ -460,10 +460,11 @@ internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_
  * most [PipelineAudioMath.MAX_CHUNK_MS] (a single over-long stretch is cut like [PipelineAudioMath.split], streamed).
  * Holds at most one output piece besides the raw chunk being read. */
 internal class PipelineSpeechAssembler(plan:PipelineSpeechPlan,private val rate:Int=PipelineAudioMath.TARGET_RATE,
-                                       /** (original start ms, samples) */ private val emit:(Long,FloatArray)->Unit,
                                        /** v6.1 shadow: called just before each [emit] with the plan parts packed into it, in order
-                                        * (null: one continuous stretch, so its times are the original ones from its start). */
-                                       private val parts:(List<PipelineSpeechPlan.Part>?)->Unit={}) {
+                                        * (null: one continuous stretch, so its times are the original ones from its start). Not
+                                        * last, so a trailing lambda is still [emit]. */
+                                       private val parts:(List<PipelineSpeechPlan.Part>?)->Unit={},
+                                       /** (original start ms, samples) */ private val emit:(Long,FloatArray)->Unit) {
     /** Pieces packed together ([long]=false, origin of the first), or one over-long piece cut on its own. */
     private class Group(val origin:Long,val pieces:List<PipelineSpeechPlan.Piece>,val length:Long,val long:Boolean){
         val parts=pieces.flatMap{it.parts} }
