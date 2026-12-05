@@ -136,43 +136,59 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         if(!cfg.tasks) return
         val src=shadowHub() ?: return
         val now=System.currentTimeMillis();val today=Shadow.day(now)
+        fun capped():Boolean { val st=Shadow.state(settings);return (if(st.optString("xDay")==today) st.optInt("xSent",0) else 0)>=TASK_PER_DAY }
+        fun count(k:String) = Shadow.update(settings) { s -> Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),k) }
+        // Done is kept per request (path#index) and written only once that request is settled: a stop, the cap, a failed fetch or
+        // a failed send leaves it for the next run instead of losing it (the verdict needs every pair it can get).
+        fun settle(k:String) = Shadow.update(settings) { s -> Shadow.pushCapped(s,"xDone",k,Shadow.KEEP_DONE) }
+        if(capped()) return
         val done=Shadow.strings(Shadow.state(settings).optJSONArray("xDone")).toSet()
         val days=(1..3).map { Shadow.day(now-it*86_400_000L) }
-        val files=days.flatMap { d -> runCatching { src.list("shadow/$d").map { "shadow/$d/${it.first}" } }.getOrDefault(emptyList()) }.filter { it !in done }
+        val files=days.flatMap { d -> src.list("shadow/$d").map { "shadow/$d/${it.first}" } }.filter { "$it#*" !in done }
         if(files.isEmpty()) return
         val calls by lazy { Review.calls(app,now).associateBy { (b,_) -> kr.callbrief.pipeline.CallInbox.recordKey(b.key) } }
         val store=kr.callbrief.IeumApplication.store(app)
         for(path in files) {
-            if(stopped() || System.currentTimeMillis()-began>=RUN_MS) return
-            val doc=runCatching { JSONObject(src.getText(path)) }.getOrNull()
-            Shadow.update(settings) { s -> Shadow.pushCapped(s,"xDone",path,Shadow.KEEP_DONE) }
-            if(doc==null || doc.optString("schema")!="ieum.shadow.extract.v1") { Shadow.update(settings) { Shadow.add(Shadow.sub(Shadow.sub(it,"x"),"counts"),"badFile") };continue }
-            val tallyKey="x:"+if(doc.optString("arm")=="cand") doc.optString("cand","nomemo") else ShadowCandidates.AA
+            if(stopped() || System.currentTimeMillis()-began>=RUN_MS || capped()) return
+            val text=src.getText(path) // a failed fetch throws: the run ends, nothing is marked
+            val doc=runCatching { JSONObject(text) }.getOrNull()
+            // Only the candidates the app knows: a name from the branch never becomes a tally key by itself.
+            val arm=doc?.optString("arm");val candName=doc?.optString("cand")
+            if(doc==null || doc.optString("schema")!="ieum.shadow.extract.v1" || arm !in setOf("aa","cand") || (arm=="cand" && candName !in EXTRACT_CANDIDATES)) {
+                count("badFile");settle("$path#*");continue }
+            val tallyKey="x:"+if(arm=="cand") candName else ShadowCandidates.AA
             val items=doc.optJSONArray("items") ?: JSONArray()
             for(i in 0 until items.length()) {
-                if(stopped()) return
-                val item=items.optJSONObject(i) ?: continue
+                val itemKey="$path#$i"
+                if(itemKey in done) continue
+                if(stopped() || capped()) return
+                val item=items.optJSONObject(i) ?: run { settle(itemKey);null } ?: continue
                 val a=item.optJSONObject("a");val b=item.optJSONObject("b")
                 val regions=ShadowTasks.regions(a,b)
+                val found=calls[item.optString("id")]
+                // Only differences whose evidence can be found in the call's lines can be heard; the draw is among those, so a
+                // missing quote is never dropped after the draw (an invented quote, the likeliest to be missing, is counted apart).
+                val quoteA=r.nextBoolean()
+                val heard=found?.second?.let { c -> regions.mapNotNull { g -> ReviewPick.lineOf(c.lines,g.quote(quoteA)).takeIf { it>=0 }?.let { g to it } } } ?: emptyList()
                 val callId=Review.randomId(r)
-                Shadow.update(settings) { s -> val x=Shadow.sub(s,"x");Shadow.add(Shadow.sub(x,"counts"),"items")
-                    if(regions.isNotEmpty()) Shadow.add(Shadow.sub(x,"counts"),"diverged")
+                Shadow.update(settings) { s -> val x=Shadow.sub(s,"x");val c=Shadow.sub(x,"counts");Shadow.add(c,"items")
+                    if(regions.isNotEmpty()) Shadow.add(c,"diverged")
+                    if(found==null && regions.isNotEmpty()) Shadow.add(c,"noCall")
+                    for(g in regions) if(found!=null && heard.none { it.first==g }) Shadow.add(Shadow.sub(x,"noLine"),g.kind.code)
                     // [key, regions, aOnly, bOnly, differ, chased differs, call id]
                     Shadow.pushCapped(s,"xItems",JSONArray().put(tallyKey).put(regions.size).put(regions.count { g -> g.kind==ShadowTasks.Kind.A_ONLY })
                         .put(regions.count { g -> g.kind==ShadowTasks.Kind.B_ONLY }).put(regions.count { g -> g.kind==ShadowTasks.Kind.DIFFER })
                         .put(if(ShadowTasks.chasedDiffers(a,b)) 1 else 0).put(callId),Shadow.KEEP_CALLS) }
-                if(regions.isEmpty()) continue
-                val st=Shadow.state(settings)
-                if((if(st.optString("xDay")==today) st.optInt("xSent",0) else 0)>=TASK_PER_DAY) { Shadow.update(settings) { s -> Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"overCap") };continue }
-                val (bench,call)=calls[item.optString("id")] ?: run { Shadow.update(settings) { s -> Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"noCall") };null } ?: continue
-                val g=regions[r.nextInt(regions.size)];val pi=1.0/regions.size
-                val line=kr.callbrief.pipeline.review.ReviewPick.lineOf(call.lines,g.quote)
-                val times=call.times
-                if(line<0 || times==null) { Shadow.update(settings) { s -> Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"noLine") };continue }
+                val times=found?.second?.times
+                if(heard.isEmpty() || times==null) { settle(itemKey);continue }
+                val (bench,call)=found ?: continue
+                val (g,line)=heard[r.nextInt(heard.size)];val pi=1.0/heard.size
                 val bt=BatterySnapshot.read(app);if(!bt.isPlugged || bt.inCall) return
-                runCatching {
+                // A network failure leaves the request for the next run; any other failure is this request's alone (it would fail
+                // the same way every run), so it is written down and settled.
+                try {
                     val (wav,from,to)=Review.lineClip(app,bench,times,line)
-                    // a is the current procedure, b the candidate (or, in the A/A arm, the second draw standing in for it).
+                    // a is the current procedure, b the candidate (in the A/A arm, the other draw standing in for it).
                     val candLeft=r.nextBoolean()
                     val cur=ShadowTasks.describe(g.a);val cand=ShadowTasks.describe(g.b)
                     val (left,right)=if(candLeft) cand to cur else cur to cand
@@ -184,8 +200,11 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
                         .put("repeat",false).put("of","").put("c",callId).put("kind",g.kind.code).put("oneSided",oneSided))
                     Shadow.update(settings) { s -> if(s.optString("xDay")!=today) s.put("xDay",today).put("xSent",0);s.put("xSent",s.optInt("xSent",0)+1)
                         Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"sent") }
-                }.onFailure { e -> Shadow.update(settings) { s -> s.put("lastCode",Review.code(e));Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"failed") } }
+                } catch(e:java.io.IOException) { throw e }
+                catch(e:Exception) { if(stopped()) return;count("failed");Shadow.update(settings) { it.put("lastCode",Review.code(e)) } }
+                settle(itemKey)
             }
+            settle("$path#*")
         }
     }
     /** Read-only view of the routine's branch; the phone never writes there. Swappable in tests. */
@@ -357,6 +376,8 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         const val EXTRACT_BRANCH="shadow"
         /** Extraction pairs a day, apart from the transcription pairs' quick.perDay. */
         const val TASK_PER_DAY=3
+        /** The extraction candidates the routine may name (docs/routines/shadow.md). */
+        val EXTRACT_CANDIDATES=setOf("nomemo")
         private val KST:ZoneId=ZoneId.of("Asia/Seoul")
         private val WHEN=DateTimeFormatter.ofPattern("M/d(E) HH:mm",Locale.KOREAN)
         fun constraints():Constraints=Constraints.Builder().setRequiresCharging(true).build()

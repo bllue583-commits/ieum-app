@@ -10,8 +10,11 @@ import org.json.JSONObject
 object ShadowTasks {
     data class Task(val op:String,val taskId:String?,val title:String,val due:String?,val owner:String,val quote:String)
     enum class Kind(val code:String) { A_ONLY("aOnly"),B_ONLY("bOnly"),DIFFER("differ") }
-    /** [quote] is where the clip goes (side a's when both have the task). */
-    data class Region(val kind:Kind,val a:Task?,val b:Task?) { val quote get()=(a ?: b)!!.quote }
+    data class Region(val kind:Kind,val a:Task?,val b:Task?) {
+        /** Where the clip goes. When both sides have the task, the side is drawn at random ([aSide]): always a's quote would let
+         * the reviewer hear the current side's evidence in every cand-arm difference, which the A/A decoy could not show. */
+        fun quote(aSide:Boolean)=if(a!=null && (b==null || aSide)) a.quote else b!!.quote
+    }
 
     fun tasks(analysis:JSONObject?):List<Task> {
         val arr=analysis?.optJSONArray("tasks") ?: JSONArray()
@@ -30,7 +33,8 @@ object ShadowTasks {
         val pa=pairs(a);val pb=pairs(b);if(pa.isEmpty() || pb.isEmpty()) return false
         return (pa intersect pb).size*2>=minOf(pa.size,pb.size)
     }
-    private fun same(x:Task,y:Task)=if(x.taskId!=null && y.taskId!=null) x.taskId==y.taskId && x.op==y.op else sameQuote(x.quote,y.quote)
+    /** The same task: the same existing task id (an op change on it is a DIFFER, not two one-sided tasks), else the same evidence. */
+    private fun same(x:Task,y:Task)=if(x.taskId!=null && y.taskId!=null) x.taskId==y.taskId else sameQuote(x.quote,y.quote)
 
     fun regions(a:JSONObject?,b:JSONObject?):List<Region> {
         val ta=tasks(a);val tb=tasks(b).toMutableList()
@@ -42,12 +46,13 @@ object ShadowTasks {
             if(x.op!=y.op || x.owner!=y.owner || x.due!=y.due) out+=Region(Kind.DIFFER,x,y)
         }
         for(y in tb) out+=Region(Kind.B_ONLY,null,y)
-        return out
+        // A difference the reviewer cannot see (both sides read the same) is not asked.
+        return out.filter { g -> describe(g.a)!=describe(g.b) }
     }
 
     /** What the reviewer reads for one side: the task as the user would see it, without the routine's ids. */
     fun describe(t:Task?):String = t?.let {
-        val who=if(it.owner=="me") "내가 할 일" else "상대가 할 일"
+        val who=when(it.owner) { "me" -> "내가 할 일";"them" -> "상대가 할 일";else -> "누가 할지 모름" }
         val step=when(it.op) { "done_suggested" -> "끝났다고 표시";"update" -> "기존 일 바꿈";else -> "새 일" }
         "${it.title} ($who, ${it.due ?: "날짜 없음"}, $step)"
     } ?: ""

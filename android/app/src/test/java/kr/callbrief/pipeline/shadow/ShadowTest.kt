@@ -269,7 +269,12 @@ class ShadowTest {
         assertEquals(ShadowTasks.Kind.B_ONLY,ShadowTasks.regions(an(),an(task("update",q2,id="w3"))).single().kind)
         // An update matches by its task id even with another quote; another op on the same id is a difference.
         assertTrue(ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("update",q2,id="w3"))).isEmpty())
-        assertEquals(1,ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("done_suggested",q1,id="w3"))).size)
+        assertEquals(ShadowTasks.Kind.DIFFER,ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("done_suggested",q2,id="w3"))).single().kind)
+        // them vs unknown reads differently; a difference the reviewer cannot see is not asked.
+        assertEquals(1,ShadowTasks.regions(an(task("create",q1,owner="them")),an(task("create",q1,owner="unknown"))).size)
+        val g=ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("done_suggested",q2,id="w3"))).single()
+        assertEquals(q1,g.quote(true));assertEquals(q2,g.quote(false))
+        assertEquals(q2,ShadowTasks.regions(an(),an(task("create",q2))).single().quote(true))
         // No quote: not a task the routine may make.
         assertTrue(ShadowTasks.regions(an(task("create","")),an()).isEmpty())
         assertTrue(ShadowTasks.chasedDiffers(an(chased=true),an()))
