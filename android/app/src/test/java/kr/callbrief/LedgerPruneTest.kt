@@ -94,10 +94,10 @@ class LedgerPruneTest {
             val versionOp=n.engine.rows().single().versions.single().operationId
             // Three days to the millisecond: nothing is old enough yet.
             val early=s.pruneLedger(now+LedgerPrune.KEEP_MS-1)
-            assertNull(early.skipped);assertEquals(mapOf(LedgerPrune.REQUESTS to 0,LedgerPrune.PENDING to 0),early.deleted);assertFalse(copy.exists())
+            assertNull(early.skipped);assertEquals(mapOf(LedgerPrune.REQUESTS to 0,LedgerPrune.PENDING to 0,LedgerPrune.VERSIONS to 0),early.deleted);assertFalse(copy.exists())
             val bytesBefore=sealed.readBytes()
             val r=s.pruneLedger(now+LedgerPrune.KEEP_MS)
-            assertNull(r.skipped);assertEquals(mapOf(LedgerPrune.REQUESTS to 3,LedgerPrune.PENDING to 1),r.deleted)
+            assertNull(r.skipped);assertEquals(mapOf(LedgerPrune.REQUESTS to 3,LedgerPrune.PENDING to 1,LedgerPrune.VERSIONS to 0),r.deleted)
             assertTrue(r.charsAfter in 0 until r.charsBefore)
             // The request a version points at stays, and every immutable receipt and reference stays.
             assertEquals(listOf(versionOp),rows("SELECT operation_id FROM discovery_intake_requests").map{it["operation_id"]})
@@ -107,7 +107,7 @@ class LedgerPruneTest {
             // The file shrinks; the safety copy is the file as it was before the first delete.
             assertTrue(sealed.length()<bytesBefore.size);assertArrayEquals(bytesBefore,copy.readBytes());assertEquals(now+LedgerPrune.KEEP_MS,r.copyAtMs)
             val again=s.pruneLedger(now+LedgerPrune.KEEP_MS+day)
-            assertEquals(mapOf(LedgerPrune.REQUESTS to 0,LedgerPrune.PENDING to 0),again.deleted);assertEquals(1,count("discovery_intake_requests"))
+            assertEquals(mapOf(LedgerPrune.REQUESTS to 0,LedgerPrune.PENDING to 0,LedgerPrune.VERSIONS to 0),again.deleted);assertEquals(1,count("discovery_intake_requests"))
             // After the prune the stored version still recovers its receipt and the next look works as before.
             assertEquals("LOCAL_RECEIPT_ALREADY_COMMITTED",n.engine.recoverLocalReceipt("one"))
             assertNotNull(n.engine.localReceipt(versionOp))
@@ -237,14 +237,41 @@ class LedgerPruneTest {
     }
 
     @Test fun L09TheRecheckOfAStoredFileIsMonthlyAndSpreadOverAWeek() {
-        val month=kr.co.ieum.discovery.DiscoveryTypes.Config.conservative().recheckMs
-        assertEquals(30L*day,month)
+        // v5.1 (DESIGN_V8 12, B): the phone no longer looks at a stored file again (ten years); the spread rule stays.
+        assertEquals(3650L*day,kr.co.ieum.discovery.DiscoveryTypes.Config.conservative().recheckMs)
+        val month=30L*day
         fun row(id:String)=Row().apply{metadata=Metadata(id,"SYNTHETIC.wav","audio/wav",10L,1L,false,false)}
         val spread=(0 until 500).map{kr.co.ieum.discovery.RecordingDiscovery.recheckSpread(row("doc$it"),month)}
         assertTrue(spread.all{it in 0 until 7*day})
         assertTrue("spread over the week, not one day: ${spread.map{it/day}.toSet()}",spread.map{it/day}.toSet().size==7)
         assertEquals("the same file always waits the same",spread[3],kr.co.ieum.discovery.RecordingDiscovery.recheckSpread(row("doc3"),month))
         assertEquals("a short interval stays exact",0L,kr.co.ieum.discovery.RecordingDiscovery.recheckSpread(row("doc3"),day))
+    }
+
+    /** v5.1 (DESIGN_V8 12, C): the request of a stored version goes 14 days after its receipt, with a fresh safety copy even
+     * when the r18 one-shot copy was used and dropped; the receipts, references and the next look stay as they were. */
+    @Test fun L13AStoredVersionsRequestGoesAfter14DaysWithAFreshCopy()=worker {
+        val src=Source().apply{put()};val t=Time()
+        store().use{s->s.initializeEmpty();session(s,src,t).use{n->stored(n,t);recheck(n,t)
+            val versionOp=n.engine.rows().single().versions.single().operationId
+            val first=s.pruneLedger(now+LedgerPrune.KEEP_MS)
+            assertEquals(1,first.deleted[LedgerPrune.REQUESTS]);assertEquals(0,first.deleted[LedgerPrune.VERSIONS]);assertTrue(copy.exists())
+            // As on the phone: the r18 copy was made once and went after its 7 days; its state key stays.
+            assertTrue(copy.delete())
+            assertEquals(0,s.pruneLedger(now+LedgerPrune.VERSION_KEEP_MS-1).deleted[LedgerPrune.VERSIONS]);assertFalse(copy.exists())
+            val bytesBefore=sealed.readBytes()
+            val r=s.pruneLedger(now+LedgerPrune.VERSION_KEEP_MS)
+            assertNull(r.skipped);assertEquals(1,r.deleted[LedgerPrune.VERSIONS]);assertEquals(LedgerPrune.COPY_MADE,r.copy)
+            assertArrayEquals("the copy is the file before this deletion",bytesBefore,copy.readBytes())
+            assertEquals(0,count("discovery_intake_requests"))
+            assertEquals(2,count("receipts"));assertEquals(2,count("vault2_intake_receipts"));assertEquals(1,count("vault2_refs"));assertEquals(1,count("source_versions"))
+            assertEquals("the delete guard is back",1,rows("SELECT name FROM sqlite_master WHERE type='trigger' AND name='discovery_request_delete'").size)
+            try{n.engine.localReceipt(versionOp);fail("test-only reader of a version receipt")}catch(e:Failure){assertEquals("RECEIPT_BINDING_MISMATCH",e.code)}
+            assertEquals(0,s.pruneLedger(now+LedgerPrune.VERSION_KEEP_MS+day).deleted[LedgerPrune.VERSIONS])
+            // The next look of the file and a new file work as before.
+            recheck(n,t);assertEquals(Status.UNCHANGED,n.engine.rows().single().status)
+            src.put("two",sample=7);stored(n,t);assertEquals(2,n.engine.rows().count{it.current()!=null})
+        }}
     }
 
     /** Phone storage full: the copy cannot be made. Three days of that, and the prune runs without one ("none"). */

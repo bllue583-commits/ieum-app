@@ -448,3 +448,9 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 
 설계도의 원본은 이 저장소의 `docs/DESIGN.md`다. Claude Docs의 "이음 설계도 개정안"은 더 이상 고치지 않는 옛 사본이다.
 
+
+## 봉인 형식 2 (v5.2, DESIGN_V8 13)
+- 켜기: `ops/inbox-config.json`에 `"db": {"format": 2}`. 끄기: `1`로(다음 쓰기부터 형식 1). 통화 저장소만 해당.
+- 하트비트 `dbFormat{last,proved,mismatches,errors,proofMs}`. `mismatches`·`errors`가 0이 아니면 형식 1로 돌아가 있는 것이다.
+- **형식 2를 한 번이라도 켠 뒤로는 v5.2 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 형식 2 파일을 못 열어 DB가 막힌다).
+- `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시)는 내용 없는 작은 파일이다.

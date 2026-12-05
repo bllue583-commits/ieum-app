@@ -182,6 +182,7 @@ internal object PhoneStatus {
             .put("dbPercent",w.dbPercent ?: JSONObject.NULL).put("updateAvailableCode",w.updateAvailableCode ?: JSONObject.NULL)
             .put("updateReadySinceMs",w.updateReadySinceMs ?: JSONObject.NULL)
             .put("dbOpenMs",w.dbOpenMs ?: JSONObject.NULL).put("homeReadMs",w.homeReadMs ?: JSONObject.NULL)
+            .put("dbFormat",kr.callbrief.DbFormat.heartbeat())
             .put("resultChain",w.resultChainRound?.let { r -> JSONObject().put("round",r).put("nextMs",w.resultChainNextMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
         val match=w.callLogMatch?.let(::counts)
         // v3.7 r17-3: the day's reasons (a "day" string, so after the counts filter).

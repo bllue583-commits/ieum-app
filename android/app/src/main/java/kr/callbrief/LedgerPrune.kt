@@ -33,11 +33,19 @@ internal object LedgerPrune {
     /** A safety copy that could not be made this long (phone storage full, say) no longer holds the prune back. */
     const val COPY_GIVE_UP_MS=3L*86_400_000L
     const val REQUESTS="discovery_intake_requests"
+    /** v5.1 (DESIGN_V8 12, C): the request of a stored version (new content) goes this long after its receipt. */
+    const val VERSION_KEEP_MS=14L*86_400_000L
+    /** Heartbeat key (`dbPrune.deleted`) of the version requests, counted apart from the same-content ones. */
+    const val VERSIONS="versionRequests"
     const val PENDING="vault2_pending"
     private const val STATE="ledger_prune_state"
     /** When the copy was made; -1: given up after [COPY_GIVE_UP_MS] of failures (the prune runs without one). */
     private const val COPY_MS="copy_ms"
     private const val COPY_FAIL_MS="copy_fail_ms"
+    /** v5.1: the first run that deletes version requests makes a copy of its own (the r18 one-shot was used on the phone
+     * 12/2 and is gone); -1: given up after [COPY_GIVE_UP_MS] of failures. */
+    private const val COPY_V51_MS="copy_v51_ms"
+    private const val COPY_V51_FAIL_MS="copy_v51_fail_ms"
     private const val CHUNK=400
     /** Skip codes (heartbeat dbPrune.skipped). */
     const val SKIP_IN_CALL="IN_CALL"
@@ -129,7 +137,19 @@ internal object LedgerPrune {
             JOIN receipts r ON r.event_id=p.event_id AND r.recording_id=v.recording_id AND r.source_version=v.source_version
             WHERE p.owner_key=? AND p.completed=1 AND r.created_at_ms<=?""",owner,cutoff)
             .map { it["id"].toString() }.filter { it !in named.open }
-        if(requests.isEmpty() && pending.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0),c,c,null,ms(),kept,copyState) }
+        // v5.1 (DESIGN_V8 12, C): the request a stored version points at. In the app only a queue row's pending id is ever
+        // read back (discoveryPlan, recoverDiscoveryReceipt through Sink.recover); RecordingDiscovery.localReceipt and
+        // recoverLocalReceipt read version ids but have no caller outside tests, and throw RECEIPT_BINDING_MISMATCH for
+        // such a version afterwards. Kept: anything a pending, an audit note or an open vault intake names, and the
+        // last [VERSION_KEEP_MS] (the original audio itself goes 14 days after its transcript).
+        var versions=if(REQUESTS !in names) emptyList() else port.query("""SELECT d.operation_id AS id FROM $REQUESTS d
+            JOIN vault2_intake_receipts v ON v.event_id=d.operation_id AND v.owner_key=d.owner_key AND v.request_digest=d.request_digest
+            JOIN receipts r ON r.event_id=d.operation_id AND r.recording_id=v.recording_id AND r.source_version=v.source_version
+            JOIN source_versions s ON s.observation_event_id=d.operation_id AND s.recording_id=v.recording_id AND s.source_version=v.source_version
+            WHERE d.owner_key=? AND r.operation='OBSERVE' AND r.outcome='NEW_CONTENT_VERSION' AND r.created_at_ms<=?
+            ${if(PENDING in names) "AND NOT EXISTS(SELECT 1 FROM $PENDING p WHERE p.event_id=d.operation_id AND p.completed=0)" else ""}""",owner,now-VERSION_KEEP_MS)
+            .map { it["id"].toString() }.filter { it !in named.open && it !in requests }
+        if(requests.isEmpty() && pending.isEmpty() && versions.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0,VERSIONS to 0),c,c,null,ms(),kept,copyState) }
         // The first run that deletes anything copies the sealed file as it is now (nothing of this transaction is in it yet).
         var madeAt=kept;var copyNow=copyState
         if(state(port,COPY_MS)==null) {
@@ -141,15 +161,28 @@ internal object LedgerPrune {
                 port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_MS,-1L);madeAt=null;copyNow=COPY_NONE
             }
         }
+        // v5.1: before the first deletion of version requests, a fresh copy (also when the r18 copy was made today).
+        if(versions.isNotEmpty() && state(port,COPY_V51_MS)==null) {
+            if(copyNow==COPY_MADE || makeCopy(sealed,copy,now)) {
+                port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_V51_MS,now);port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_MS,now)
+                madeAt=now;copyNow=COPY_MADE
+            } else {
+                val since=state(port,COPY_V51_FAIL_MS) ?: now.also { port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_V51_FAIL_MS,it) }
+                // No copy yet: the version requests wait (the rest of the prune goes on); given up after COPY_GIVE_UP_MS.
+                if(now-since<COPY_GIVE_UP_MS) versions=emptyList()
+                else port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_V51_MS,-1L)
+            }
+        }
         val before=totalChars(port)
-        if(requests.isNotEmpty()) {
+        val gone=requests+versions
+        if(gone.isNotEmpty()) {
             // The request rows are guarded against delete; the guard goes for these rows only and comes back in this transaction.
             val guard=port.query("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='discovery_request_delete'").singleOrNull()?.get("sql")?.toString()
             if(guard!=null) port.execute("DROP TRIGGER discovery_request_delete")
-            requests.chunked(CHUNK).forEach { c -> port.execute("DELETE FROM $REQUESTS WHERE owner_key=? AND operation_id IN (${c.joinToString(",") { "?" }})",owner,*c.toTypedArray()) }
+            gone.chunked(CHUNK).forEach { c -> port.execute("DELETE FROM $REQUESTS WHERE owner_key=? AND operation_id IN (${c.joinToString(",") { "?" }})",owner,*c.toTypedArray()) }
             if(guard!=null) port.execute(guard)
         }
         pending.chunked(CHUNK).forEach { c -> port.execute("DELETE FROM $PENDING WHERE owner_key=? AND completed=1 AND event_id IN (${c.joinToString(",") { "?" }})",owner,*c.toTypedArray()) }
-        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size),before,totalChars(port),null,ms(),madeAt,copyNow)
+        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size,VERSIONS to versions.size),before,totalChars(port),null,ms(),madeAt,copyNow)
     }
 }

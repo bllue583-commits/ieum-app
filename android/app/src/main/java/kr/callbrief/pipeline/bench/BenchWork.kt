@@ -346,6 +346,8 @@ internal object Bench {
         val settings=SecureSettings(app)
         // v4.3 r24-3: the day's battery budget rides on the same read (a network error above keeps the last value).
         runCatching { PowerConfig.apply(settings,text) }
+        // v5.2 (DESIGN_V8 13): the sealed store's write format (db.format) rides on it too.
+        runCatching { kr.callbrief.DbFormat.apply(settings,text) }
         // v4.4 r25 review: the web view's fragment cap rides on it too.
         runCatching { KakaoConfig.apply(settings,text) }
         // v4.5 r26-1: the site of the forecast (no phone location: the coordinates are written in the config).
