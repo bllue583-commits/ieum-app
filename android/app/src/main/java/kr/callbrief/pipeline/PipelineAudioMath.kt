@@ -99,6 +99,9 @@ internal object PipelineAudioMath {
     /** The share of a piece's loud (90th percentile) level above which a window is speech. Unchanged in v3.3; the golden
      * variant "vadLow" (B7) tries [LOUD_SHARE_LOW] with [SPEECH_FLOOR_LOW] for a quiet other side. */
     const val LOUD_SHARE=0.3f
+    /** v6.4 (plan 5절): the name of the speech setting the app transcribes with, from [kr.callbrief.pipeline.shadow.ShadowCandidates].
+     * Changed only by a build after the shadow's verdict; every transcript records it ([NumberGuard.Times.profile]). */
+    const val ASR_PROFILE="base"
     const val LOUD_SHARE_LOW=0.15f
     /** The noise bound: this many times the quiet (20th percentile) level. v6.1 shadow candidate "noise2" tries 2. */
     const val NOISE_MUL=3f

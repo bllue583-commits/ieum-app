@@ -288,4 +288,19 @@ class ShadowTest {
         assertTrue(c.tasks)
         assertTrue(ShadowConfig.stored(JSONObject().put(ShadowConfig.KEY,c.toJson().toString())).tasks)
     }
+
+    // ---- v6.4 preparation: the app's speech setting by name, recorded with each transcript --------------------------------------
+    @Test fun asrProfileIsRecordedAndReadBack() {
+        assertEquals("base",PipelineAudioMath.ASR_PROFILE)
+        assertEquals(ShadowCandidates.ORIGINAL,ShadowCandidates.CURRENT)
+        assertEquals(ShadowCandidates.ORIGINAL,ShadowCandidates.of("base"))
+        assertEquals(ShadowCandidates.CURRENT,ShadowCandidates.of(ShadowCandidates.AA))
+        assertNull(ShadowCandidates.profile("nope"))
+        val segs=listOf(CallTranscript.Segment(0,1500,"가"),CallTranscript.Segment(2000,3000,"나"))
+        val base=NumberGuard.Times.of(segs,"가\n나")!!
+        assertFalse("base is not written",base.toJson().contains("\"a\""))
+        assertEquals("base",NumberGuard.Times.parse(base.toJson())!!.profile)
+        val other=NumberGuard.Times.of(segs,"가\n나","loud015")!!
+        assertEquals("loud015",NumberGuard.Times.parse(other.toJson())!!.profile)
+    }
 }

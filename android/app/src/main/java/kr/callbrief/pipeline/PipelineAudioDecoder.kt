@@ -21,11 +21,13 @@ import kotlin.math.roundToLong
  * Audio stays in memory on this device; nothing is written to disk or sent anywhere. */
 internal class PipelineAudioDecoder(
     /** F3 silence floor; the golden set compares [PipelineAudioMath.SPEECH_FLOOR_LOW]. */
-    private val speechFloor:Float=PipelineAudioMath.SPEECH_FLOOR,
+    private val speechFloor:Float=kr.callbrief.pipeline.shadow.ShadowCandidates.CURRENT.floor,
     /** F1: channel count and left/right numbers of each decoded recording (first pass only). */
     private val channels:(PipelineChannelStats.Result)->Unit={},
     /** v3.3 B7 (golden variant only): [PipelineAudioMath.LOUD_SHARE] unless measured otherwise. */
-    private val loudShare:Float=PipelineAudioMath.LOUD_SHARE,
+    private val loudShare:Float=kr.callbrief.pipeline.shadow.ShadowCandidates.CURRENT.loudShare,
+    /** v6.4: the noise multiple of the speech threshold ([PipelineAudioMath.NOISE_MUL] in the original setting). */
+    private val noiseMul:Float=kr.callbrief.pipeline.shadow.ShadowCandidates.CURRENT.noiseMul,
     /** v6.1 (DESIGN v6.0 B1): the speech plan of each decoded recording after the first pass (numbers only: what set the threshold). */
     private val vad:(PipelineSpeechPlan)->Unit={},
 ):PipelineAudioSource {
@@ -34,7 +36,7 @@ internal class PipelineAudioDecoder(
         val wav=PipelineAudioMath.isWav(input)
         if(!wav)check(!mime.lowercase().let{it=="audio/wav"||it=="audio/x-wav"||it=="audio/wave"}){"PIPELINE_AUDIO_WAV_HEADER"}
         fun pass(onChunk:PipelineAudioView):PipelineAudioStream = decodeRaw(input,wav,onChunk)
-        val plan=PipelineSpeechPlan(floor=speechFloor,loudShare=loudShare)
+        val plan=PipelineSpeechPlan(floor=speechFloor,loudShare=loudShare,noiseMul=noiseMul)
         val first=pass{ms,x,from,to->plan.add(ms,x,from,to)} // nothing is copied in the first pass
         runCatching{channels(first.channelStats.result())}
         runCatching{this.vad(plan)}
