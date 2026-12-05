@@ -206,7 +206,7 @@ class NativeAutomaticDiscoveryTest {
                 assertEquals("no read again",2,src.opens)
                 assertEquals(receipts,rows("SELECT * FROM receipts").size);assertEquals(requests,rows("SELECT * FROM discovery_intake_requests").size)
                 assertTrue(n.engine.rows().all{it.status==Status.STORED && it.decision.revision>before})
-                src.put("c",modified=now-100000);repeat(2){n.cycle(1,2);t.elapsed+=10}
+                src.put("c",modified=now-200000);repeat(2){n.cycle(1,2);t.elapsed+=10}
                 assertEquals(3,src.opens);assertEquals(3,s.snapshot().length())}}
     }
     /** v5.1 (DESIGN_V8 12, A2): a lost folder grant no longer turns stored files into WAITING_GRANT, which read every one of
