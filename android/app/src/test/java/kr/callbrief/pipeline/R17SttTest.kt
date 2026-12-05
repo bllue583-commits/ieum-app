@@ -238,13 +238,15 @@ class R17SttTest:ProtectedTextHostTestBase() {
     }
     @Test fun anotherRunsStartMarkStillHoldsTheGap() {
         val s=snap(pct=70,plugged="none",status="discharging")
-        val o=PowerStats.noteBatteryStart(JSONObject(),base)
-        assertEquals("gap",(PowerPolicy.decide(s,PowerStats.budget(o,s,base+minute),base+minute) as PowerPolicy.Decision.Wait).reason)
-        assertTrue(PowerPolicy.decide(s,PowerStats.budget(o,s,base+minute,ownStartMs=base),base+minute) is PowerPolicy.Decision.Run)
-        assertFalse("another start",PowerStats.stillRuns(o,s,base+minute,PowerPolicy.Mode.BATTERY,base-1))
+        // v5.0 r31-1: at 14:00 (base is 03:00, the night's hours since v5.0, where the day's gap does not hold: R31NightTest).
+        val noon=base+11*hour
+        val o=PowerStats.noteBatteryStart(JSONObject(),noon)
+        assertEquals("gap",(PowerPolicy.decide(s,PowerStats.budget(o,s,noon+minute),noon+minute) as PowerPolicy.Decision.Wait).reason)
+        assertTrue(PowerPolicy.decide(s,PowerStats.budget(o,s,noon+minute,ownStartMs=noon),noon+minute) is PowerPolicy.Decision.Run)
+        assertFalse("another start",PowerStats.stillRuns(o,s,noon+minute,PowerPolicy.Mode.BATTERY,noon-1))
         // The budget still counts: past 20 minutes of today's battery runs the run ends.
-        val spent=JSONObject().put("today",JSONObject().put("day",PowerPolicy.day(base)).put("battery",JSONObject().put("ms",TranscriptionPower.BATTERY_BUDGET_MS)))
-        assertFalse(PowerStats.stillRuns(PowerStats.noteBatteryStart(spent,base),s,base+minute,PowerPolicy.Mode.BATTERY,base))
+        val spent=JSONObject().put("today",JSONObject().put("day",PowerPolicy.day(noon)).put("battery",JSONObject().put("ms",TranscriptionPower.BATTERY_BUDGET_MS)))
+        assertFalse(PowerStats.stillRuns(PowerStats.noteBatteryStart(spent,noon),s,noon+minute,PowerPolicy.Mode.BATTERY,noon))
     }
 
     // ---- v3.6.1 fix (review, medium): only a rest for a slow piece makes the next piece cold ----

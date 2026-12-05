@@ -58,6 +58,15 @@ class ConfigCheckTest(unittest.TestCase):
         # An old config with the minutes only stays valid (the share is the default).
         self.assertEqual(cc.problems({"power": {"budgetMin": 40}}), [])
 
+    def test_the_night_minutes(self):
+        # v5.0 r31-1 (DESIGN_V8 11-2, review M5): a whole number 0..180 (0 = off); the phone takes anything else as 150.
+        for ok in (0, 1, 150, 180):
+            self.assertEqual(cc.problems({"power": {"nightMin": ok}}), [], ok)
+        self.assertEqual(cc.problems({"power": {"budgetMin": 40, "budgetPct": 10, "nightMin": 120}}), [])
+        for bad in (-1, 181, "150", 150.5, True, None):
+            self.assertTrue(cc.problems({"power": {"nightMin": bad}}), bad)
+        self.assertTrue(cc.problems({"power": {"nightMinutes": 150}}))
+
     def test_the_web_view_cap(self):
         # v4.4 r25 review: a whole number 1000..6000; the phone takes anything else as 2000, so the copy step refuses it.
         self.assertEqual(cc.problems({"kakao": {"webMax": 3500}}), [])

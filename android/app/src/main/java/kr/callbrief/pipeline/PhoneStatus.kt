@@ -70,7 +70,8 @@ internal object PhoneStatus {
         val review:JSONObject?=null,
         /** v3.9 r20-2 (DESIGN_V7 6): `feedback{wrong, undone}` ([TaskFeedback.heartbeat]), counts only; zeros when null. */
         val feedback:JSONObject?=null,
-        /** v4.1 r22-1: `privacy{keptByName, keptByLink, uploadedUnlinked}` ([privacy]), counts only. */
+        /** v4.1 r22-1: `privacy{keptByName, keptByLink, uploadedUnlinked}` ([privacy]; v5.0 r31-1: keptByTime, heldAmbiguous,
+         * timeCheckFailed), counts only. */
         val privacy:JSONObject?=null,
         /** v4.1 r22-4: `selfCheck{day, shown[code]}` ([selfCheck]): the self-check notices shown that day, codes only. */
         val selfCheck:JSONObject?=null,
@@ -422,6 +423,9 @@ internal object PhoneStatus {
     /** v4.1 r22-1 (design E9): the privacy gate of calls without their call-log entry, numbers only (zeros when none). */
     internal fun privacy(s:JSONObject):JSONObject=JSONObject().put("keptByName",s.optLong(CallRecordStore.PRIVACY_N_KEPT_BY_NAME,0))
         .put("keptByLink",s.optLong(CallRecordStore.PRIVACY_N_KEPT_BY_LINK,0)).put("uploadedUnlinked",s.optLong(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED,0))
+        // v5.0 r31-1 (DESIGN_V8 11-3, 11-6): the time check's forgotten and held calls, and its failed passes.
+        .put("keptByTime",s.optLong(CallRecordStore.PRIVACY_N_KEPT_BY_TIME,0)).put("heldAmbiguous",s.optLong(CallRecordStore.PRIVACY_N_HELD_AMBIGUOUS,0))
+        .put("timeCheckFailed",s.optLong(CallRecordStore.PRIVACY_N_TIME_CHECK_FAILED,0))
     /** v3.8 r18-lock: the certificate check and the number hash salt, yes/no and counts only (never the salt). */
     internal fun security(s:JSONObject):JSONObject { val o=UpdateCert.heartbeat(s);val p=kr.callbrief.LocalPrivacy.heartbeat(s)
         for(k in p.keys()) o.put(k,p.get(k));return o }

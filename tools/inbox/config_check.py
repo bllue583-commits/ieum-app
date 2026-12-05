@@ -68,13 +68,16 @@ def problems(cfg):
             out.append("power must be an object")
         else:
             for k in p:
-                if k not in ("budgetMin", "budgetPct"):
+                if k not in ("budgetMin", "budgetPct", "nightMin"):
                     out.append(f"power: unknown key {k}")
             if "budgetMin" in p and not _int(p["budgetMin"], 10, 60):
                 out.append("power.budgetMin must be a whole number 10..60")
             # v4.6 r27-1: the share of the battery (%) a day's battery runs may take (absent: 5).
             if "budgetPct" in p and not _int(p["budgetPct"], 3, 15):
                 out.append("power.budgetPct must be a whole number 3..15")
+            # v5.0 r31-1 (DESIGN_V8 11-2): minutes of night catch-up runs on battery, 00:30-05:00 (absent: 150; 0 = off).
+            if "nightMin" in p and not _int(p["nightMin"], 0, 180):
+                out.append("power.nightMin must be a whole number 0..180")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
