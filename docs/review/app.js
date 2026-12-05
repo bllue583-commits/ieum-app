@@ -1,6 +1,6 @@
 // 확인 요청 page logic. See index.html for what this page may touch (GitHub API only) and crypto.js for the clip format.
 import { newKeyPair, publicKeyB64, openSealed, unpack } from "./crypto.js";
-import { outcomeOf, aggregate } from "./score.js";
+import { outcomeOf, aggregate, QUICK, QUICK_CHOICES } from "./score.js";
 
 const REPO = "bllue583-commits/ieum-inbox";
 const BRANCH = "review";
@@ -108,8 +108,37 @@ let queue = [], current = null, keys = null;
 
 function show(id) { for (const s of ["setup", "work", "done"]) $(s).hidden = s !== id; }
 
+// v6.1 빠른 판정: one short sound, two texts (or one line for a number), one press. Both texts are shown exactly as the phone
+// normalised them and with the same words around them, so neither side looks like "the new one".
+const QUICK_LABELS = { left: "왼쪽이 맞아요", right: "오른쪽이 맞아요", both: "둘 다 틀려요", same: "표기만 달라요", cant: "잘 안 들려요",
+  ok: "숫자 맞아요", wrong: "숫자 틀려요" };
+function renderQuick(item) {
+  const { meta, wav } = item;
+  $("itemHead").textContent = meta.kind === "quick" ? "어느 쪽이 들린 대로인가요?" : "이 줄의 숫자가 들린 대로인가요?";
+  $("head").textContent = `확인할 것 ${queue.length + 1}건`;
+  $("itemWhen").textContent = `${meta.call?.at || ""} · ${meta.call?.who || ""}`;
+  if ($("player").src) URL.revokeObjectURL($("player").src);
+  $("player").src = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+  $("clipNote").textContent = meta.kind === "quick" ? "몇 초짜리 녹음이에요. 두 글은 같은 녹음을 두 번 받아쓴 것이고, 어느 쪽이 앱의 지금 방식인지는 알려 드리지 않아요." : "";
+  const lines = $("lines"); lines.replaceChildren();
+  $("tasks").replaceChildren(); $("wholeExtra").hidden = true;
+  if (meta.kind === "quick") {
+    const q = meta.quick || {};
+    const side = (label, text) => el("div", { class: "line" }, el("div", { class: "who", text: label }),
+      el("div", { class: "said", text: [q.before, text || "(말 없음)", q.after].filter(Boolean).join(" ") }));
+    lines.append(side("왼쪽", q.left), side("오른쪽", q.right));
+  } else (meta.lines || []).forEach(text => lines.append(el("div", { class: "line focus" }, el("div", { class: "said", text }))));
+  const g = choiceGroup(QUICK_CHOICES[meta.kind].map(c => [c, QUICK_LABELS[c]]), check, null);
+  lines.append(g.box);
+  $("workErr").textContent = "";
+  current = { ...item, ui: { quick: g.state, lines: [], task: null, tasks: [] } };
+  check();
+  show("work");
+}
+
 async function render(item) {
   const { meta, wav } = item;
+  if (QUICK.has(meta.kind)) return renderQuick(item);
   const whole = meta.kind === "whole";
   $("itemHead").textContent = whole ? "통화 전체" : "이 부분";
   $("head").textContent = `확인할 것 ${queue.length + 1}건`;
@@ -152,12 +181,13 @@ async function render(item) {
 function check() {
   if (!current) return;
   const { ui } = current;
-  const all = [...ui.lines.filter(Boolean), ...(ui.task ? [ui.task.state] : []), ...ui.tasks.map(t => t.state)];
+  const all = [...ui.lines.filter(Boolean), ...(ui.task ? [ui.task.state] : []), ...ui.tasks.map(t => t.state), ...(ui.quick ? [ui.quick] : [])];
   $("send").disabled = all.some(s => !s.status);
 }
 
 function answerOf() {
   const { meta, ui } = current;
+  if (QUICK.has(meta.kind)) return { schema: "ieum.review.answer.v1", id: meta.id, kind: meta.kind, atMs: Date.now(), choice: ui.quick.status };
   const line = s => s ? { status: s.status, ...(s.status === "fixed" ? { text: s.text } : {}) } : null;
   const task = t => ({ itemId: t.itemId, status: t.state.status, ...(t.state.text && ["number", "owner", "wrong"].includes(t.state.status) ? { text: t.state.text } : {}) });
   const a = { schema: "ieum.review.answer.v1", id: meta.id, kind: meta.kind, atMs: Date.now(),
@@ -175,6 +205,7 @@ function answerOf() {
 // What goes to the mailbox: the item judgments only (the phone reads nothing else), notes cut to 80 letters. Corrected
 // lines, missed promises and names stay in this page: they only feed the numbers (review M1: the token carries no text).
 function wireOf(a) {
+  if (QUICK.has(a.kind)) return { schema: a.schema, id: a.id, kind: a.kind, atMs: a.atMs, choice: a.choice };
   const t = x => x && { itemId: x.itemId, status: x.status, ...(x.text ? { text: x.text.slice(0, 80) } : {}) };
   return { schema: a.schema, id: a.id, kind: a.kind, atMs: a.atMs, ...(a.task ? { task: t(a.task) } : {}), ...(a.tasks ? { tasks: a.tasks.map(t) } : {}) };
 }

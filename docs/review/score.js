@@ -39,6 +39,9 @@ const NUMBERISH = /[0-9]|[일이삼사오육칠팔구십백천만]\s?(?:층|톤|
 
 /** The numbers one answer gives (no text). meta: the clip's JSON; answer: what the page writes to answers/<id>.json. */
 export function outcomeOf(meta, answer, atMs) {
+  // v6.1 shadow pairs and number checks: only the choice. The page never knows which side is the candidate (the phone does),
+  // and these never feed the gold numbers or the flag precision.
+  if (QUICK.has(meta.kind)) return { id: meta.id, kind: meta.kind, quick: true, choice: answer.choice ?? null, app: meta.app ?? null, atMs };
   const random = meta.kind === "whole";
   const out = { id: meta.id, random, kind: random ? "whole" : "line", app: meta.app ?? null, durationS: meta.call?.durationS ?? 0, atMs };
   const lines = meta.lines || [];
@@ -86,13 +89,16 @@ export function outcomeOf(meta, answer, atMs) {
   return out;
 }
 
+export const QUICK = new Set(["quick", "quickNumber"]);
+export const QUICK_CHOICES = { quick: ["left", "right", "both", "same", "cant"], quickNumber: ["ok", "wrong", "cant"] };
+
 const r4 = x => Math.round(x * 10000) / 10000;
 
 /** status/gold-transcript.json and status/gold-commit.json (keys of tools/inbox/score.py item_gold) from the outcomes;
  * null for a file with nothing to show yet. flags: precision of the flagged lines (for the page, not the scorecard). */
 export function aggregate(outcomes, nowMs) {
   const whole = outcomes.filter(o => o.random);
-  const lines = outcomes.filter(o => !o.random);
+  const lines = outcomes.filter(o => !o.random && !o.quick);
   const sum = (arr, f) => arr.reduce((a, o) => a + (f(o) || 0), 0);
   let transcript = null, commit = null;
   const refChars = sum(whole, o => o.text?.refChars);

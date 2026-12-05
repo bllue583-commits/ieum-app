@@ -26,6 +26,8 @@ internal class PipelineAudioDecoder(
     private val channels:(PipelineChannelStats.Result)->Unit={},
     /** v3.3 B7 (golden variant only): [PipelineAudioMath.LOUD_SHARE] unless measured otherwise. */
     private val loudShare:Float=PipelineAudioMath.LOUD_SHARE,
+    /** v6.1 (DESIGN v6.0 B1): the speech plan of each decoded recording after the first pass (numbers only: what set the threshold). */
+    private val vad:(PipelineSpeechPlan)->Unit={},
 ):PipelineAudioSource {
     override fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink):PipelineAudioInfo {
         check(input.size>0){"PIPELINE_AUDIO_EMPTY"}
@@ -35,6 +37,7 @@ internal class PipelineAudioDecoder(
         val plan=PipelineSpeechPlan(floor=speechFloor,loudShare=loudShare)
         val first=pass{ms,x,from,to->plan.add(ms,x,from,to)} // nothing is copied in the first pass
         runCatching{channels(first.channelStats.result())}
+        runCatching{this.vad(plan)}
         val vad=plan.applies()
         var index=0;var raw=0
         val assembler=if(vad) PipelineSpeechAssembler(plan){ms,x->sink.chunk(index++,ms,x)} else null

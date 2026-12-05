@@ -98,22 +98,24 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
         fun segmentsOf(output:kr.callbrief.AndroidWhisperOutput):List<CallTranscript.Segment> =
             (0 until output.segments.length()).map { i -> val s=output.segments.getJSONObject(i)
                 val unsure=s.optJSONArray("uncertainNumbers")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
-                CallTranscript.Segment(s.getLong("startMs"),s.getLong("endMs"),s.getString("text"),unsure) }
+                CallTranscript.Segment(s.getLong("startMs"),s.getLong("endMs"),s.getString("text"),unsure,s.optInt("numberP",-1),s.optDouble("nsp",-1.0).toFloat()) }
     }
 }
 
 /** v3.3 (DESIGN_V4 3.2-1): the numbers of one finished piece. Never its text. */
-internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?) {
+internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?,
+                                   /** v6.1 (B5): windows that gave text though "no speech" was likely ([kr.callbrief.AndroidWhisperEngine.noSpeechWindows]). */
+                                   val noSpeechWin:Int=0) {
     companion object {
         fun of(o:kr.callbrief.AndroidWhisperOutput,segments:List<CallTranscript.Segment>)=
-            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings)
+            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings,kr.callbrief.AndroidWhisperEngine.noSpeechWindows(segments))
         /** Running totals under [PhoneStatus.STT_DECODE] for the heartbeat's transcription.decode: {"pieces","segments",
          * "repaired","dropped","uncertainNumbers","timed","encodeMs","decodeMs","batchdMs","promptMs","sampleMs",
          * "fallbackP","fallbackH","last":{the timings of the last piece}}. Numbers only. */
         fun add(previous:JSONObject?,s:SttPieceStats):JSONObject {
             val o=previous?.let { JSONObject(it.toString()) } ?: JSONObject()
             fun plus(k:String,v:Number) { o.put(k,if(v is Long||v is Int) o.optLong(k,0)+v.toLong() else Math.round((o.optDouble(k,0.0).takeIf { it.isFinite() } ?: 0.0)*10+v.toDouble()*10)/10.0) }
-            plus("pieces",1);plus("segments",s.segments);plus("repaired",s.repaired);plus("dropped",s.dropped);plus("uncertainNumbers",s.uncertainNumbers)
+            plus("pieces",1);plus("segments",s.segments);plus("repaired",s.repaired);plus("dropped",s.dropped);plus("uncertainNumbers",s.uncertainNumbers);plus("noSpeechWin",s.noSpeechWin)
             s.timings?.let { t ->
                 plus("timed",1)
                 for(k in kr.callbrief.AndroidWhisperEngine.TIMING_KEYS) if(t.has(k)) { if(k.startsWith("fallback")) plus(k,t.getLong(k)) else plus(k,t.getDouble(k)) }
@@ -534,7 +536,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 val window=when(run.mode) { PowerPolicy.Mode.BATTERY -> CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs())
                     PowerPolicy.Mode.NIGHT -> CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(now),store.bytesPerMs(),night=true)
                     PowerPolicy.Mode.PLUGGED -> null }
-                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
+                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } },vad={ p -> settings.update{ VadStats.accumulate(it,p) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
                         pieceStats={ st -> runCatching { settings.update { s -> s.put(PhoneStatus.STT_DECODE,SttPieceStats.add(runCatching { JSONObject(s.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),st).toString()) } } }),
                     read={ c -> readAudio(local,c) },
                     skipReason={ c -> skipReason(c,settings) },
@@ -669,6 +671,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         const val PLUG="ieum.calls.transcribe.plug"
         /** After new recordings arrive. A pass already running is followed by one more. No constraints (v3.6): the run decides. */
         fun enqueue(context:Context,policy:ExistingWorkPolicy=ExistingWorkPolicy.APPEND_OR_REPLACE) {
+            // v6.1: the shadow never holds the model while the app's own transcription wants it (plan 7절).
+            kr.callbrief.pipeline.shadow.ShadowWork.cancel(context)
             WorkManager.getInstance(context).enqueueUniqueWork(ONCE,policy,OneTimeWorkRequestBuilder<CallTranscriptionWork>().build())
         }
         /** v3.6: wake again after [delayMs] (a tick that queues the run), never holding the run's own chain. */

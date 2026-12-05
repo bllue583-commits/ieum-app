@@ -24,7 +24,12 @@ data class CallTranscript(
 ) {
     /** [uncertainNumbers] (v3.3 seam, r13-2 fills, r13-1 reads): number tokens in [text] whose lowest token probability was
      * under 0.5, as they appear in [text] (digits as written by the recognizer). Empty when all were sure or unknown. */
-    data class Segment(val startMs:Long,val endMs:Long,val text:String,val uncertainNumbers:List<String> =emptyList())
+    data class Segment(val startMs:Long,val endMs:Long,val text:String,val uncertainNumbers:List<String> =emptyList(),
+                       /** v6.1: the lowest token probability of the numbers in [text] in tenths (0..9), -1 without numbers or unknown.
+                        * Kept in segments_json "p" so the number quick check can draw lines by it (DESIGN v6.5 2-2). */
+                       val numberP:Int=-1,
+                       /** v6.1: the no-speech probability of this segment's window, -1 when unknown (shadow and heartbeat counts only). */
+                       val noSpeech:Float=-1f)
 }
 
 /** Implemented by the analysis side: store the transcript durably (idempotent per recordingId+sourceVersion+audioSha256)

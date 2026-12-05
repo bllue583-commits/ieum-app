@@ -38,4 +38,11 @@ assert.equal(aggregate([lo], 9).transcript, null); assert.equal(aggregate([lo], 
 const o2 = outcomeOf(whole, { ...ans, unheard: "삼 층 먼저요", tasks: [{ status: "wrong" }, { status: "ok" }, { status: "ok" }] }, 8);
 assert.equal(o2.text.unheard, 5); assert.equal(o2.text.edits, 6); assert.equal(o2.text.refChars, o.text.refChars + 5);
 assert.equal(o2.text.numTotal, 3); assert.equal(o2.commit.numExact, 1);
+// v6.1 shadow pairs and number checks: the choice only, never in the gold numbers nor the flag precision.
+const q = outcomeOf({ id: "c_3", kind: "quick", quick: { left: "a", right: "b" } }, { choice: "left", lines: [{ status: "fixed", text: "x" }] }, 10);
+assert.deepEqual(q, { id: "c_3", kind: "quick", quick: true, choice: "left", app: null, atMs: 10 });
+const qn = outcomeOf({ id: "c_4", kind: "quickNumber", lines: ["3천"] }, { choice: "wrong" }, 11);
+assert.equal(qn.quick, true); assert.equal(qn.choice, "wrong");
+assert.deepEqual(aggregate([o, lo, q, qn], 9).flags, { asked: 1, hit: 1 });
+assert.equal(aggregate([q, qn], 9).transcript, null);
 console.log("ok");

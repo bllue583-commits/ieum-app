@@ -27,13 +27,16 @@ internal object NumberGuard {
     /** The time of each transcript line (a line is one recognised segment) and the uncertain numbers of some lines.
      * Stored in call_records.segments_json as {"v":1,"s":[start of each line, seconds after the start of the one before],
      * "d":[length of each line in seconds],"u":{"line":["30"]}}: a few bytes a line, no words (the words are the transcript). */
-    data class Times(val startsMs:List<Long>,val endsMs:List<Long>,val uncertain:Map<Int,List<String>> =emptyMap()) {
+    data class Times(val startsMs:List<Long>,val endsMs:List<Long>,val uncertain:Map<Int,List<String>> =emptyMap(),
+                     /** v6.1 (DESIGN v6.5 2-2): line → lowest number-token probability in tenths (0..9), lines with numbers only ("p"). */
+                     val numberP:Map<Int,Int> =emptyMap()) {
         val size get()=startsMs.size
         fun toJson():String {
             val s=JSONArray();val d=JSONArray();var prev=0L
             for(i in startsMs.indices) { val st=startsMs[i]/1000;s.put(st-prev);prev=st;d.put(maxOf(0L,(endsMs[i]+999)/1000-st)) }
             val o=JSONObject().put("v",1).put("s",s).put("d",d)
             if(uncertain.isNotEmpty()) o.put("u",JSONObject().apply { uncertain.forEach { (k,v) -> put(k.toString(),JSONArray(v.map { it.take(12) }.take(6))) } })
+            if(numberP.isNotEmpty()) o.put("p",JSONObject().apply { numberP.forEach { (k,v) -> put(k.toString(),v.coerceIn(0,9)) } })
             return o.toString()
         }
         companion object {
@@ -43,7 +46,8 @@ internal object NumberGuard {
                 if(segs.isEmpty() || segs.size>MAX_SEGMENTS) return null
                 if(segs.size!=text.split("\n").size) return null
                 val u=segs.withIndex().filter { it.value.uncertainNumbers.isNotEmpty() }.associate { it.index to it.value.uncertainNumbers }
-                return Times(segs.map { maxOf(0L,it.startMs) },segs.map { maxOf(it.startMs,it.endMs) },u)
+                val p=segs.withIndex().filter { it.value.numberP>=0 }.associate { it.index to it.value.numberP }
+                return Times(segs.map { maxOf(0L,it.startMs) },segs.map { maxOf(it.startMs,it.endMs) },u,p)
             }
             fun parse(json:String?):Times? = runCatching {
                 val o=JSONObject(json?.takeIf { it.startsWith("{") } ?: return null)
@@ -52,7 +56,8 @@ internal object NumberGuard {
                 var at=0L;val starts=ArrayList<Long>();val ends=ArrayList<Long>()
                 for(i in 0 until s.length()) { at+=s.getLong(i);starts+=at*1000;ends+=(at+d.getLong(i))*1000 }
                 val u=o.optJSONObject("u")?.let { m -> m.keys().asSequence().mapNotNull { k -> k.toIntOrNull()?.let { i -> i to m.getJSONArray(k).let { a -> (0 until a.length()).map { a.getString(it) } } } }.toMap() }.orEmpty()
-                Times(starts,ends,u)
+                val p=o.optJSONObject("p")?.let { m -> m.keys().asSequence().mapNotNull { k -> k.toIntOrNull()?.let { i -> i to m.optInt(k,-1) } }.filter { it.second in 0..9 }.toMap() }.orEmpty()
+                Times(starts,ends,u,p)
             }.getOrNull()
         }
     }

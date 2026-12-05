@@ -179,7 +179,10 @@ internal object Review {
             val id=name.removeSuffix(".json")
             // Review M3: only an answer to a clip this phone sent, and only once (a failed delete must not apply it again).
             if(id in byId && id !in seen) {
-                runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { if(apply(it)) applied++ } }
+                // v6.1: a shadow pair or number check (the phone's own record says which, never the answer file) is counted, not applied.
+                if(byId[id]?.optString("kind") in QUICK_KINDS)
+                    runCatching { val a=JSONObject(h.getText("answers/$name"));kr.callbrief.pipeline.shadow.Shadow.update(settings) { kr.callbrief.pipeline.shadow.Shadow.count(it,id,a) } }
+                else runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { if(apply(it)) applied++ } }
                 seen+=id
                 settings.update { val c=parse(it.optString(KEY));c.put("answeredIds",JSONArray(seen.takeLast(100)));it.put(KEY,c.toString()) }
             }
@@ -208,6 +211,33 @@ internal object Review {
             .put("oldestH",oldest?.let { o -> (now-o)/3_600_000L } ?: JSONObject.NULL).put("atMs",now).toString()) } }
         queue(app)
     }.onFailure { e -> runCatching { SecureSettings(app).update { val c=parse(it.optString(KEY));c.put("lastCode",code(e));it.put(KEY,c.toString()) } } } }
+
+    /** v6.1: the kinds the shadow sends (quick pairs and number checks). */
+    val QUICK_KINDS=setOf("quick","quickNumber")
+    /** Known before it is on the server (review M2): a sweep in between neither deletes it as unknown nor drops the branch. */
+    fun register(settings:SecureSettings,id:String,at:Long,kind:String) = settings.update { o -> val c=parse(o.optString(KEY))
+        val live=c.optJSONArray("live") ?: JSONArray().also { a -> c.put("live",a) }
+        live.put(JSONObject().put("id",id).put("atMs",at).put("kind",kind));o.put(KEY,c.toString()) }
+    fun unregister(settings:SecureSettings,id:String) = settings.update { o -> val c=parse(o.optString(KEY))
+        c.put("live",JSONArray(live(c).filter { x -> x.optString("id")!=id }));o.put(KEY,c.toString()) }
+
+    /** A line's clip: the speech piece (silence removed, exactly what the recognizer heard, so the line's times fit) from
+     * [CLIP_PAD_MS] before to after the line, at most [maxMs]. (WAV, from ms, to ms on the original recording.) */
+    fun lineClip(app:Context,bench:BenchCall,times:NumberGuard.Times,line:Int,maxMs:Long=CLIP_MAX_MS):Triple<ByteArray,Long,Long> {
+        val rate=PipelineAudioMath.TARGET_RATE
+        val start=times.startsMs[line];val end=maxOf(times.endsMs[line],start+1000)
+        var best:Triple<ByteArray,Long,Long>?=null
+        BenchAudio.read(app,bench).use { input -> PipelineAudioDecoder().decode(input,bench.mime) { _,offset,pcm ->
+            val pieceEnd=offset+pcm.size*1000L/rate
+            if(best==null && start>=offset && start<pieceEnd) {
+                val fromMs=(start-offset-CLIP_PAD_MS).coerceAtLeast(0)
+                val toMs=minOf(end-offset+CLIP_PAD_MS,fromMs+maxMs)
+                val a=(fromMs*rate/1000).toInt().coerceIn(0,pcm.size);val z=(toMs*rate/1000).toInt().coerceIn(a,pcm.size)
+                best=Triple(wav(pcm,a,z),offset+fromMs,offset+toMs)
+            }
+        } }
+        return best ?: error("REVIEW_NO_PIECE")
+    }
 
     fun applyEffect(app:Context,e:Effect):Boolean = runCatching { kr.callbrief.IeumApplication.store(app).reviewMark(e.itemId,e.wrong,e.note) }.getOrDefault(false)
 
@@ -334,25 +364,12 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
      * heard, so the line's times fit) from [Review.CLIP_PAD_MS] before to after the line, at most [Review.CLIP_MAX_MS]. A whole
      * call: the full recording, silence kept. */
     private fun clip(app:Context,bench:BenchCall,item:ReviewPick.Item):Triple<ByteArray,Long,Long> {
-        val rate=PipelineAudioMath.TARGET_RATE
         if(item.line<0) {
             val f=java.io.File(app.noBackupFilesDir,"review-whole.wav")
             try { val ms=BenchAudio.read(app,bench).use { kr.callbrief.pipeline.bench.Samples.writeWav(it,f) };return Triple(f.readBytes(),0L,ms) }
             finally { f.delete() }
         }
-        val times=item.call.times ?: error("REVIEW_NO_TIMES")
-        val start=times.startsMs[item.line];val end=maxOf(times.endsMs[item.line],start+1000)
-        var best:Triple<ByteArray,Long,Long>?=null
-        BenchAudio.read(app,bench).use { input -> PipelineAudioDecoder().decode(input,bench.mime) { _,offset,pcm ->
-            val pieceEnd=offset+pcm.size*1000L/rate
-            if(best==null && start>=offset && start<pieceEnd) {
-                val fromMs=(start-offset-Review.CLIP_PAD_MS).coerceAtLeast(0)
-                val toMs=minOf(end-offset+Review.CLIP_PAD_MS,fromMs+Review.CLIP_MAX_MS)
-                val a=(fromMs*rate/1000).toInt().coerceIn(0,pcm.size);val z=(toMs*rate/1000).toInt().coerceIn(a,pcm.size)
-                best=Triple(Review.wav(pcm,a,z),offset+fromMs,offset+toMs)
-            }
-        } }
-        return best ?: error("REVIEW_NO_PIECE")
+        return Review.lineClip(app,bench,item.call.times ?: error("REVIEW_NO_TIMES"),item.line)
     }
 
     companion object {

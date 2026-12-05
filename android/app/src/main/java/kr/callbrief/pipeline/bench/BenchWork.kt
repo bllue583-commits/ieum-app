@@ -355,6 +355,8 @@ internal object Bench {
         // 확인 요청 (DESIGN_V8 10, user 12/4): its switch rides on the same read, then its hourly sweep.
         runCatching { kr.callbrief.pipeline.review.ReviewConfig.apply(settings,text) }
         runCatching { kr.callbrief.pipeline.review.Review.onHeartbeat(app,store) }
+        // v6.1 (DESIGN v6.5 2): the shadow's switch (`shadow`, `quick`), its counts for the mailbox and the night's work.
+        runCatching { kr.callbrief.pipeline.shadow.Shadow.onHeartbeat(app,store,text) }
         val snap=settings.snapshot()
         val (oldBench,oldSamples)=config(snap)
         val changed=oldBench!=bench || oldSamples!=sample

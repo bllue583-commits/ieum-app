@@ -12,6 +12,9 @@ import sys
 CANDIDATES = {"a", "b", "c"}
 
 
+SHADOW_CANDIDATES = ("aa", "loud015", "noise2")
+
+
 def _int(v, lo, hi):
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
 
@@ -21,7 +24,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db"):
+        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db", "shadow", "quick"):
             out.append(f"unknown block: {k}")
     b = cfg.get("bench")
     if b is not None:
@@ -105,6 +108,41 @@ def problems(cfg):
             rs = rv.get("randomShare")
             if rs is not None and not (isinstance(rs, (int, float)) and not isinstance(rs, bool) and 0.1 <= rs <= 1):
                 out.append("review.randomShare must be 0.1..1 (the random share is what the scorecard counts)")
+    # v6.1 (DESIGN v6.5 2): the shadow transcription and the quick checks. The candidate is a name from the phone's own table
+    # (ShadowCandidates.kt); the phone turns the shadow off for any other name. Needs review.on (the clips go the same way).
+    sh = cfg.get("shadow")
+    if sh is not None:
+        if not isinstance(sh, dict):
+            out.append("shadow must be an object")
+        else:
+            for k in sh:
+                if k not in ("on", "cand", "min", "minFull"):
+                    out.append(f"shadow: unknown key {k}")
+            if not isinstance(sh.get("on"), bool):
+                out.append("shadow.on must be true or false (not a string)")
+            if "cand" in sh and sh["cand"] not in SHADOW_CANDIDATES:
+                out.append("shadow.cand must be one of " + ", ".join(SHADOW_CANDIDATES))
+            if "min" in sh and not _int(sh["min"], 0, 60):
+                out.append("shadow.min must be a whole number 0..60 (computing minutes a night)")
+            if "minFull" in sh and not _int(sh["minFull"], 0, 90):
+                out.append("shadow.minFull must be a whole number 0..90")
+            if sh.get("on") is True and not (isinstance(cfg.get("review"), dict) and cfg["review"].get("on") is True):
+                out.append("shadow.on needs review.on (the shadow's clips go to the reviewer the same way)")
+    qk = cfg.get("quick")
+    if qk is not None:
+        if not isinstance(qk, dict):
+            out.append("quick must be an object")
+        else:
+            for k in qk:
+                if k not in ("perDay", "numbers", "numC"):
+                    out.append(f"quick: unknown key {k}")
+            if "perDay" in qk and not _int(qk["perDay"], 0, 20):
+                out.append("quick.perDay must be a whole number 0..20")
+            if "numbers" in qk and not isinstance(qk["numbers"], bool):
+                out.append("quick.numbers must be true or false")
+            nc = qk.get("numC")
+            if nc is not None and not (isinstance(nc, (int, float)) and not isinstance(nc, bool) and 0 <= nc <= 1):
+                out.append("quick.numC must be 0..1")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
