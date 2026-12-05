@@ -119,14 +119,15 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
 
     @Test fun everyDrawingAsksAlsoTheSecondAlertAndTheCountsAreOncePerCall() {
         CallCardOverlay.sdk={ 36 }
-        ring();settle(50);answer();settle(CallCardOverlay.NOTICE_AGAIN_MS+CallCardOverlay.NOTICE_CHECK_MS*2)
+        // The check's result goes worker -> main -> worker: one more settle runs the main post the worker made after the last idle.
+        ring();settle(50);answer();settle(CallCardOverlay.NOTICE_AGAIN_MS+CallCardOverlay.NOTICE_CHECK_MS*2);settle()
         val all=synchronized(posts) { posts.toList() }
         assertTrue("drawn more than once (r29's alert again too)",all.size>=3);assertTrue(all.all(::asks))
         assertEquals("asked once per call",1,asked);assertEquals("promoted once per call",1,promoted)
         idle()
         // Not promoted by the system (the person or Samsung said no): asked, not promoted.
         systemPromotes=false
-        ring();settle(50);settle(CallCardOverlay.NOTICE_CHECK_MS*2)
+        ring();settle(50);settle(CallCardOverlay.NOTICE_CHECK_MS*2);settle()
         assertEquals(2,asked);assertEquals(1,promoted)
         idle()
     }
