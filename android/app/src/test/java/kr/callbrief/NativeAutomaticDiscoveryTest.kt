@@ -191,6 +191,36 @@ class NativeAutomaticDiscoveryTest {
                 t.elapsed+=3_600_000;n.cycle(1,1);n.cycle(1,1);assertEquals(opens,src.opens)
                 t.elapsed+=86_400_000;n.cycle(1,1);n.cycle(1,1);assertTrue(src.opens>opens)}}
     }
+    /** v5.1 (DESIGN_V8 12, A): a privacy setting change gives every file a new policy revision. A stored file that stays
+     * allowed takes the new decision without being read again; a new file after it is read as usual. */
+    @Test fun N33APolicyRevisionDoesNotReadStoredFilesAgain()=worker {
+        val src=Source().apply{put("a",modified=now-900000);put("b",modified=now-300000)};val t=Time();val privacy=JSONObject()
+        store().use{s->s.initializeEmpty()
+            NativeDiscoverySession(s,src,selected(src),{JSONObject(privacy.toString())},t,{now},true,config).use{n->
+                n.cycle(1,2);t.elapsed+=10;n.cycle(1,2)
+                assertEquals(2,src.opens);assertTrue(n.engine.rows().all{it.status==Status.STORED})
+                val before=n.engine.rows().map{it.decision.revision}.toSet().single()
+                val receipts=rows("SELECT * FROM receipts").size;val requests=rows("SELECT * FROM discovery_intake_requests").size
+                privacy.put("exclusions",org.json.JSONArray().put("SYNTHETIC_EXCLUSION"))
+                repeat(3){n.cycle(1,2);t.elapsed+=10}
+                assertEquals("no read again",2,src.opens)
+                assertEquals(receipts,rows("SELECT * FROM receipts").size);assertEquals(requests,rows("SELECT * FROM discovery_intake_requests").size)
+                assertTrue(n.engine.rows().all{it.status==Status.STORED && it.decision.revision>before})
+                src.put("c",modified=now-100000);repeat(2){n.cycle(1,2);t.elapsed+=10}
+                assertEquals(3,src.opens);assertEquals(3,s.snapshot().length())}}
+    }
+    /** v5.1 (DESIGN_V8 12, A2): a lost folder grant no longer turns stored files into WAITING_GRANT, which read every one of
+     * them again when the grant came back. */
+    @Test fun N34AGrantPauseDoesNotReadStoredFilesAgain()=worker {
+        val src=Source().apply{put("a",modified=now-900000);put("b",modified=now-300000)};val t=Time()
+        store().use{s->s.initializeEmpty();session(s,src,t).use{n->
+            n.cycle(1,2);t.elapsed+=10;n.cycle(1,2);assertEquals(2,src.opens)
+            src.grant=false;runCatching{n.cycle(1,2)};t.elapsed+=10
+            assertTrue(n.engine.rows().all{it.status==Status.STORED})
+            src.grant=true;repeat(3){n.cycle(1,2);t.elapsed+=10}
+            assertEquals(2,src.opens);assertTrue(n.engine.rows().all{it.status==Status.STORED})
+            assertEquals(2,rows("SELECT * FROM receipts").size)}}
+    }
     @Test fun N27TimeBudgetKeepsGoingUntilTheLineIsEmpty()=worker {
         val src=Source().apply{put("a",modified=now-900000);put("b",modified=now-600000);put("c",modified=now-300000)};val t=Time();val wide=Config(10,10000,1000,25000000,10)
         src.onInventory={t.elapsed+=50}

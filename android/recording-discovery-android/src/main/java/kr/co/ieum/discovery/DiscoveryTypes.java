@@ -58,7 +58,10 @@ public final class DiscoveryTypes {
          * 2,500 characters), a native receipt and a vault receipt (about 450 more) for every stored recording, every day: 11/13
          * that was 2,078 requests for 333 recordings and about 6 points of the sealed store a day. A changed name, size or
          * modified time still makes the file read at once; only the look at a file whose metadata did not change is rarer. */
-        public static final long RECHECK_MS=30L*86_400_000L;
+        /* v5.1 (DESIGN_V8 12, B): ten years, that is never. A recording app does not change a finished file; a changed name,
+         * size or modified time is read at once anyway. The monthly look read every stored recording again (all of them on
+         * the same week after 11/13) and left two permanent receipts each time. Tests still pass a short interval. */
+        public static final long RECHECK_MS=3650L*86_400_000L;
         public static Config conservative(){return new Config(20000,120000,RECHECK_MS,MAX_AUDIO_BYTES,512);}
     }
     public static final class Metadata {

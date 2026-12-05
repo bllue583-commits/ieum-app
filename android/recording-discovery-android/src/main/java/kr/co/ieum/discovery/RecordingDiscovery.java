@@ -71,12 +71,19 @@ public final class RecordingDiscovery {
             Seed seed=bootstrap.find(selection,m,d);if(seed!=null){r.recordingId=seed.recordingId;r.versions=new ArrayList<>(seed.versions);r.sourceVersion=r.current()==null?0:r.current().sourceVersion;}
             s.rows.put(m.documentId,r);}
         boolean changed=!r.metadata.equals(m);boolean policyChanged=!r.decision.equals(d);boolean returning=r.status==Status.MISSING_ALIAS;
+        // v5.1 (DESIGN_V8 12, A): a new policy revision that leaves a stored file allowed is no reason to read and hash it again.
+        // The revision moves with any privacy setting; before, every stored file of the folder was read again (about 2,500
+        // characters of request and 450 of receipts each). Exclusion of a stored call is enforced later (transcription skip,
+        // LocalPrivacy before upload) and allowed->excluded still goes through blocked() below without a read.
+        boolean quietPolicy=policyChanged&&!changed&&!returning&&!isNew&&r.pending==null&&r.current()!=null
+            &&(r.status==Status.STORED||r.status==Status.UNCHANGED)
+            &&r.decision.permission==Permission.CONFIRMED_ALLOWED&&d.permission==Permission.CONFIRMED_ALLOWED;
         boolean onlyNameChanged=changed&&!policyChanged&&!returning&&r.metadata.documentId.equals(m.documentId)
             &&r.metadata.mimeType.equals(m.mimeType)&&java.util.Objects.equals(r.metadata.bytes,m.bytes)
             &&java.util.Objects.equals(r.metadata.modifiedMs,m.modifiedMs)&&r.metadata.partial==m.partial&&r.metadata.virtualDocument==m.virtualDocument;
         if(changed||policyChanged||returning){if(changed||returning)r.headRevision++;r.leaseEpoch++;
             if(r.pending!=null&&!onlyNameChanged){audit(s,"SUPERSEDED_PENDING:"+r.pending.operationId);r.pending=null;}r.error=null;}
-        boolean fresh=isNew||changed||policyChanged||returning;
+        boolean fresh=isNew||changed||(policyChanged&&!quietPolicy)||returning;
         boolean newBoot=!now.bootId.equals(r.stableBoot)||now.elapsedMs<r.stableSince;
         // Same name, size and modified time as the stored version: a reboot alone is no reason to read and hash it again.
         boolean settled=!fresh&&r.pending==null&&r.current()!=null&&(r.status==Status.STORED||r.status==Status.UNCHANGED);
@@ -126,7 +133,11 @@ public final class RecordingDiscovery {
     }
     private boolean expired(Row r,Moment now){return r.leaseBoot==null||!r.leaseBoot.equals(now.bootId)||now.elapsedMs>=r.leaseUntil;}
     private void pauseGrant(){store.transact(s->{requireSelection(s);s.grantPaused=true;s.scanCursor=null;
-        for(Row r:s.rows.values()){if(r.status==Status.READING)r.leaseEpoch++;if(r.status!=Status.HELD_EXCLUDED&&r.status!=Status.HELD_UNCONFIRMED)r.status=Status.WAITING_GRANT;}return null;});}
+        // v5.1 (DESIGN_V8 12, A2): a stored file with nothing open keeps its state. WAITING_GRANT turns READY on the next look,
+        // so one lost grant check read and hashed every stored file of the folder again. A claim checks the grant itself.
+        for(Row r:s.rows.values()){if(r.status==Status.READING)r.leaseEpoch++;
+            if(r.pending==null&&r.current()!=null&&(r.status==Status.STORED||r.status==Status.UNCHANGED))continue;
+            if(r.status!=Status.HELD_EXCLUDED&&r.status!=Status.HELD_UNCONFIRMED)r.status=Status.WAITING_GRANT;}return null;});}
     private static final class Claim { final Row row;final long epoch;Claim(Row r){row=r;epoch=r.leaseEpoch;} }
     /** At most one eligible local job, with a durable restart/lease epoch. No account is consulted. */
     public String processNext(){
