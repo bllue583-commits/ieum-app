@@ -43,6 +43,8 @@ const q = outcomeOf({ id: "c_3", kind: "quick", quick: { left: "a", right: "b" }
 assert.deepEqual(q, { id: "c_3", kind: "quick", quick: true, choice: "left", app: null, atMs: 10 });
 const qn = outcomeOf({ id: "c_4", kind: "quickNumber", lines: ["3천"] }, { choice: "wrong" }, 11);
 assert.equal(qn.quick, true); assert.equal(qn.choice, "wrong");
+const qt = outcomeOf({ id: "c_5", kind: "quickTask", quick: { left: "a", right: "" } }, { choice: "right" }, 12);
+assert.equal(qt.quick, true); assert.equal(qt.choice, "right");
 assert.deepEqual(aggregate([o, lo, q, qn], 9).flags, { asked: 1, hit: 1 });
 assert.equal(aggregate([q, qn], 9).transcript, null);
 console.log("ok");

@@ -69,41 +69,41 @@ internal interface ReviewHub {
     fun deleteBranch()
 }
 
-internal class GitHubReviewHub(private val repo:String,private val token:String,private val client:OkHttpClient=CLIENT):ReviewHub {
+internal class GitHubReviewHub(private val repo:String,private val token:String,private val client:OkHttpClient=CLIENT,private val branch:String=BRANCH):ReviewHub {
     private fun req(url:String)=Request.Builder().url(url).header("Authorization","Bearer $token").header("X-GitHub-Api-Version","2022-11-28").header("Accept","application/vnd.github+json")
     private fun call(r:Request):Pair<Int,String> = client.newCall(r).execute().use { it.code to (it.body?.string() ?: "") }
     private fun ok(code:Int) { if(code !in 200..299) throw if(code>=500 || code==429) IOException("REVIEW_HTTP_$code") else IllegalStateException("REVIEW_HTTP_$code") }
     private val json="application/json".toMediaType()
     private val contents="$API/repos/$repo/contents"
-    override fun branchExists():Boolean { val (c,_)=call(req("$API/repos/$repo/git/ref/heads/$BRANCH").get().build());if(c==404) return false;ok(c);return true }
+    override fun branchExists():Boolean { val (c,_)=call(req("$API/repos/$repo/git/ref/heads/$branch").get().build());if(c==404) return false;ok(c);return true }
     override fun ensureBranch() {
         if(branchExists()) return
         val (c,t)=call(req("$API/repos/$repo/git/ref/heads/main").get().build());ok(c)
         val sha=JSONObject(t).getJSONObject("object").getString("sha")
-        val (c2,_)=call(req("$API/repos/$repo/git/refs").post(JSONObject().put("ref","refs/heads/$BRANCH").put("sha",sha).toString().toRequestBody(json)).build())
+        val (c2,_)=call(req("$API/repos/$repo/git/refs").post(JSONObject().put("ref","refs/heads/$branch").put("sha",sha).toString().toRequestBody(json)).build())
         if(c2!=422) ok(c2) // 422: made in between
     }
     override fun putBytes(path:String,bytes:ByteArray) {
-        val body=JSONObject().put("message","review clip").put("branch",BRANCH).put("content",Base64.getEncoder().encodeToString(bytes))
+        val body=JSONObject().put("message","review clip").put("branch",branch).put("content",Base64.getEncoder().encodeToString(bytes))
         val (c,_)=call(req("$contents/$path").put(body.toString().toRequestBody(json)).build());ok(c)
     }
     override fun list(dir:String):List<Pair<String,String>> {
-        val (c,t)=call(req("$contents/$dir?ref=$BRANCH").get().build());if(c==404) return emptyList();ok(c)
+        val (c,t)=call(req("$contents/$dir?ref=$branch").get().build());if(c==404) return emptyList();ok(c)
         val a=JSONArray(t);return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("type")=="file" }.map { it.getString("name") to it.getString("sha") }
     }
-    override fun getText(path:String):String { val (c,t)=call(req("$contents/$path?ref=$BRANCH").header("Accept","application/vnd.github.raw").get().build());ok(c);return t }
+    override fun getText(path:String):String { val (c,t)=call(req("$contents/$path?ref=$branch").header("Accept","application/vnd.github.raw").get().build());ok(c);return t }
     override fun delete(path:String,sha:String) {
-        val body=JSONObject().put("message","review done").put("branch",BRANCH).put("sha",sha)
+        val body=JSONObject().put("message","review done").put("branch",branch).put("sha",sha)
         val (c,_)=call(req("$contents/$path").delete(body.toString().toRequestBody(json)).build());if(c!=404) ok(c)
     }
-    override fun deleteBranch() { val (c,_)=call(req("$API/repos/$repo/git/refs/heads/$BRANCH").delete().build());if(c!=404 && c!=422) ok(c) }
+    override fun deleteBranch() { val (c,_)=call(req("$API/repos/$repo/git/refs/heads/$branch").delete().build());if(c!=404 && c!=422) ok(c) }
     companion object {
         const val API="https://api.github.com"
         const val BRANCH="review"
         private val CLIENT by lazy { OkHttpClient.Builder().connectTimeout(20,TimeUnit.SECONDS).readTimeout(120,TimeUnit.SECONDS).writeTimeout(300,TimeUnit.SECONDS).build() }
         /** Null without a token and on an emulator ([EmulatorInbox]): CI never sends or deletes a review clip. */
-        fun make(emulator:Boolean=EmulatorInbox.here):GitHubReviewHub? = if(emulator) null else
-            kr.callbrief.BuildConfig.IEUM_INBOX_TOKEN.takeIf { it.isNotBlank() }?.let { GitHubReviewHub(kr.callbrief.BuildConfig.IEUM_INBOX_REPO,it) }
+        fun make(emulator:Boolean=EmulatorInbox.here,branch:String=BRANCH):GitHubReviewHub? = if(emulator) null else
+            kr.callbrief.BuildConfig.IEUM_INBOX_TOKEN.takeIf { it.isNotBlank() }?.let { GitHubReviewHub(kr.callbrief.BuildConfig.IEUM_INBOX_REPO,it,branch=branch) }
     }
 }
 
@@ -213,7 +213,7 @@ internal object Review {
     }.onFailure { e -> runCatching { SecureSettings(app).update { val c=parse(it.optString(KEY));c.put("lastCode",code(e));it.put(KEY,c.toString()) } } } }
 
     /** v6.1: the kinds the shadow sends (quick pairs and number checks). */
-    val QUICK_KINDS=setOf("quick","quickNumber")
+    val QUICK_KINDS=setOf("quick","quickNumber","quickTask")
     /** Known before it is on the server (review M2): a sweep in between neither deletes it as unknown nor drops the branch. */
     fun register(settings:SecureSettings,id:String,at:Long,kind:String) = settings.update { o -> val c=parse(o.optString(KEY))
         val live=c.optJSONArray("live") ?: JSONArray().also { a -> c.put("live",a) }

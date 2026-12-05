@@ -42,3 +42,11 @@ def test_noninferiority_bound():
 def test_no_speech_bootstrap_rejects_big_rise():
     calls = [["k", 0, 0, 0, 0, 0, 2, 4, 0, 0, "c%d" % i] for i in range(10)]
     assert v.verdict(doc(["win"] * 30, calls=calls), "k")["noSpeech"]["reject"]
+
+
+def test_extract_layer_uses_task_pairs_and_x_aa():
+    pairs = [["x:nomemo", "task", "win" if i < 14 else "loss", "c", "aOnly", 1.0, "t%d" % i] for i in range(30)]
+    pairs += [["x:aa", "task", "win", "c", "differ", 1.0, "u%d" % i] for i in range(12)]
+    out = v.verdict({"schema": "ieum.shadow.v1", "pairs": pairs, "tally": {}}, "x:nomemo")
+    assert out["main"]["used"] == 30 and out["aa"]["decided"] == 12 and out["final"] == "보류: A/A 치우침"
+    assert out["noSpeech"]["ratioUpper95"] is None

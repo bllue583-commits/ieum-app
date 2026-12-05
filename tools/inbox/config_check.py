@@ -134,12 +134,14 @@ def problems(cfg):
             out.append("quick must be an object")
         else:
             for k in qk:
-                if k not in ("perDay", "numbers", "numC"):
+                if k not in ("perDay", "numbers", "numC", "tasks"):
                     out.append(f"quick: unknown key {k}")
             if "perDay" in qk and not _int(qk["perDay"], 0, 20):
                 out.append("quick.perDay must be a whole number 0..20")
             if "numbers" in qk and not isinstance(qk["numbers"], bool):
                 out.append("quick.numbers must be true or false")
+            if "tasks" in qk and not isinstance(qk["tasks"], bool):
+                out.append("quick.tasks must be true or false")
             nc = qk.get("numC")
             if nc is not None and not (isinstance(nc, (int, float)) and not isinstance(nc, bool) and 0 <= nc <= 1):
                 out.append("quick.numC must be 0..1")

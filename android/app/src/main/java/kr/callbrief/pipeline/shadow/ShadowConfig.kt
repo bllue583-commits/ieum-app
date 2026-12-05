@@ -15,9 +15,11 @@ internal data class ShadowConfig(
     val min:Int=DEFAULT_MIN,val minFull:Int=DEFAULT_MIN_FULL,
     /** Quick checks a day, all kinds together, and the number check's draw constant (pi = max(0.05, numC*(1-p))). */
     val perDay:Int=DEFAULT_PER_DAY,val numbers:Boolean=true,val numC:Double=DEFAULT_NUM_C,
+    /** v6.2: send the extraction shadow's disagreements (the routine's `shadow` branch) too. Off until the routine runs. */
+    val tasks:Boolean=false,
 ) {
     val candidate get()=ShadowCandidates.of(cand)
-    fun toJson():JSONObject=JSONObject().put("on",on).put("cand",cand).put("min",min).put("minFull",minFull).put("perDay",perDay).put("numbers",numbers).put("numC",numC)
+    fun toJson():JSONObject=JSONObject().put("on",on).put("cand",cand).put("min",min).put("minFull",minFull).put("perDay",perDay).put("numbers",numbers).put("numC",numC).put("tasks",tasks)
     companion object {
         const val KEY="shadowConfig"
         const val DEFAULT_MIN=20
@@ -31,12 +33,12 @@ internal data class ShadowConfig(
             fun int(o:JSONObject,k:String,d:Int,r:IntRange)=o.opt(k).let { v -> if(v is Int && v in r) v else d }
             return ShadowConfig(s.opt("on")==true && ShadowCandidates.of(cand)!=null,if(ShadowCandidates.of(cand)!=null) cand else ShadowCandidates.AA,
                 int(s,"min",DEFAULT_MIN,0..60),int(s,"minFull",DEFAULT_MIN_FULL,0..90),int(q,"perDay",DEFAULT_PER_DAY,0..20),
-                q.opt("numbers")!=false,q.optDouble("numC",DEFAULT_NUM_C).takeIf { it.isFinite() && it in 0.0..1.0 } ?: DEFAULT_NUM_C)
+                q.opt("numbers")!=false,q.optDouble("numC",DEFAULT_NUM_C).takeIf { it.isFinite() && it in 0.0..1.0 } ?: DEFAULT_NUM_C,q.opt("tasks")==true)
         }
         fun parseFile(text:String?):ShadowConfig { val o=runCatching { JSONObject(text ?: "") }.getOrNull();return parse(o?.optJSONObject("shadow"),o?.optJSONObject("quick")) }
         fun stored(s:JSONObject):ShadowConfig = runCatching { JSONObject(s.optString(KEY)) }.getOrNull()?.let { o ->
             ShadowConfig(o.optBoolean("on",false),o.optString("cand",ShadowCandidates.AA),o.optInt("min",DEFAULT_MIN),o.optInt("minFull",DEFAULT_MIN_FULL),
-                o.optInt("perDay",DEFAULT_PER_DAY),o.optBoolean("numbers",true),o.optDouble("numC",DEFAULT_NUM_C)) } ?: ShadowConfig()
+                o.optInt("perDay",DEFAULT_PER_DAY),o.optBoolean("numbers",true),o.optDouble("numC",DEFAULT_NUM_C),o.optBoolean("tasks",false)) } ?: ShadowConfig()
         /** At each heartbeat, from the config file's text: writes only on a change. */
         fun apply(settings:SecureSettings,text:String?) {
             val cfg=parseFile(text)

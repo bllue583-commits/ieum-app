@@ -131,6 +131,7 @@ internal object Shadow {
     fun status(s:JSONObject,cfg:ShadowConfig,now:Long):JSONObject = JSONObject().put("schema","ieum.shadow.v1").put("atMs",now).put("cfg",cfg.toJson())
         .put("tally",s.optJSONObject("tally") ?: JSONObject()).put("pairs",s.optJSONArray("pairs") ?: JSONArray()).put("repeats",s.optJSONArray("repeats") ?: JSONArray())
         .put("numbers",s.optJSONArray("numbers") ?: JSONArray()).put("calls",s.optJSONArray("calls") ?: JSONArray()).put("counts",s.optJSONObject("counts") ?: JSONObject())
+        .put("xItems",s.optJSONArray("xItems") ?: JSONArray()).put("x",s.optJSONObject("x") ?: JSONObject())
 
     /** Answered pairs per tally key and layer, without who won: the running score stays out of the heartbeat (the reviewer reads
      * it; the verdict is once, by tools/eval, at the planned count). */
@@ -144,6 +145,6 @@ internal object Shadow {
         val night=s.optJSONObject("night")
         JSONObject().put("on",cfg.on).put("cand",cfg.cand).put("nightMin",(night?.optLong("ms",0) ?: 0)/60_000).put("counts",s.optJSONObject("counts") ?: JSONObject())
             .put("answered",answered(s)).put("nc",JSONObject().apply { s.optJSONObject("nc")?.let { n -> for(k in listOf("calls","lines","drawn","sent","notSent","answered")) put(k,n.optLong(k,0)) } })
-            .put("pending",s.optJSONObject("pending")?.length() ?: 0).put("lastCode",s.optString("lastCode").takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+            .put("x",s.optJSONObject("x")?.optJSONObject("counts") ?: JSONObject()).put("pending",s.optJSONObject("pending")?.length() ?: 0).put("lastCode",s.optString("lastCode").takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
     }.getOrNull()
 }

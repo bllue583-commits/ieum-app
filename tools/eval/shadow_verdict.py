@@ -14,6 +14,7 @@
 - 지어낸 말: 한쪽 구간 판정에서 candInvented − curInvented > 2 이면 기각.
 - 말 없는 창(정답 없이 전량): 통화 단위 짝 부트스트랩으로 (후보 nsw 합 / 현행 nsw 합) 95% 상한이 1.20 을 넘으면 기각.
   설계는 "말 없는 창의 글자 수"였으나 폰은 창 수만 낸다(글을 남기지 않기 위해) — 창 수로 대신한다.
+- 추출 그림자(v6.2, --key x:nomemo): 같은 규칙을 층 "task"에, 미끼는 x:aa. v6.3 메모 분리는 비열등(noninf)으로 본다.
 - 반복(좌우 바꿔 한 번 더): 처음 답과 같은 결과 비율 = 판정자 자기 일치도. 0.7 미만이면 판정 신뢰를 따로 적는다.
 - 숫자 빠른 확인: Horvitz–Thompson 가중 오류율 Σ(wrong/π) / Σ(답한 것/π).
 """
@@ -116,27 +117,30 @@ def numbers_ht(doc: dict) -> dict:
     return {"answered": n, "wrongRateHT": round(num / den, 4) if den else None}
 
 
-def tally_one_sided(doc: dict, key: str) -> dict:
-    o = doc.get("tally", {}).get(key, {}).get("main", {}).get("oneSided", {})
+def tally_one_sided(doc: dict, key: str, layer: str = "main") -> dict:
+    o = doc.get("tally", {}).get(key, {}).get(layer, {}).get("oneSided", {})
     return {k: o.get(k, 0) for k in ("candKept", "candInvented", "curKept", "curInvented")}
 
 
 def verdict(doc: dict, key: str) -> dict:
     out: dict = {"key": key}
-    main = decided(pairs_of(doc, key, "main"))
+    # v6.2 추출 그림자: 키 "x:<후보>", 층 "task", 미끼는 "x:aa". 숫자 층·말 없는 창은 자막에만 있다.
+    extract = key.startswith("x:")
+    layer, aa_key = ("task", "x:aa") if extract else ("main", "aa")
+    main = decided(pairs_of(doc, key, layer))
     out["main"] = main_rule(main)
-    aa = decided(pairs_of(doc, "aa", "main"))
+    aa = decided(pairs_of(doc, aa_key, layer))
     out["aa"] = {"decided": len(aa), "wins": aa.count("win"), "p_two_sided": round(binom_two_sided(aa.count("win"), len(aa)), 4)}
     num = decided(pairs_of(doc, key, "num"))
     out["num"] = {"wins": num.count("win"), "losses": num.count("loss"), "reject": num.count("loss") > num.count("win")}
-    os_ = tally_one_sided(doc, key)
+    os_ = tally_one_sided(doc, key, layer)
     out["invented"] = {**os_, "reject": os_["candInvented"] - os_["curInvented"] > 2}
-    up = bootstrap_ratio_upper([c for c in doc.get("calls", []) if c and c[0] == key])
+    up = None if extract else bootstrap_ratio_upper([c for c in doc.get("calls", []) if c and c[0] == key])
     out["noSpeech"] = {"ratioUpper95": None if up is None else round(up, 3), "reject": up is not None and up > 1.20}
     out["repeats"] = repeats_agreement(doc)
     out["numbers"] = numbers_ht(doc)
     reasons = []
-    if key != "aa" and out["aa"]["decided"] >= 10 and out["aa"]["p_two_sided"] < 0.05:
+    if key != aa_key and out["aa"]["decided"] >= 10 and out["aa"]["p_two_sided"] < 0.05:
         reasons.append("A/A 치우침")
     for k in ("num", "invented", "noSpeech"):
         if out[k]["reject"]:

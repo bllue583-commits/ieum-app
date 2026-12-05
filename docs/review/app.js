@@ -114,21 +114,26 @@ const QUICK_LABELS = { left: "왼쪽이 맞아요", right: "오른쪽이 맞아�
   ok: "숫자 맞아요", wrong: "숫자 틀려요" };
 function renderQuick(item) {
   const { meta, wav } = item;
-  $("itemHead").textContent = meta.kind === "quick" ? "어느 쪽이 들린 대로인가요?" : "이 줄의 숫자가 들린 대로인가요?";
+  const two = meta.kind === "quick" || meta.kind === "quickTask";
+  $("itemHead").textContent = meta.kind === "quick" ? "어느 쪽이 들린 대로인가요?"
+    : meta.kind === "quickTask" ? "이 통화에서 정한 일로 어느 쪽이 맞나요?" : "이 줄의 숫자가 들린 대로인가요?";
   $("head").textContent = `확인할 것 ${queue.length + 1}건`;
   $("itemWhen").textContent = `${meta.call?.at || ""} · ${meta.call?.who || ""}`;
   if ($("player").src) URL.revokeObjectURL($("player").src);
   $("player").src = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
-  $("clipNote").textContent = meta.kind === "quick" ? "몇 초짜리 녹음이에요. 두 글은 같은 녹음을 두 번 받아쓴 것이고, 어느 쪽이 앱의 지금 방식인지는 알려 드리지 않아요." : "";
+  $("clipNote").textContent = meta.kind === "quick" ? "몇 초짜리 녹음이에요. 두 글은 같은 녹음을 두 번 받아쓴 것이고, 어느 쪽이 앱의 지금 방식인지는 알려 드리지 않아요."
+    : meta.kind === "quickTask" ? "근거가 된 말 주변 녹음이에요. 두 쪽은 같은 통화를 두 번 정리한 것이고, 어느 쪽이 앱의 지금 방식인지는 알려 드리지 않아요." : "";
   const lines = $("lines"); lines.replaceChildren();
   $("tasks").replaceChildren(); $("wholeExtra").hidden = true;
-  if (meta.kind === "quick") {
+  if (two) {
     const q = meta.quick || {};
+    const empty = meta.kind === "quickTask" ? "(정한 일 없음)" : "(말 없음)";
     const side = (label, text) => el("div", { class: "line" }, el("div", { class: "who", text: label }),
-      el("div", { class: "said", text: [q.before, text || "(말 없음)", q.after].filter(Boolean).join(" ") }));
+      el("div", { class: "said", text: [q.before, text || empty, q.after].filter(Boolean).join(" ") }));
+    if (meta.kind === "quickTask" && q.said) lines.append(el("div", { class: "line focus" }, el("div", { class: "said", text: q.said })));
     lines.append(side("왼쪽", q.left), side("오른쪽", q.right));
   } else (meta.lines || []).forEach(text => lines.append(el("div", { class: "line focus" }, el("div", { class: "said", text }))));
-  const g = choiceGroup(QUICK_CHOICES[meta.kind].map(c => [c, QUICK_LABELS[c]]), check, null);
+  const g = choiceGroup(QUICK_CHOICES[meta.kind].map(c => [c, c === "same" && meta.kind === "quickTask" ? "같은 뜻이에요" : QUICK_LABELS[c]]), check, null);
   lines.append(g.box);
   $("workErr").textContent = "";
   current = { ...item, ui: { quick: g.state, lines: [], task: null, tasks: [] } };

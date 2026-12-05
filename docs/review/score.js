@@ -89,8 +89,9 @@ export function outcomeOf(meta, answer, atMs) {
   return out;
 }
 
-export const QUICK = new Set(["quick", "quickNumber"]);
-export const QUICK_CHOICES = { quick: ["left", "right", "both", "same", "cant"], quickNumber: ["ok", "wrong", "cant"] };
+export const QUICK = new Set(["quick", "quickNumber", "quickTask"]);
+export const QUICK_CHOICES = { quick: ["left", "right", "both", "same", "cant"], quickNumber: ["ok", "wrong", "cant"],
+  quickTask: ["left", "right", "both", "same", "cant"] };
 
 const r4 = x => Math.round(x * 10000) / 10000;
 
