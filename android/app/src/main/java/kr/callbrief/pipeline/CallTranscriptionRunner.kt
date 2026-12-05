@@ -671,8 +671,9 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         const val PLUG="ieum.calls.transcribe.plug"
         /** After new recordings arrive. A pass already running is followed by one more. No constraints (v3.6): the run decides. */
         fun enqueue(context:Context,policy:ExistingWorkPolicy=ExistingWorkPolicy.APPEND_OR_REPLACE) {
-            // v6.1: the shadow never holds the model while the app's own transcription wants it (plan 7절).
-            kr.callbrief.pipeline.shadow.ShadowWork.cancel(context)
+            // v6.1: the shadow never holds the model while new work for the app's own transcription comes in (plan 7절). The
+            // hourly tick (KEEP) does not cancel it: the shadow's own watcher gives way within 2 s once a run is queued.
+            if(policy!=ExistingWorkPolicy.KEEP) kr.callbrief.pipeline.shadow.ShadowWork.cancel(context)
             WorkManager.getInstance(context).enqueueUniqueWork(ONCE,policy,OneTimeWorkRequestBuilder<CallTranscriptionWork>().build())
         }
         /** v3.6: wake again after [delayMs] (a tick that queues the run), never holding the run's own chain. */

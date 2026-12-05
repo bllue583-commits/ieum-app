@@ -21,10 +21,12 @@ internal object ShadowDiff {
     const val CONTEXT_WORDS=3
     /** Fillers that carry nothing (a difference in them is no difference). Kept short on purpose: "네", "예" are answers. */
     val FILLERS=setOf("음","으음","음음","어","어어","으","아","에","흠","엄","그니까")
-    private val PUNCT=Regex("[\\p{P}\\p{S}&&[^%]]")
+    private val PUNCT=Regex("[\\p{P}\\p{S}&&[^%\u2024]]")
+    /** A point or comma between digits is part of the number ("3.5" is not "35"): kept through the punctuation removal. */
+    private val IN_NUMBER=Regex("(?<=\\d)[.,](?=\\d)")
 
     /** One line's words, normalised (the shown text is these words too, so both sides look alike — the reviewer is blind). */
-    fun norm(text:String):List<String> = NumberGuard.normalize(text).replace(PUNCT," ").split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() && it !in FILLERS }
+    fun norm(text:String):List<String> = NumberGuard.normalize(text).replace(IN_NUMBER,"\u2024").replace(PUNCT," ").replace('\u2024','.').split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() && it !in FILLERS }
 
     private class Letters(lines:List<Line>) {
         val chars=StringBuilder();val time=ArrayList<Long>();val word=ArrayList<Int>()
@@ -49,49 +51,50 @@ internal object ShadowDiff {
         val n=x.size;val m=y.size
         val dp=Array(n+1) { IntArray(m+1) }
         for(i in n-1 downTo 0) for(j in m-1 downTo 0) dp[i][j]=if(x.chars[i]==y.chars[j]) dp[i+1][j+1]+1 else maxOf(dp[i+1][j],dp[i][j+1])
-        // Walk: runs of unmatched letters on either side between two matches are one raw region.
-        data class Raw(val a0:Int,val a1:Int,val b0:Int,val b1:Int)
-        val raws=ArrayList<Raw>()
+        // Walk: runs of unmatched letters on either side between two matches are one raw region [a0,a1) x [b0,b1).
+        val rs=ArrayList<IntArray>()
         var i=0;var j=0;var a0=-1;var b0=-1
-        fun close(ai:Int,bj:Int) { if(a0>=0 && (ai>a0 || bj>b0)) raws+=Raw(a0,ai,b0,bj);a0=-1;b0=-1 }
+        fun close(ai:Int,bj:Int) { if(a0>=0 && (ai>a0 || bj>b0)) rs+=intArrayOf(a0,ai,b0,bj);a0=-1;b0=-1 }
         while(i<n || j<m) {
             if(i<n && j<m && x.chars[i]==y.chars[j]) { close(i,j);i++;j++;continue }
             if(a0<0) { a0=i;b0=j }
             if(j>=m || (i<n && dp[i+1][j]>=dp[i][j+1])) i++ else j++
         }
         close(i,j)
-        // Widen to whole words (a word changed in one letter is shown whole), then merge by time.
-        // An empty run inside a word (letters added or dropped mid-word, "3000" vs "30000") still changed that word.
-        fun span(l:Letters,from:Int,to:Int):IntRange? = if(to>from) l.word[from]..l.word[to-1]
-            else if(from in 1 until l.size && l.word[from-1]==l.word[from]) l.word[from]..l.word[from] else null
-        fun timeOf(l:Letters,from:Int,to:Int):LongRange? = if(to<=from) null else l.time[from]..l.time[(to-1)]
-        data class W(var a:IntRange?,var b:IntRange?,var from:Long,var to:Long,var aAt:Int,var bAt:Int)
-        val ws=ArrayList<W>()
-        for(r in raws) {
-            val ta=timeOf(x,r.a0,r.a1);val tb=timeOf(y,r.b0,r.b1)
-            // An empty side takes its time from the letters around the gap on the other side.
-            val from=listOfNotNull(ta?.first,tb?.first).minOrNull() ?: continue
-            val to=listOfNotNull(ta?.last,tb?.last).maxOrNull() ?: continue
-            val w=W(span(x,r.a0,r.a1),span(y,r.b0,r.b1),from,to,r.a0,r.b0)
-            val last=ws.lastOrNull()
-            if(last!=null && w.from-last.to<MERGE_MS) {
-                last.a=listOfNotNull(last.a,w.a).let { s -> if(s.isEmpty()) null else s.minOf { it.first }..s.maxOf { it.last } }
-                last.b=listOfNotNull(last.b,w.b).let { s -> if(s.isEmpty()) null else s.minOf { it.first }..s.maxOf { it.last } }
-                last.to=maxOf(last.to,w.to)
-            } else ws+=w
+        // Both sides are treated alike (the reviewer is blind): a region grows letter pair by letter pair (outside a region the
+        // letters match one to one) until it starts and ends on a word boundary on both sides; regions that touch, or come within
+        // MERGE_MS of each other, become one. Repeated until nothing changes.
+        fun bound(l:Letters,p:Int)=p<=0 || p>=l.size || l.word[p-1]!=l.word[p]
+        fun t0(r:IntArray):Long = listOfNotNull(if(r[1]>r[0]) x.time[r[0]] else null,if(r[3]>r[2]) y.time[r[2]] else null).minOrNull() ?: 0L
+        fun t1(r:IntArray):Long = listOfNotNull(if(r[1]>r[0]) x.time[r[1]-1] else null,if(r[3]>r[2]) y.time[r[3]-1] else null).maxOrNull() ?: 0L
+        var regs:List<IntArray> =rs
+        while(true) {
+            for(r in regs) {
+                while(!(bound(x,r[0]) && bound(y,r[2])) && r[0]>0 && r[2]>0) { r[0]--;r[2]-- }
+                while(!(bound(x,r[1]) && bound(y,r[3])) && r[1]<n && r[3]<m) { r[1]++;r[3]++ }
+            }
+            val merged=ArrayList<IntArray>()
+            for(r in regs) {
+                val last=merged.lastOrNull()
+                if(last!=null && (r[0]<=last[1] || r[2]<=last[3] || t0(r)-t1(last)<MERGE_MS)) {
+                    last[1]=maxOf(last[1],r[1]);last[3]=maxOf(last[3],r[3])
+                } else merged+=r.copyOf()
+            }
+            val same=merged.size==regs.size && merged.indices.all { merged[it].contentEquals(regs[it]) }
+            regs=merged
+            if(same) break
         }
-        val out=ws.map { w ->
-            // Whole words: a word touched on one side is shown whole; the common words around it are the context.
-            val aw=w.a?.let { r -> r.map { x.words[it] } } ?: emptyList()
-            val bw=w.b?.let { r -> r.map { y.words[it] } } ?: emptyList()
-            val firstA=w.a?.first ?: (if(w.aAt<x.size) x.word[w.aAt] else x.words.size)
-            val lastA=w.a?.last ?: (firstA-1)
-            val before=x.words.subList((firstA-CONTEXT_WORDS).coerceAtLeast(0),firstA.coerceIn(0,x.words.size)).joinToString(" ")
-            val after=x.words.subList((lastA+1).coerceIn(0,x.words.size),(lastA+1+CONTEXT_WORDS).coerceAtMost(x.words.size)).joinToString(" ")
+        fun words(l:Letters,from:Int,to:Int)=if(to<=from) emptyList() else (l.word[from]..l.word[to-1]).map { l.words[it] }
+        // The context: the common words just outside the region (the same letters on both sides), shown alike on both.
+        fun ctx(from:Int,to:Int)=if(to<=from) "" else (x.word[from]..x.word[to-1]).map { x.words[it] }.joinToString(" ")
+        val out=regs.map { r ->
+            val aw=words(x,r[0],r[1]);val bw=words(y,r[2],r[3])
+            var bs=r[0];var c=0;while(bs>0 && c<CONTEXT_WORDS) { bs--;if(bound(x,bs)) c++ }
+            var ae=r[1];c=0;while(ae<n && c<CONTEXT_WORDS) { ae++;if(bound(x,ae)) c++ }
             val kind=when { aw.isEmpty() -> Kind.B_ONLY;bw.isEmpty() -> Kind.A_ONLY;else -> Kind.DIFFER }
-            val number=(aw+bw).any { s -> s.any { it.isDigit() } }
-            Region(kind,number,w.from,w.to,aw.joinToString(" "),bw.joinToString(" "),before,after)
-        }.filter { it.a!=it.b } // widened to words, a spacing-only run disappears
+            val number=(aw+bw).any { w -> w.any { it.isDigit() } }
+            Region(kind,number,t0(r),t1(r),aw.joinToString(" "),bw.joinToString(" "),ctx(bs,r[0]),ctx(r[1],ae))
+        }.filter { it.a!=it.b }
         return Result(out)
     }
 }

@@ -77,11 +77,13 @@ internal object Shadow {
      * name; the number layer and the swapped repeats are counted apart from the main pairs. */
     fun count(s:JSONObject,id:String,answer:JSONObject):Boolean {
         val p=pending(s,id) ?: return false
-        s.optJSONObject("pending")?.remove(id)
         val choice=answer.optString("choice")
         val type=p.optString("type")
+        val valid=if(type=="nc") choice in setOf("ok","wrong","cant") else choice in setOf("left","right","both","same","cant")
+        if(!valid) { add(sub(s,"counts"),"badAnswer");return false } // kept pending: a broken answer does not lose the pair
+        s.optJSONObject("pending")?.remove(id)
         if(type=="nc") {
-            val r=when(choice) { "ok" -> 1;"wrong" -> 0;"cant" -> -1;else -> return false }
+            val r=when(choice) { "ok" -> 1;"wrong" -> 0;else -> -1 }
             pushCapped(s,"numbers",JSONArray().put(Math.round(p.optDouble("pi",1.0)*1000)/1000.0).put(r).put(p.optString("c")),KEEP_NUMBERS)
             val n=sub(s,"nc");add(n,"answered");add(n,when(r) { 1 -> "ok";0 -> "wrong";else -> "cant" })
             return true
@@ -99,7 +101,9 @@ internal object Shadow {
             when(result) { "cant" -> add(o,"cant_$oneSided");"win" -> add(o,if(oneSided=="cand") "candKept" else "curInvented");"loss" -> add(o,if(oneSided=="cand") "candInvented" else "curKept") }
         }
         // Per pair, for the cluster-aware re-analysis (call id is random, never derived from the recording).
-        if(!p.optBoolean("repeat")) pushCapped(s,"pairs",JSONArray().put(p.optString("key")).put(type).put(result).put(p.optString("c")).put(p.optString("kind")),KEEP_CALLS*3)
+        // [key, layer, result, call id, region kind, pi, pair id]; a repeat: [pair id of the first showing, result]
+        if(!p.optBoolean("repeat")) pushCapped(s,"pairs",JSONArray().put(p.optString("key")).put(type).put(result).put(p.optString("c")).put(p.optString("kind"))
+            .put(p.optDouble("pi",1.0)).put(id),KEEP_CALLS*3)
         else pushCapped(s,"repeats",JSONArray().put(p.optString("of")).put(result),KEEP_CALLS)
         return true
     }
@@ -128,13 +132,18 @@ internal object Shadow {
         .put("tally",s.optJSONObject("tally") ?: JSONObject()).put("pairs",s.optJSONArray("pairs") ?: JSONArray()).put("repeats",s.optJSONArray("repeats") ?: JSONArray())
         .put("numbers",s.optJSONArray("numbers") ?: JSONArray()).put("calls",s.optJSONArray("calls") ?: JSONArray()).put("counts",s.optJSONObject("counts") ?: JSONObject())
 
+    /** Answered pairs per tally key and layer, without who won: the running score stays out of the heartbeat (the reviewer reads
+     * it; the verdict is once, by tools/eval, at the planned count). */
+    fun answered(s:JSONObject):JSONObject = JSONObject().apply { s.optJSONObject("tally")?.let { t -> for(k in t.keys()) { val o=t.optJSONObject(k) ?: continue
+        put(k,JSONObject().apply { for(l in o.keys()) { val x=o.optJSONObject(l) ?: continue;put(l,listOf("win","loss","both","same","cant").sumOf { x.optLong(it,0) }) } }) } } }
+
     /** The heartbeat's `shadow` (null while never on): totals only. */
     fun heartbeat(snapshot:JSONObject):JSONObject? = runCatching {
         val s=parse(snapshot.optString(KEY));val cfg=ShadowConfig.stored(snapshot)
         if(!cfg.on && s.length()==0) return@runCatching null
         val night=s.optJSONObject("night")
         JSONObject().put("on",cfg.on).put("cand",cfg.cand).put("nightMin",(night?.optLong("ms",0) ?: 0)/60_000).put("counts",s.optJSONObject("counts") ?: JSONObject())
-            .put("tally",s.optJSONObject("tally") ?: JSONObject()).put("nc",s.optJSONObject("nc") ?: JSONObject())
+            .put("answered",answered(s)).put("nc",JSONObject().apply { s.optJSONObject("nc")?.let { n -> for(k in listOf("calls","lines","drawn","sent","notSent","answered")) put(k,n.optLong(k,0)) } })
             .put("pending",s.optJSONObject("pending")?.length() ?: 0).put("lastCode",s.optString("lastCode").takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
     }.getOrNull()
 }

@@ -68,6 +68,16 @@ class ShadowTest {
         assertEquals(2,ShadowDiff.diff(far,far2).regions.size)
     }
 
+    @Test fun regionsAreWholeWordsOnBothSidesAndContextIsShared() {
+        // A letter added at the end of a word on one side only: still a change of that word on both sides.
+        val r=ShadowDiff.diff(listOf(l(0,3000,"자재 창고 들어가요 확인")),listOf(l(0,3000,"자재 창고로 들어가요 확인"))).regions
+        assertEquals(1,r.size);assertEquals(ShadowDiff.Kind.DIFFER,r[0].kind)
+        assertEquals("창고",r[0].a);assertEquals("창고로",r[0].b)
+        assertEquals("자재",r[0].before);assertEquals("들어가요 확인",r[0].after)
+        // A decimal point is part of the number.
+        assertEquals(1,ShadowDiff.diff(listOf(l(0,1000,"3.5 미터")),listOf(l(0,1000,"35 미터"))).regions.size)
+    }
+
     @Test fun tooManyLettersAreNotCompared() {
         val long=listOf(l(0,1000,"가".repeat(ShadowDiff.MAX_LETTERS+1)))
         assertTrue(ShadowDiff.diff(long,long).tooLong)
@@ -133,6 +143,9 @@ class ShadowTest {
         assertTrue(Shadow.count(s,"n1",JSONObject().put("choice","wrong")))
         assertFalse(Shadow.count(s,"p1",JSONObject().put("choice","left")))  // once only
         assertFalse(Shadow.count(s,"zz",JSONObject().put("choice","left")))  // never sent by this phone
+        pend("p7","main",true)
+        assertFalse(Shadow.count(s,"p7",JSONObject().put("choice","maybe")))  // a broken answer keeps the pair pending
+        assertTrue(Shadow.pending(s,"p7")!=null);Shadow.sub(s,"pending").remove("p7")
         val t=s.getJSONObject("tally").getJSONObject("loud015")
         assertEquals(1,t.getJSONObject("main").optLong("win"));assertEquals(1,t.getJSONObject("main").optLong("loss"));assertEquals(1,t.getJSONObject("main").optLong("same"))
         assertEquals(1,t.getJSONObject("num").optLong("win"))

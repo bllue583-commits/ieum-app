@@ -257,11 +257,11 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         }
         return db.query("SELECT chunk,segments_json FROM call_transcription_parts WHERE recording_id=? AND source_version=? AND audio_sha=? AND chunk_ms=?",
             k.recordingId,k.sourceVersion,k.audioSha,chunkMs).associate { r -> (r["chunk"] as Number).toInt() to org.json.JSONArray(r["segments_json"].toString()).let { a ->
-                (0 until a.length()).map { val x=a.getJSONArray(it);CallTranscript.Segment(x.getLong(0),x.getLong(1),x.getString(2)) } } }
+                (0 until a.length()).map { val x=a.getJSONArray(it);CallTranscript.Segment(x.getLong(0),x.getLong(1),x.getString(2),numberP=x.optInt(3,-1)) } } }
     }
     fun savePart(k:Key,chunk:Int,segments:List<CallTranscript.Segment>,chunkMs:Long=PipelineAudioMath.MAX_CHUNK_MS)=db.execute(
         "INSERT OR REPLACE INTO call_transcription_parts(recording_id,source_version,audio_sha,chunk,segments_json,chunk_ms) VALUES(?,?,?,?,?,?)",
-        k.recordingId,k.sourceVersion,k.audioSha,chunk,org.json.JSONArray().apply { segments.forEach { put(org.json.JSONArray().put(it.startMs).put(it.endMs).put(it.text)) } }.toString(),chunkMs)
+        k.recordingId,k.sourceVersion,k.audioSha,chunk,org.json.JSONArray().apply { segments.forEach { put(org.json.JSONArray().put(it.startMs).put(it.endMs).put(it.text).apply { if(it.numberP>=0) put(it.numberP) }) } }.toString(),chunkMs)
     fun clearParts(k:Key)=db.transaction {
         db.execute("DELETE FROM call_transcription_parts WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)
         db.execute("DELETE FROM call_transcription_stalls WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)

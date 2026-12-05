@@ -67,8 +67,9 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         val r=SecureRandom()
         val watcher=Watcher(app).also { it.start() }
         try {
-            numbers(app,settings,cfg,hub,key,began,r)
+            // Pairs first (they hold the day's quota); the number check has its own draw and is never cut by that quota.
             calls(app,settings,cfg,hub,key,began,r)
+            numbers(app,settings,cfg,hub,key,began,r)
         } catch(e:Exception) {
             Shadow.update(settings) { it.put("lastCode",Review.code(e));Shadow.add(Shadow.sub(it,"counts"),"failed") }
         } finally { watcher.stop() }
@@ -96,27 +97,32 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
 
     // ---- the number quick check (once per call, every work call of the last 36 hours) -------------------------------------
     private fun numbers(app:Context,settings:SecureSettings,cfg:ShadowConfig,hub:ReviewHub,key:java.security.PublicKey,began:Long,r:java.util.Random) {
-        if(!cfg.numbers || cfg.perDay<=0) return
-        val now=System.currentTimeMillis();val today=Shadow.day(now)
+        if(!cfg.numbers) return
+        val now=System.currentTimeMillis()
         val done=Shadow.strings(Shadow.state(settings).optJSONArray("ncDone")).toSet()
         val store=kr.callbrief.IeumApplication.store(app)
         val calls=Review.calls(app,now).filter { (b,c) -> now-c.atMs<Shadow.WINDOW_MS && Review.hash("nc|"+b.key) !in done }.shuffled(r)
         for((bench,call) in calls) {
             if(stopped() || System.currentTimeMillis()-began>=RUN_MS) return
-            val times=call.times ?: continue
-            val draws=Shadow.numberDraw(times.numberP,times.uncertain.keys,cfg.numC,r)
-            Shadow.update(settings) { s -> Shadow.pushCapped(s,"ncDone",Review.hash("nc|"+bench.key),Shadow.KEEP_DONE);Shadow.add(Shadow.sub(s,"nc"),"lines",times.numberP.size.toLong())
-                Shadow.add(Shadow.sub(s,"nc"),"drawn",draws.size.toLong()) }
+            val b0=BatterySnapshot.read(app);if(!b0.isPlugged || b0.inCall) return
+            val times=call.times
+            val draws=times?.let { Shadow.numberDraw(it.numberP,it.uncertain.keys,cfg.numC,r) } ?: emptyList()
             val callId=Review.randomId(r)
+            // The draw is fixed now and every drawn line is written down: one that cannot be sent is kept as not sent (-2) with its
+            // pi, so the estimate treats it as a non-response instead of losing it (plan 7절: never cut after the draw).
+            Shadow.update(settings) { s -> Shadow.pushCapped(s,"ncDone",Review.hash("nc|"+bench.key),Shadow.KEEP_DONE)
+                Shadow.add(Shadow.sub(s,"nc"),"calls");Shadow.add(Shadow.sub(s,"nc"),"lines",(times?.numberP?.size ?: 0).toLong());Shadow.add(Shadow.sub(s,"nc"),"drawn",draws.size.toLong()) }
             for((line,pi) in draws) {
-                if(sentToday(Shadow.state(settings),today)>=cfg.perDay) { Shadow.update(settings) { Shadow.add(Shadow.sub(it,"nc"),"cut") };continue }
-                val b=BatterySnapshot.read(app);if(!b.isPlugged || b.inCall) return
-                val (wav,from,to)=Review.lineClip(app,bench,times,line)
-                val id=Review.randomId(r)
-                val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
-                val m=meta(id,"quickNumber",call,who,from,to,true).put("lines",JSONArray().put(call.lines[line])).put("focus",0)
-                send(settings,hub,key,"quickNumber",m,wav,JSONObject().put("type","nc").put("pi",pi).put("c",callId))
-                noteSent(settings,today)
+                val sent=times!=null && !stopped() && runCatching {
+                    val (wav,from,to)=Review.lineClip(app,bench,times,line)
+                    val id=Review.randomId(r)
+                    val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
+                    val m=meta(id,"quickNumber",call,who,from,to,true).put("lines",JSONArray().put(call.lines[line])).put("focus",0)
+                    send(settings,hub,key,"quickNumber",m,wav,JSONObject().put("type","nc").put("pi",pi).put("c",callId))
+                }.onFailure { e -> Shadow.update(settings) { it.put("lastCode",Review.code(e)) } }.isSuccess
+                if(!sent) Shadow.update(settings) { s -> Shadow.pushCapped(s,"numbers",JSONArray().put(Math.round(pi*1000)/1000.0).put(-2).put(callId),Shadow.KEEP_NUMBERS)
+                    Shadow.add(Shadow.sub(s,"nc"),"notSent") }
+                else Shadow.update(settings) { s -> Shadow.add(Shadow.sub(s,"nc"),"sent") }
             }
         }
     }
@@ -144,11 +150,17 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
             // Expected work: both sides, by the app's own measured rate per encoder window (with its margin). A call that cannot fit
             // in one run (WorkManager's ~10 minutes) is left out and counted: the shadow's frame is the calls it can finish.
             val expect=2*PowerPolicy.expectedPieceMs(call.durationMs,rate)
-            if(expect>RUN_MS) { markDone(settings,bench,"tooLong");continue }
+            if(expect>RUN_MS) { markDone(settings,bench,"tooSlow");continue }
             if(used+expect>limitMs) { Shadow.update(settings) { Shadow.add(Shadow.sub(it,"counts"),"budget") };return }
             if(System.currentTimeMillis()-began+expect>RUN_MS) { later(app);return }
             val t0=System.currentTimeMillis()
             try { one(app,settings,cfg,cand,hub,key,bench,call,file,model,store,r,today) }
+            catch(e:Exception) {
+                // A stop (unplugged, a call, the app's transcription) leaves the call for later; any other failure is that call's
+                // alone: written down once and not tried again (it would fail the same way every night for 36 hours).
+                if(stopped()) return
+                markDone(settings,bench,"failed");Shadow.update(settings) { it.put("lastCode",Review.code(e)) }
+            }
             finally { val ms=System.currentTimeMillis()-t0
                 Shadow.update(settings) { x -> val n=x.optJSONObject("night")?.takeIf { it.optString("key")==night } ?: JSONObject().put("key",night).put("ms",0L);n.put("ms",n.optLong("ms",0)+ms);x.put("night",n) } }
         }
@@ -166,10 +178,12 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         val arm=Shadow.arm(cfg.cand,r)
         val cur=Side(ShadowCandidates.BASE);val other=Side(if(arm==Shadow.Arm.AA) ShadowCandidates.BASE else cand)
         for(side in listOf(cur,other)) side.plan=plan(raw,side)
-        // A candidate that keeps exactly the same speech gives the same text: no Whisper (the estimate is over calls it changes).
-        if(arm==Shadow.Arm.CAND && cur.plan!!.sameAs(other.plan!!)) {
+        // A candidate that keeps exactly the same speech gives the same text: no Whisper. The estimate is over the calls the
+        // candidate changes, and the A/A arm is held to the same calls (its own candidate plan is made only to check that).
+        val changes=cfg.cand==ShadowCandidates.AA || !cur.plan!!.sameAs(if(arm==Shadow.Arm.CAND) other.plan!! else plan(raw,Side(cand)))
+        if(!changes) {
             markDone(settings,bench,"samePlan")
-            Shadow.update(settings) { s -> Shadow.pushCapped(s,"calls",JSONArray().put(cfg.cand).put(1).put(0).put(0).put(0),Shadow.KEEP_CALLS) }
+            Shadow.update(settings) { s -> Shadow.pushCapped(s,"calls",JSONArray().put(if(arm==Shadow.Arm.AA) ShadowCandidates.AA else cfg.cand).put(1),Shadow.KEEP_CALLS) }
             return
         }
         // Both sides fresh, same threads, one model load; which side goes first is random (heat, cache).
@@ -195,19 +209,21 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         } finally { current=null;engine=null }
         val result=ShadowDiff.diff(texts.getValue(cur),texts.getValue(other))
         val kinds=result.regions.groupingBy { if(it.number) "number" else it.kind.code }.eachCount()
+        fun kn(k:String)=kinds[k] ?: 0
         val tallyKey=if(arm==Shadow.Arm.AA) ShadowCandidates.AA else cfg.cand
         val callId=Review.randomId(r)
         Shadow.update(settings) { s ->
             Shadow.pushCapped(s,"done",Review.hash("sh|"+bench.key),Shadow.KEEP_DONE)
-            val c=Shadow.sub(s,"counts");Shadow.add(c,"calls");if(result.regions.isNotEmpty()) Shadow.add(c,"diverged");if(result.tooLong) Shadow.add(c,"tooLong")
+            val c=Shadow.sub(s,"counts");Shadow.add(c,"calls");if(result.regions.isNotEmpty()) Shadow.add(c,"diverged");if(result.tooLong) Shadow.add(c,"tooManyLetters")
             for((k,n) in kinds) Shadow.add(Shadow.sub(s,"regions"),k,n.toLong())
-            // [key, samePlan, regions, noSpeechWin cur, noSpeechWin other, fallbacks cur, fallbacks other, call id]
-            Shadow.pushCapped(s,"calls",JSONArray().put(tallyKey).put(0).put(result.regions.size).put(nsw[cur] ?: 0).put(nsw[other] ?: 0)
-                .put(fb[cur] ?: 0).put(fb[other] ?: 0).put(callId),Shadow.KEEP_CALLS)
+            // [key, samePlan, number, aOnly(cur only), bOnly(other only), differ, noSpeechWin cur, other, fallbacks cur, other, call id]
+            Shadow.pushCapped(s,"calls",JSONArray().put(tallyKey).put(0).put(kn("number")).put(kn("aOnly")).put(kn("bOnly")).put(kn("differ"))
+                .put(nsw[cur] ?: 0).put(nsw[other] ?: 0).put(fb[cur] ?: 0).put(fb[other] ?: 0).put(callId),Shadow.KEEP_CALLS)
         }
         if(result.regions.isEmpty()) return
         val whole=FloatArray(raw.sumOf { it.second.size }).also { a -> var at=0;for((_,x) in raw) { System.arraycopy(x,0,a,at,x.size);at+=x.size } }
         val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
+        var mainId=""
         for(p in Shadow.pick(result.regions,r)) {
             if(stopped() || sentToday(Shadow.state(settings),today)>=cfg.perDay) return
             val b=BatterySnapshot.read(app);if(!b.isPlugged || b.inCall) return
@@ -221,10 +237,11 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
             val curText=g.a;val candText=g.b
             val (left,right)=if(p.candLeft) candText to curText else curText to candText
             val id=Review.randomId(r)
+            if(p.type=="main" && !p.repeat) mainId=id
             val m=meta(id,"quick",call,who,fromMs,toMs,false).put("quick",JSONObject().put("left",left).put("right",right).put("before",g.before).put("after",g.after))
             val oneSided=when(g.kind) { ShadowDiff.Kind.A_ONLY -> "cur";ShadowDiff.Kind.B_ONLY -> "cand";else -> "" }
             send(settings,hub,key,"quick",m,Review.wav(whole,a,z),JSONObject().put("type",p.type).put("key",tallyKey).put("candLeft",p.candLeft).put("pi",p.pi)
-                .put("repeat",p.repeat).put("c",callId).put("kind",if(g.number) "number" else g.kind.code).put("oneSided",oneSided))
+                .put("repeat",p.repeat).put("of",if(p.repeat) mainId else "").put("c",callId).put("kind",if(g.number) "number" else g.kind.code).put("oneSided",oneSided))
             noteSent(settings,today)
         }
     }
