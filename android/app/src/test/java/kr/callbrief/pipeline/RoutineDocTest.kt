@@ -232,8 +232,8 @@ class RoutineDocTest {
          * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago). */
         const val DOC_VERSION=10
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
-         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report). */
-        const val TIDY_VERSION=12
+         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line). */
+        const val TIDY_VERSION=13
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

@@ -1,5 +1,5 @@
 # 이음 새벽 정리 (매일) 지시문
-지시문 버전 12
+지시문 버전 13
 
 이 파일이 예약 작업 "이음 새벽 정리 (매일)" 프롬프트의 원본이다(설계도 C2, "새벽 정리" 절). v3.4(11/6)부터 예약 작업 프롬프트는 짧은 안내다(ieum-inbox를 pull하고, 실패하면 "확인 필요: 저장소 접근"만 답하고 끝냄, 아니면 저장소의 `routines/tidy.md`를 읽고 첫 "---" 다음부터 끝까지를 지시문으로 따름). 이 파일이 원본이고 배포 때 ieum-inbox `routines/tidy.md`로 복사한다.
 지금 예약 작업에 들어 있는 판(11/4 2판: 중복 방지, 자가 보고 설계도 B3 포함)과 같다. 저장소 문장만 clone 안내를 더해 고쳤다.
@@ -10,6 +10,7 @@ r18(11/13, 사용자 결정, 버전 9): 카카오톡 아침 보고가 리스트 
 v3.9 r20(11/13, DESIGN_V7 6, 버전 10): 아내가 앱에서 [틀렸어요]로 뺀 체크할 일이 state의 `wrong[]`로 온다(제목과 업체까지, 최근 14일). 그 일은 9-1 `today`에 넣지 않고, 6번에서 같은 일(말만 조금 다른 것 포함)을 create로 다시 만들지 않는다. 9-1 검사는 `--state tidy/state.json`을 붙여 `today`에 틀린 일의 id가 없는지도 본다. 옛 폰(v3.8 이하)의 state에는 `wrong`이 없다.
 v4.0 r21-1(11/15, DESIGN_V8 6 v4.1, 버전 11): state의 `pending`에 `yesterdayFailed`(어제 통화 중 녹음을 글자로 바꾸지 못한 통화 수)가 실린다. 9-1 보고서 `head`에 `failedCalls`(그 값 그대로)를 더했다. 폰은 05:30 보내기 직전에 다시 세어 카카오톡 첫머리에 "글자로 못 바꾼 통화 n건"으로 쓴다(0이면 안 쓴다). 9-1 검사는 `--state`를 붙이면 `head.failedCalls`가 state 값과 같은지도 본다. 옛 폰(v3.9 이하)의 state에는 `yesterdayFailed`가 없다(없으면 0).
 v4.4 r25-1(11/22, 버전 12): 현황판(briefing.md)이 아내에게도 가도록 9-1 보고서에 현황판의 절을 구조로 싣는다. `calls`(전화해야 할 곳, 최대 10), `waiting`(답을 기다리는 중, 최대 20, 오래된 것부터), `week`(이번 주 일정, 오늘부터 7일), `doneCheck`(끝났는지 확인할 일, 최대 10), `changed`(어제와 달라진 것, 최대 6)를 더하고, `inProgress`를 최대 3줄에서 issues 전부(최대 20줄, 4번의 issues 상한과 같다)로 넓혀 항목에 `status`(한 줄 현황)와 `days`(며칠째)를 더했다. 내용은 9번에서 briefing의 그 절을 쓸 때 정한 항목을 그대로 옮긴다. 들린 숫자나 대상이 애매한 줄은 글에 꼬리를 달지 않고 `unsure:true`로 표시한다. 새 키의 검사만 계속 실패하면 그 키만 빼고 보고서를 커밋한다(새 키 때문에 보고서를 지우지 않는다). 모두 선택 키라 옛 폰(v4.3)은 모르는 키를 건너뛰고 `inProgress` 앞 3줄의 what만 읽는다.
+v4.x 확인 요청(12/4, 버전 13): 폰이 확인이 필요한 구간과 무작위로 뽑은 짧은 통화를 관리자 브라우저 키로 암호화해 우편함 `review` 브랜치에 올린다(DESIGN_V8 10절). 폰이 `status/review.json`(`on`, `pending`, `oldestH`, 숫자만)을 쓰고, 11번 보고 첫 줄 끝에 " | 확인 요청 n건"을 붙인다. `review` 브랜치와 그 파일(녹음, 답)은 열지도 읽지도 않는다.
 루틴 시간: 매일 05:05 (`CRON_TZ=Asia/Seoul 5 5 * * *`, v3.7부터. 그 전 04:46은 `46 4`. 예약 작업 시각은 오케스트레이터가 배포 시각에 바꾼다).
 v3.4(11/6, DESIGN_V4 4.3-1, 4.3-2, 4.3-7, 버전 6): 저장소 접근 실패 길(`git pull`이나 push가 실패하면 고치지 않고 "확인 필요: 저장소 접근"으로 보고하고 끝냄), 2번에 업체 이름 고침(renameCompany), 6번 다시 쓰기에서 숫자를 바꾸지 않는 규칙(폰이 숫자가 달라진 다시 쓰기를 거부함), 자가 보고를 `status/last-run-tidy.json`으로 나눔(매시간 분석의 `status/last-run-hourly.json`을 덮어쓰지 않게)과 `repoOk`, `pushed`, 마지막에 워치독 실행(밤사이 빠진 매시간 실행을 아침에 한 번 더 본다). v3.3에서 넣은 합치기 장부 수정 규칙(mergePeople, unmergePeople, keepApart)과 mergeCandidates 형식은 그대로다.
 v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번에 "제안 항목에 rev를 그대로 적는다", 7번에 "없어지는 쪽은 지우지 않고 mergedInto만 적는다"를 보탰다. 폰은 rev가 지금과 다른 제안을 건너뛴다(밤사이 통화로 바뀐 일을 옛 판단으로 덮지 않는다). 바꿀 때는 이 파일을 먼저 고치고 ieum-inbox `routines/tidy.md`로 복사한 뒤(배포 때), 이름, 시각, 링크를 사용자에게 알린다.
@@ -92,7 +93,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
    - 통과한 보고서와 지운 파일은 10번의 "tidy" 커밋에 함께 넣는다.
 10. 장부의 rev를 1 올리고 updatedMs를 지금 시각으로 쓴다. 장부, 제안, project.md, history 파일, briefing.md, 아침 보고서(9-1번), 지운 파일을 한 커밋 "tidy"로 push한다. 충돌이 나면 `git pull --rebase` 후 다시 적용한다. 그래도 push가 실패하면 저장소 접근 실패로 끝낸다.
 11. 보고: briefing.md 전체를 이 세션 작업 폴더에 `이음_현황_YYYYMMDD.md`로도 쓰고, SendUserFile 도구가 있으면 사용자에게 보낸다. 마지막 답(알림으로 감)은 이 형식 그대로다(한국 시각).
-   [이음 새벽 정리 MM/DD HH:MM] 정리 완료 (정리할 것이 없었으면 "정리할 것 없음: 이유", 이미 정리됐으면 "이미 정리됨", 저장소에 닿지 못했으면 "확인 필요: 저장소 접근", 워치독이 새 이슈를 열었으면 끝에 " | 확인 필요: 감시 이슈 n건", 9-1번 보고서가 검사를 통과하지 못했으면 끝에 " | 확인 필요: 아침 보고서")
+   [이음 새벽 정리 MM/DD HH:MM] 정리 완료 (정리할 것이 없었으면 "정리할 것 없음: 이유", 이미 정리됐으면 "이미 정리됨", 저장소에 닿지 못했으면 "확인 필요: 저장소 접근", 워치독이 새 이슈를 열었으면 끝에 " | 확인 필요: 감시 이슈 n건", `status/review.json`의 `on`이 true이고 `pending`이 1 이상이면 끝에 " | 확인 요청 n건: https://bllue583-commits.github.io/ieum-app/review/"(n은 pending, 그 파일의 다른 값은 옮기지 않고 `review` 브랜치는 열지 않는다), 9-1번 보고서가 검사를 통과하지 못했으면 끝에 " | 확인 필요: 아침 보고서")
    오늘 꼭 할 일 N개 | 전화할 곳 N곳 | 답 기다리는 일 N개 | 진행 중인 일 N개
    가장 급한 것: 오늘 꼭 할 일 중 맨 위 한 줄(없으면 "없음")
    전화: 전화해야 할 곳 앞의 세 곳을 "업체 사람(이유)"로 쉼표로(없으면 "없음")
@@ -102,7 +103,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 마지막 단계(자가 보고). 모든 처리가 끝나면 (처리할 것이 없었어도, 일부가 실패했어도 항상) `status/last-run-tidy.json`을 새로 써서 그 파일만 커밋 "status"로 push한다(10번의 "tidy" 커밋을 push한 뒤 따로 하는 커밋이다). 파일이 이미 있으면 통째로 덮어쓴다. 매시간 분석의 `status/last-run-hourly.json`과 옛 `status/last-run.json`은 건드리지 않는다(옛 파일은 v3.3까지 두 작업이 함께 쓰던 것이라 새벽 정리가 매시간 분석의 상태를 가렸다). 형식은 아래 한 줄 JSON이다.
 
 ```json
-{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"12","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true}
+{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"13","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true}
 ```
 
 - `routine`: 이 작업은 `tidy`.
@@ -110,7 +111,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 - `processed`: 읽은 기록 수. `skipped`: 건너뛴 수. `failed`: 처리하려다 실패한 수. `batches`: 제안한 항목 수.
 - `model`: 이번 실행에 쓴 모델 이름.
 - `limitHit`: 사용 한도 오류를 만났으면 `true`, 아니면 `false`.
-- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "12"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
+- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "13"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
 - `loggedTranscript`: 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`.
 - `repoOk`: 시작할 때 `git pull`이 됐으면 `true`. `pushed`: 10번의 "tidy" 커밋을 push했으면 `true`, 고칠 것이 없어 그 커밋이 없었어도 `true`, push가 실패했으면 `false`.
 - `reportWritten`: 이 실행이 끝날 때 오늘 날짜의 `report/YYYY-MM-DD.json`이 저장소에 push되어 있으면 `true`(이번에 썼거나 먼저 끝난 정리가 썼거나), 쓰지 않았거나("정리할 것 없음") 검사를 통과하지 못했거나 push가 실패했으면 `false`. 워치독이 05:30에 보고서가 없을 때 이 값으로 원인을 적는다.

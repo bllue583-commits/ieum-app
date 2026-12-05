@@ -350,6 +350,9 @@ internal object Bench {
         runCatching { KakaoConfig.apply(settings,text) }
         // v4.5 r26-1: the site of the forecast (no phone location: the coordinates are written in the config).
         runCatching { kr.callbrief.pipeline.report.SiteConfig.apply(settings,text) }
+        // 확인 요청 (DESIGN_V8 10, user 12/4): its switch rides on the same read, then its hourly sweep.
+        runCatching { kr.callbrief.pipeline.review.ReviewConfig.apply(settings,text) }
+        runCatching { kr.callbrief.pipeline.review.Review.onHeartbeat(app,store) }
         val snap=settings.snapshot()
         val (oldBench,oldSamples)=config(snap)
         val changed=oldBench!=bench || oldSamples!=sample

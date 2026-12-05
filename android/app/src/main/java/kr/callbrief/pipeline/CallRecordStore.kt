@@ -1016,6 +1016,18 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         port.execute("INSERT INTO workflow_item_history VALUES(?,?,?,?)","wf_"+UUID.randomUUID().toString().replace("-",""),item,revision+1,before.toString())
         port.execute("UPDATE board_state SET revision=revision+1 WHERE owner_key=?",GeneralLocalStore.OWNER);null
     }.also { ContactCards.touch(this) { cardKeysOfItem(item) } }
+    /** 확인 요청 (DESIGN_V8 10): the reviewer's answer on one check item. [wrong]: "not a promise" — the same as the user's
+     * [틀렸어요] ([markWrong], undone the same way). Else [note] replaces the item's memo line ("관리자 확인: …"). Only open
+     * items; true when something changed. */
+    fun reviewMark(item:String,wrong:Boolean,note:String?):Boolean {
+        val r=rows("SELECT status,revision FROM workflow_items WHERE id=? AND kind='TODO'",item).singleOrNull() ?: return false
+        if(r.str("status") in setOf("done","merged",WRONG)) return false
+        if(wrong) { markWrong(item,r.long("revision") ?: return false);return true }
+        val text=note?.trim()?.takeIf { it.isNotEmpty() }?.take(120) ?: return false
+        port.execute("UPDATE workflow_items SET ai_note=? WHERE id=?",text,item)
+        ContactCards.touch(this) { cardKeysOfItem(item) }
+        return true
+    }
     /** Takes a [markWrong] back: the earlier [status] again, still marked as touched by the user. [revision]: the one [markWrong] left. */
     fun undoWrong(item:String,status:String,revision:Long)=port.transaction {
         val now=rows("SELECT revision,status FROM workflow_items WHERE id=?",item).single()

@@ -84,6 +84,15 @@ class ConfigCheckTest(unittest.TestCase):
             self.assertTrue(cc.problems({"site": bad}), bad)
         self.assertTrue(cc.problems({"site": "인천"}))
 
+    def test_the_review_block(self):
+        # 확인 요청 (12/4): on as a real boolean, perDay 1..20, randomShare 0.1..1 (the random calls are the only unbiased sample).
+        self.assertEqual(cc.problems({"review": {"on": False}}), [])
+        self.assertEqual(cc.problems({"review": {"on": True, "perDay": 6, "randomShare": 0.2}}), [])
+        for bad in ({"on": "true"}, {"on": True, "perDay": 0}, {"on": True, "perDay": 21}, {"on": True, "randomShare": 0},
+                    {"on": True, "randomShare": 1.5}, {"on": True, "randomShare": True}, {"on": True, "every": 3}):
+            self.assertTrue(cc.problems({"review": bad}), bad)
+        self.assertTrue(cc.problems({"review": True}))
+
 
 if __name__ == "__main__":
     unittest.main()
