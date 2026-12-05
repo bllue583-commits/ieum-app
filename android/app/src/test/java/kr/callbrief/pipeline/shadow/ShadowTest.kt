@@ -253,4 +253,39 @@ class ShadowTest {
         val segs=listOf(0.7f,0.7f,0.2f,0.9f,-1f,0.9f).map { CallTranscript.Segment(0,1,"x",noSpeech=it) }
         assertEquals(3,kr.callbrief.AndroidWhisperEngine.noSpeechWindows(segs)) // 0.7 run, 0.9, (unknown breaks) 0.9
     }
+
+    // ---- v6.2 extraction disagreements ---------------------------------------------------------------------------------------
+    private fun task(op:String,quote:String,due:String?=null,owner:String="them",id:String?=null)=JSONObject().put("op",op).put("taskId",id ?: JSONObject.NULL)
+        .put("title","t").put("due",due ?: JSONObject.NULL).put("owner",owner).put("quote",quote)
+    private fun an(vararg t:JSONObject,chased:Boolean=false)=JSONObject().put("tasks",JSONArray().apply { t.forEach { put(it) } }).put("chased",chased)
+
+    @Test fun extractRegions() {
+        val q1="견적서는 금요일까지 메일로 보내드릴게요";val q2="자재는 다음 주 화요일에 들어가요"
+        // Same task, same date and owner, quote cut differently: no disagreement.
+        assertTrue(ShadowTasks.regions(an(task("create",q1,"2026-12-11")),an(task("create","견적서는 금요일까지 메일로",  "2026-12-11"))).isEmpty())
+        // Different date: one DIFFER; a task only one side made: aOnly / bOnly.
+        val r=ShadowTasks.regions(an(task("create",q1,"2026-12-11"),task("create",q2)),an(task("create",q1,"2026-12-12")))
+        assertEquals(listOf(ShadowTasks.Kind.DIFFER,ShadowTasks.Kind.A_ONLY),r.map { it.kind })
+        assertEquals(ShadowTasks.Kind.B_ONLY,ShadowTasks.regions(an(),an(task("update",q2,id="w3"))).single().kind)
+        // An update matches by its task id even with another quote; another op on the same id is a difference.
+        assertTrue(ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("update",q2,id="w3"))).isEmpty())
+        assertEquals(ShadowTasks.Kind.DIFFER,ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("done_suggested",q2,id="w3"))).single().kind)
+        // them vs unknown reads differently; a difference the reviewer cannot see is not asked.
+        assertEquals(1,ShadowTasks.regions(an(task("create",q1,owner="them")),an(task("create",q1,owner="unknown"))).size)
+        val g=ShadowTasks.regions(an(task("update",q1,id="w3")),an(task("done_suggested",q2,id="w3"))).single()
+        assertEquals(q1,g.quote(true));assertEquals(q2,g.quote(false))
+        assertEquals(q2,ShadowTasks.regions(an(),an(task("create",q2))).single().quote(true))
+        // No quote: not a task the routine may make.
+        assertTrue(ShadowTasks.regions(an(task("create","")),an()).isEmpty())
+        assertTrue(ShadowTasks.chasedDiffers(an(chased=true),an()))
+        assertEquals("",ShadowTasks.describe(null))
+        assertTrue(ShadowTasks.describe(ShadowTasks.tasks(an(task("create",q1,owner="me"))).single()).contains("내가 할 일"))
+    }
+
+    @Test fun extractConfigOffByDefault() {
+        assertFalse(ShadowConfig.parse(JSONObject().put("on",true),JSONObject()).tasks)
+        val c=ShadowConfig.parse(JSONObject().put("on",true),JSONObject().put("tasks",true))
+        assertTrue(c.tasks)
+        assertTrue(ShadowConfig.stored(JSONObject().put(ShadowConfig.KEY,c.toJson().toString())).tasks)
+    }
 }

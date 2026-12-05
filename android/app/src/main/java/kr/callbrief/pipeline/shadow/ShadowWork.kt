@@ -70,6 +70,7 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
             // Pairs first (they hold the day's quota); the number check has its own draw and is never cut by that quota.
             calls(app,settings,cfg,hub,key,began,r)
             numbers(app,settings,cfg,hub,key,began,r)
+            tasks(app,settings,cfg,hub,key,began,r)
         } catch(e:Exception) {
             Shadow.update(settings) { it.put("lastCode",Review.code(e));Shadow.add(Shadow.sub(it,"counts"),"failed") }
         } finally { watcher.stop() }
@@ -126,6 +127,88 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
             }
         }
     }
+
+    // ---- v6.2: the extraction shadow's disagreements (DESIGN v6.5 2-3, plan 7절) ----------------------------------------------
+    /** Reads the routine's files on the mailbox's `shadow` branch (docs/routines/shadow.md), finds per request the tasks the two
+     * runs disagree on, and sends at most one per request, uniformly among its disagreements, sides at random, the sound around
+     * the task's quote. Own daily cap ([TASK_PER_DAY]), so it never takes the transcription pairs' quota. */
+    private fun tasks(app:Context,settings:SecureSettings,cfg:ShadowConfig,hub:ReviewHub,key:java.security.PublicKey,began:Long,r:java.util.Random) {
+        if(!cfg.tasks) return
+        val src=shadowHub() ?: return
+        val now=System.currentTimeMillis();val today=Shadow.day(now)
+        fun capped():Boolean { val st=Shadow.state(settings);return (if(st.optString("xDay")==today) st.optInt("xSent",0) else 0)>=TASK_PER_DAY }
+        fun count(k:String) = Shadow.update(settings) { s -> Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),k) }
+        // Done is kept per request (path#index) and written only once that request is settled: a stop, the cap, a failed fetch or
+        // a failed send leaves it for the next run instead of losing it (the verdict needs every pair it can get).
+        fun settle(k:String) = Shadow.update(settings) { s -> Shadow.pushCapped(s,"xDone",k,Shadow.KEEP_DONE) }
+        if(capped()) return
+        val done=Shadow.strings(Shadow.state(settings).optJSONArray("xDone")).toSet()
+        val days=(1..3).map { Shadow.day(now-it*86_400_000L) }
+        val files=days.flatMap { d -> src.list("shadow/$d").map { "shadow/$d/${it.first}" } }.filter { "$it#*" !in done }
+        if(files.isEmpty()) return
+        val calls by lazy { Review.calls(app,now).associateBy { (b,_) -> kr.callbrief.pipeline.CallInbox.recordKey(b.key) } }
+        val store=kr.callbrief.IeumApplication.store(app)
+        for(path in files) {
+            if(stopped() || System.currentTimeMillis()-began>=RUN_MS || capped()) return
+            val text=src.getText(path) // a failed fetch throws: the run ends, nothing is marked
+            val doc=runCatching { JSONObject(text) }.getOrNull()
+            // Only the candidates the app knows: a name from the branch never becomes a tally key by itself.
+            val arm=doc?.optString("arm");val candName=doc?.optString("cand")
+            if(doc==null || doc.optString("schema")!="ieum.shadow.extract.v1" || arm !in setOf("aa","cand") || (arm=="cand" && candName !in EXTRACT_CANDIDATES)) {
+                count("badFile");settle("$path#*");continue }
+            val tallyKey="x:"+if(arm=="cand") candName else ShadowCandidates.AA
+            val items=doc.optJSONArray("items") ?: JSONArray()
+            for(i in 0 until items.length()) {
+                val itemKey="$path#$i"
+                if(itemKey in done) continue
+                if(stopped() || capped()) return
+                val item=items.optJSONObject(i) ?: run { settle(itemKey);null } ?: continue
+                val a=item.optJSONObject("a");val b=item.optJSONObject("b")
+                val regions=ShadowTasks.regions(a,b)
+                val found=calls[item.optString("id")]
+                // Only differences whose evidence can be found in the call's lines can be heard; the draw is among those, so a
+                // missing quote is never dropped after the draw (an invented quote, the likeliest to be missing, is counted apart).
+                val quoteA=r.nextBoolean()
+                val heard=found?.second?.let { c -> regions.mapNotNull { g -> ReviewPick.lineOf(c.lines,g.quote(quoteA)).takeIf { it>=0 }?.let { g to it } } } ?: emptyList()
+                val callId=Review.randomId(r)
+                Shadow.update(settings) { s -> val x=Shadow.sub(s,"x");val c=Shadow.sub(x,"counts");Shadow.add(c,"items")
+                    if(regions.isNotEmpty()) Shadow.add(c,"diverged")
+                    if(found==null && regions.isNotEmpty()) Shadow.add(c,"noCall")
+                    for(g in regions) if(found!=null && heard.none { it.first==g }) Shadow.add(Shadow.sub(x,"noLine"),g.kind.code)
+                    // [key, regions, aOnly, bOnly, differ, chased differs, call id]
+                    Shadow.pushCapped(s,"xItems",JSONArray().put(tallyKey).put(regions.size).put(regions.count { g -> g.kind==ShadowTasks.Kind.A_ONLY })
+                        .put(regions.count { g -> g.kind==ShadowTasks.Kind.B_ONLY }).put(regions.count { g -> g.kind==ShadowTasks.Kind.DIFFER })
+                        .put(if(ShadowTasks.chasedDiffers(a,b)) 1 else 0).put(callId),Shadow.KEEP_CALLS) }
+                val times=found?.second?.times
+                if(heard.isEmpty() || times==null) { settle(itemKey);continue }
+                val (bench,call)=found ?: continue
+                val (g,line)=heard[r.nextInt(heard.size)];val pi=1.0/heard.size
+                val bt=BatterySnapshot.read(app);if(!bt.isPlugged || bt.inCall) return
+                // A network failure leaves the request for the next run; any other failure is this request's alone (it would fail
+                // the same way every run), so it is written down and settled.
+                try {
+                    val (wav,from,to)=Review.lineClip(app,bench,times,line)
+                    // a is the current procedure, b the candidate (in the A/A arm, the other draw standing in for it).
+                    val candLeft=r.nextBoolean()
+                    val cur=ShadowTasks.describe(g.a);val cand=ShadowTasks.describe(g.b)
+                    val (left,right)=if(candLeft) cand to cur else cur to cand
+                    val id=Review.randomId(r)
+                    val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
+                    val m=meta(id,"quickTask",call,who,from,to,true).put("quick",JSONObject().put("left",left).put("right",right).put("said",call.lines[line]))
+                    val oneSided=when(g.kind) { ShadowTasks.Kind.A_ONLY -> "cur";ShadowTasks.Kind.B_ONLY -> "cand";else -> "" }
+                    send(settings,hub,key,"quickTask",m,wav,JSONObject().put("type","task").put("key",tallyKey).put("candLeft",candLeft).put("pi",pi)
+                        .put("repeat",false).put("of","").put("c",callId).put("kind",g.kind.code).put("oneSided",oneSided))
+                    Shadow.update(settings) { s -> if(s.optString("xDay")!=today) s.put("xDay",today).put("xSent",0);s.put("xSent",s.optInt("xSent",0)+1)
+                        Shadow.add(Shadow.sub(Shadow.sub(s,"x"),"counts"),"sent") }
+                } catch(e:java.io.IOException) { throw e }
+                catch(e:Exception) { if(stopped()) return;count("failed");Shadow.update(settings) { it.put("lastCode",Review.code(e)) } }
+                settle(itemKey)
+            }
+            settle("$path#*")
+        }
+    }
+    /** Read-only view of the routine's branch; the phone never writes there. Swappable in tests. */
+    internal var shadowHub:()->ReviewHub? = { GitHubReviewHub.make(branch=EXTRACT_BRANCH) }
 
     // ---- the shadow pairs -------------------------------------------------------------------------------------------------
     private class Side(val setting:ShadowCandidates.Setting) { val pieces=ArrayList<Piece>();var plan:PipelineSpeechPlan?=null }
@@ -290,6 +373,11 @@ class ShadowWork(context:Context,params:WorkerParameters):Worker(context,params)
         const val POLL_MS=2_000L
         /** No new call is begun past this much of a run (WorkManager stops a worker at about 10 minutes). */
         const val RUN_MS=6*60_000L
+        const val EXTRACT_BRANCH="shadow"
+        /** Extraction pairs a day, apart from the transcription pairs' quick.perDay. */
+        const val TASK_PER_DAY=3
+        /** The extraction candidates the routine may name (docs/routines/shadow.md). */
+        val EXTRACT_CANDIDATES=setOf("nomemo")
         private val KST:ZoneId=ZoneId.of("Asia/Seoul")
         private val WHEN=DateTimeFormatter.ofPattern("M/d(E) HH:mm",Locale.KOREAN)
         fun constraints():Constraints=Constraints.Builder().setRequiresCharging(true).build()
