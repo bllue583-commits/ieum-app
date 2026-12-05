@@ -215,6 +215,19 @@ public final class ProtectedDatabase implements AutoCloseable {
         long changes(){return number("SELECT total_changes()");}
         long schemaVersion(){return number("PRAGMA schema_version");}
         void sealedNow(){sealedChanges=changes();sealedSchema=schemaVersion();}
+        /** null: no lean write tried on this state yet; true: the lean round trip matched; false: it did not (format 1 from then on). */
+        Boolean leanOk;
+        /** v5.2 (DESIGN_V8 13): the bytes the next seal writes. The first lean snapshot of this state is restored into a fresh
+         * in-memory database and that database's format-1 snapshot must equal this one's byte for byte; otherwise this state
+         * writes format 1 (counted, [leanFallbacks]). */
+        byte[] writeSnapshot(){
+            if(writeFormat!=2||Boolean.FALSE.equals(leanOk)){byte[] p=snapshot(db);lastWrittenFormat=1;return p;}
+            byte[] lean=snapshotLean(db);
+            if(leanOk==null){leanOk=roundTrips(db,lean);
+                if(leanOk)LEAN_PROVED.incrementAndGet();
+                else{LEAN_FALLBACKS.incrementAndGet();Arrays.fill(lean,(byte)0);android.util.Log.w(TAG,"lean round trip differs; format 1");byte[] p=snapshot(db);lastWrittenFormat=1;return p;}}
+            lastWrittenFormat=2;return lean;
+        }
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
         byte[] sealedBytes(File f){if(!f.isFile()||f.length()>MAX_PLAIN_BYTES+128)return null;
             try(InputStream in=new FileInputStream(f)){return readBounded(in,MAX_PLAIN_BYTES+128);}catch(Exception e){CAPACITY_KIND.remove();return null;}}
@@ -277,7 +290,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                 // the whole-store snapshot is skipped (r8-1). Any change, even one rolled back, takes the snapshot as before.
                 changesAfter=changes();schemaAfter=schemaVersion();
                 boolean unchanged=changesAfter==sealedChanges&&schemaAfter==sealedSchema&&changesAfter>=0;
-                if(outer&&!unchanged){plain=snapshot(db);if(!Arrays.equals(lastPlain,plain)){
+                if(outer&&!unchanged){plain=writeSnapshot();if(!Arrays.equals(lastPlain,plain)){
                     SecretKey key;try{key=existingKey();}catch(Exception e){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     if(key==null){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     try{persist(plain,key);}catch(CoreException e){if(e.code.startsWith("TEXT_STORE_KEY")||e.code.equals("TEXT_STORE_AUTHENTICATION_FAILED"))verified=false;throw e;}
@@ -312,7 +325,21 @@ public final class ProtectedDatabase implements AutoCloseable {
         }
         void close(){if(lastPlain!=null)Arrays.fill(lastPlain,(byte)0);if(keyProof!=null)Arrays.fill(keyProof,(byte)0);if(db!=null&&db.isOpen())db.close();try{if(lock!=null&&lock.isValid())lock.release();lockChannel.close();lockFile.close();}catch(Exception ignored){}}
     }
-    private static byte[] snapshot(SQLiteDatabase db){try{
+    /** v5.2 (DESIGN_V8 13): the format new writes use. 2 = lean (no per-value wrapper, rowid as a plain number, streamed);
+     * 1 = the original. Restore reads both, always. Process-wide; the first lean write of each store state is proved by a
+     * round trip first ([State#writeSnapshot]). */
+    private static volatile int writeFormat=2;
+    public static void writeFormat(int format){if(format!=1&&format!=2)throw error("TEXT_STORE_FORMAT_INVALID");writeFormat=format;}
+    private static final AtomicInteger LEAN_FALLBACKS=new AtomicInteger(),LEAN_PROVED=new AtomicInteger();
+    private static volatile int lastWrittenFormat=0;
+    /** Measurement only: lean round trips that did not match (the store then writes format 1 for this state), lean round trips
+     * that matched, and the format of the last sealed write in this process (0 before any). */
+    public static int leanFallbacks(){return LEAN_FALLBACKS.get();}
+    public static int leanProved(){return LEAN_PROVED.get();}
+    public static int lastWrittenFormat(){return lastWrittenFormat;}
+    private static byte[] snapshot(SQLiteDatabase db){return snapshot(db,true);}
+    /** Format 1. [bounded] false only for the lean round-trip comparison, which must work past the format-1 size line. */
+    private static byte[] snapshot(SQLiteDatabase db,boolean bounded){try{
         JSONArray objects=new JSONArray(),tables=new JSONArray();
         try(Cursor c=db.rawQuery("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,name",null)){
             while(c.moveToNext())objects.put(new JSONObject().put("type",c.getString(0)).put("name",c.getString(1)).put("sql",c.getString(2)));
@@ -331,7 +358,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                 try(Cursor c=db.rawQuery("SELECT rowid AS __eum_rowid__,* FROM "+quote(table)+" ORDER BY rowid",null)){
                     for(String column:c.getColumnNames())columns.put(column);
                     while(c.moveToNext()){
-                        if(++rows>100000)throw capacity(CAPACITY_TOTAL);JSONArray row=new JSONArray();
+                        if(++rows>100000&&bounded)throw capacity(CAPACITY_TOTAL);JSONArray row=new JSONArray();
                         for(int i=0;i<c.getColumnCount();i++){
                             switch(c.getType(i)){
                                 case Cursor.FIELD_TYPE_NULL:row.put(JSONObject.NULL);break;
@@ -346,10 +373,69 @@ public final class ProtectedDatabase implements AutoCloseable {
             }
         }
         byte[] result=new JSONObject().put("format",1).put("objects",objects).put("tables",tables).toString().getBytes(StandardCharsets.UTF_8);
-        if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
+        if(bounded&&result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
     }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}}
+    /** True when [lean] restored into a fresh memory database gives the same format-1 snapshot as [db] (unbounded). */
+    static boolean roundTrips(SQLiteDatabase db,byte[] lean){
+        SQLiteDatabase copy=null;byte[] a=null,b=null;
+        try{copy=SQLiteDatabase.create(null);copy.execSQL("PRAGMA temp_store=MEMORY");restore(copy,lean);a=snapshot(copy,false);b=snapshot(db,false);return Arrays.equals(a,b);}
+        catch(Exception e){return false;}
+        finally{if(a!=null)Arrays.fill(a,(byte)0);if(b!=null)Arrays.fill(b,(byte)0);if(copy!=null)copy.close();}
+    }
+    /** v5.2 format 2: the same objects and tables; a row is [rowid, values...] with an integer as a JSON number, text as a
+     * JSON string, null as null, and only a float ({"f":x}) or a blob ({"b":base64}) wrapped. Streamed (no object per value)
+     * and without org.json's escaping of '/'. Same row-size, row-count and size lines as format 1. */
+    private static byte[] snapshotLean(SQLiteDatabase db){
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream(1<<20);
+        try{
+            android.util.JsonWriter w=new android.util.JsonWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8));
+            w.beginObject().name("format").value(2).name("objects").beginArray();
+            try(Cursor c=db.rawQuery("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,name",null)){
+                while(c.moveToNext())w.beginObject().name("type").value(c.getString(0)).name("name").value(c.getString(1)).name("sql").value(c.getString(2)).endObject();
+            }
+            w.endArray().name("tables").beginArray();
+            try(Cursor names=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name!='sqlite_master' ORDER BY name",null)){
+                int rows=0;while(names.moveToNext()){
+                    String table=names.getString(0);
+                    StringBuilder sizeExpression=new StringBuilder("0");
+                    try(Cursor info=db.rawQuery("PRAGMA table_info("+quote(table)+")",null)){
+                        while(info.moveToNext())sizeExpression.append("+coalesce(length(CAST(").append(quote(info.getString(info.getColumnIndexOrThrow("name")))).append(" AS BLOB)),0)");
+                    }
+                    try(Cursor size=db.rawQuery("SELECT max("+sizeExpression+") FROM "+quote(table),null)){
+                        if(size.moveToFirst()&&!size.isNull(0)&&size.getLong(0)>MAX_ROW_BYTES)throw capacity(CAPACITY_ROW);
+                    }
+                    w.beginObject().name("name").value(table);
+                    try(Cursor c=db.rawQuery("SELECT rowid AS __eum_rowid__,* FROM "+quote(table)+" ORDER BY rowid",null)){
+                        w.name("columns").beginArray();for(String column:c.getColumnNames())w.value(column);w.endArray();
+                        w.name("rows").beginArray();
+                        while(c.moveToNext()){
+                            if(++rows>100000)throw capacity(CAPACITY_TOTAL);w.beginArray();
+                            for(int i=0;i<c.getColumnCount();i++){
+                                switch(c.getType(i)){
+                                    case Cursor.FIELD_TYPE_NULL:w.nullValue();break;
+                                    case Cursor.FIELD_TYPE_INTEGER:w.value(c.getLong(i));break;
+                                    case Cursor.FIELD_TYPE_FLOAT:w.beginObject().name("f").value(c.getDouble(i)).endObject();break;
+                                    case Cursor.FIELD_TYPE_BLOB:w.beginObject().name("b").value(Base64.encodeToString(c.getBlob(i),Base64.NO_WRAP)).endObject();break;
+                                    default:w.value(c.getString(i));
+                                }
+                            }w.endArray();
+                            if(bytes.size()>MAX_PLAIN_BYTES)throw capacity(CAPACITY_TOTAL);
+                        }
+                        w.endArray();
+                    }
+                    w.endObject();
+                }
+            }
+            w.endArray().endObject();w.flush();
+            byte[] result=bytes.toByteArray();
+            if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
+        }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}
+        finally{wipe(bytes);}
+    }
+    /** Best effort: the stream's internal buffer is overwritten before it is dropped. */
+    private static void wipe(ByteArrayOutputStream bytes){try{int n=bytes.size();bytes.reset();bytes.write(new byte[n]);bytes.reset();}catch(Exception ignored){}}
     private static void restore(SQLiteDatabase db,byte[] plain){try{
-        JSONObject root=new JSONObject(new String(plain,StandardCharsets.UTF_8));if(root.getInt("format")!=1)throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");
+        JSONObject root=new JSONObject(new String(plain,StandardCharsets.UTF_8));int format=root.getInt("format");if(format!=1&&format!=2)throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");
         JSONArray objects=root.getJSONArray("objects"),tables=root.getJSONArray("tables");
         db.setForeignKeyConstraintsEnabled(false);db.beginTransaction();try{
             for(int i=0;i<objects.length();i++){JSONObject o=objects.getJSONObject(i);if(o.getString("type").equals("table")&&!o.getString("name").equals("android_metadata"))db.execSQL(o.getString("sql"));}
@@ -360,7 +446,12 @@ public final class ProtectedDatabase implements AutoCloseable {
                 String sql="INSERT INTO "+quote(table)+"("+col+") VALUES("+marks+")";
                 for(int j=0;j<rows.length();j++){
                     JSONArray row=rows.getJSONArray(j);Object[] args=new Object[row.length()];
-                    for(int k=0;k<args.length;k++){if(row.isNull(k))args[k]=null;else{JSONObject v=row.getJSONObject(k);if(v.has("i"))args[k]=v.getLong("i");else if(v.has("f"))args[k]=v.getDouble("f");else if(v.has("b"))args[k]=Base64.decode(v.getString("b"),Base64.NO_WRAP);else args[k]=v.getString("s");}}
+                    for(int k=0;k<args.length;k++){if(row.isNull(k))args[k]=null;
+                        else if(format==2&&!(row.get(k) instanceof JSONObject)){Object v=row.get(k);
+                            if(v instanceof String)args[k]=v;
+                            else if(v instanceof Integer||v instanceof Long)args[k]=((Number)v).longValue();
+                            else throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");}
+                        else{JSONObject v=row.getJSONObject(k);if(v.has("i"))args[k]=v.getLong("i");else if(v.has("f"))args[k]=v.getDouble("f");else if(v.has("b"))args[k]=Base64.decode(v.getString("b"),Base64.NO_WRAP);else args[k]=v.getString("s");}}
                     db.execSQL(sql,args);for(Object arg:args)if(arg instanceof byte[])Arrays.fill((byte[])arg,(byte)0);
                 }
             }

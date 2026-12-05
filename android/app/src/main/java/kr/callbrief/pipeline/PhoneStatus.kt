@@ -182,6 +182,9 @@ internal object PhoneStatus {
             .put("dbPercent",w.dbPercent ?: JSONObject.NULL).put("updateAvailableCode",w.updateAvailableCode ?: JSONObject.NULL)
             .put("updateReadySinceMs",w.updateReadySinceMs ?: JSONObject.NULL)
             .put("dbOpenMs",w.dbOpenMs ?: JSONObject.NULL).put("homeReadMs",w.homeReadMs ?: JSONObject.NULL)
+            // v5.2 (DESIGN_V8 13): the sealed store's write format in this process (0 before any write), lean round trips matched and not.
+            .put("dbFormat",JSONObject().put("last",kr.co.callsummary.core.android.ProtectedDatabase.lastWrittenFormat())
+                .put("proved",kr.co.callsummary.core.android.ProtectedDatabase.leanProved()).put("fallbacks",kr.co.callsummary.core.android.ProtectedDatabase.leanFallbacks()))
             .put("resultChain",w.resultChainRound?.let { r -> JSONObject().put("round",r).put("nextMs",w.resultChainNextMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
         val match=w.callLogMatch?.let(::counts)
         // v3.7 r17-3: the day's reasons (a "day" string, so after the counts filter).
