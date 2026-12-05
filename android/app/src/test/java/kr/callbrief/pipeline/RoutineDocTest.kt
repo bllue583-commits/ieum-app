@@ -56,6 +56,9 @@ class RoutineDocTest {
         listOf("- siteMemo: 현장의 지금 상황","memo는 그 업체의 지금 상태","[공종 목록] 중 하나로","\"promptVersion\": 4와 5는 폰이 업데이트되기 전의 과도기 요청",
             "옛 형식","\"system\"을 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         assertTrue(text.contains(REPO))
+        // v6.3 (DESIGN v6.5 4-1): the memos are the morning tidy's; this task writes them only when the tidy has not for 36 hours.
+        listOf("memoMs(새벽 정리가 메모를 마지막으로 쓴 시각, ms)가 있고 지금보다 36시간 안이면 siteMemo, 업체 memo, trade는 고치지 않고","그때도 memoMs와 memoSrc는 건드리지 않는다",
+            "\"promptVersion\": 10도 과도기 요청이다").forEach { assertTrue(it,text.contains(it)) }
         // v2.9 (r10-3): the routine runs every 30 minutes; the line sits above "---", so it is not part of the prompt.
         val head=text.substringBefore("\n---\n")
         // 11/5: the task was made again at minute 34, 07:34 to 22:34 (a schedule cannot run more often than hourly); v3.7 r17-2
@@ -229,11 +232,11 @@ class RoutineDocTest {
 
     private companion object {
         /** The version docs/routines/hourly.md is at (v7: DESIGN_V4 3.2-3, r13-2; v8: DESIGN_V4 4.3, r14-3, same rules and format;
-         * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago). */
-        const val DOC_VERSION=10
+         * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago; v11: v6.3, the memos to the morning tidy, 36-hour fallback). */
+        const val DOC_VERSION=11
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
-         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line). */
-        const val TIDY_VERSION=13
+         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.3, the memos written here once a day with memoSrc and memoMs). */
+        const val TIDY_VERSION=14
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

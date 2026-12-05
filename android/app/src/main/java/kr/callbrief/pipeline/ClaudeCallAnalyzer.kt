@@ -178,7 +178,7 @@ internal class ClaudeCallAnalyzer {
          * the result keys are 8's, so an 8 request is answered by the same rules.
          * 10 (v4.2 r23-7): rule 12, [최근 끝낸 체크할 일] lists what was finished in the last 3 days only; the same job finished
          * longer ago and promised again (weekly, monthly) is a new item. The result keys are 9's. */
-        const val PROMPT_VERSION=10
+        const val PROMPT_VERSION=11
         const val FORMAT=3
         /** Site words the speech recogniser tends to mishear (design C5 [용어]). */
         val TERMS=listOf("타설","양생","레미콘","슬럼프","거푸집","동바리","배근","D10","D13","D16","D19","D22","D25","샵드로잉","기성","내역서","견적서","도면",
