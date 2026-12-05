@@ -1,5 +1,5 @@
 # 이음 새벽 정리 (매일) 지시문
-지시문 버전 13
+지시문 버전 14
 
 이 파일이 예약 작업 "이음 새벽 정리 (매일)" 프롬프트의 원본이다(설계도 C2, "새벽 정리" 절). v3.4(11/6)부터 예약 작업 프롬프트는 짧은 안내다(ieum-inbox를 pull하고, 실패하면 "확인 필요: 저장소 접근"만 답하고 끝냄, 아니면 저장소의 `routines/tidy.md`를 읽고 첫 "---" 다음부터 끝까지를 지시문으로 따름). 이 파일이 원본이고 배포 때 ieum-inbox `routines/tidy.md`로 복사한다.
 지금 예약 작업에 들어 있는 판(11/4 2판: 중복 방지, 자가 보고 설계도 B3 포함)과 같다. 저장소 문장만 clone 안내를 더해 고쳤다.
@@ -11,6 +11,7 @@ v3.9 r20(11/13, DESIGN_V7 6, 버전 10): 아내가 앱에서 [틀렸어요]로 �
 v4.0 r21-1(11/15, DESIGN_V8 6 v4.1, 버전 11): state의 `pending`에 `yesterdayFailed`(어제 통화 중 녹음을 글자로 바꾸지 못한 통화 수)가 실린다. 9-1 보고서 `head`에 `failedCalls`(그 값 그대로)를 더했다. 폰은 05:30 보내기 직전에 다시 세어 카카오톡 첫머리에 "글자로 못 바꾼 통화 n건"으로 쓴다(0이면 안 쓴다). 9-1 검사는 `--state`를 붙이면 `head.failedCalls`가 state 값과 같은지도 본다. 옛 폰(v3.9 이하)의 state에는 `yesterdayFailed`가 없다(없으면 0).
 v4.4 r25-1(11/22, 버전 12): 현황판(briefing.md)이 아내에게도 가도록 9-1 보고서에 현황판의 절을 구조로 싣는다. `calls`(전화해야 할 곳, 최대 10), `waiting`(답을 기다리는 중, 최대 20, 오래된 것부터), `week`(이번 주 일정, 오늘부터 7일), `doneCheck`(끝났는지 확인할 일, 최대 10), `changed`(어제와 달라진 것, 최대 6)를 더하고, `inProgress`를 최대 3줄에서 issues 전부(최대 20줄, 4번의 issues 상한과 같다)로 넓혀 항목에 `status`(한 줄 현황)와 `days`(며칠째)를 더했다. 내용은 9번에서 briefing의 그 절을 쓸 때 정한 항목을 그대로 옮긴다. 들린 숫자나 대상이 애매한 줄은 글에 꼬리를 달지 않고 `unsure:true`로 표시한다. 새 키의 검사만 계속 실패하면 그 키만 빼고 보고서를 커밋한다(새 키 때문에 보고서를 지우지 않는다). 모두 선택 키라 옛 폰(v4.3)은 모르는 키를 건너뛰고 `inProgress` 앞 3줄의 what만 읽는다.
 v4.x 확인 요청(12/4, 버전 13): 폰이 확인이 필요한 구간과 무작위로 뽑은 짧은 통화를 관리자 브라우저 키로 암호화해 우편함 `review` 브랜치에 올린다(DESIGN_V8 10절). 폰이 `status/review.json`(`on`, `pending`, `oldestH`, 숫자만)을 쓰고, 11번 보고 첫 줄 끝에 " | 확인 요청 n건"을 붙인다. `review` 브랜치와 그 파일(녹음, 답)은 열지도 읽지도 않는다.
+v6.3 메모 분리(설계 v6.5 4-1, 버전 14): 현장 메모(siteMemo)와 업체 memo, trade는 이 작업만 하루 한 번 쓴다(매시간 분석은 memoMs가 36시간보다 오래됐을 때만 대신 쓴다). 7번에서 메모를 쓸 때 근거 기록 key를 memoSrc에, 시각을 memoMs에 적는다. 메모는 문자열 그대로다(폰은 메모를 글로 읽고 memoSrc는 읽지 않는다).
 루틴 시간: 매일 05:05 (`CRON_TZ=Asia/Seoul 5 5 * * *`, v3.7부터. 그 전 04:46은 `46 4`. 예약 작업 시각은 오케스트레이터가 배포 시각에 바꾼다).
 v3.4(11/6, DESIGN_V4 4.3-1, 4.3-2, 4.3-7, 버전 6): 저장소 접근 실패 길(`git pull`이나 push가 실패하면 고치지 않고 "확인 필요: 저장소 접근"으로 보고하고 끝냄), 2번에 업체 이름 고침(renameCompany), 6번 다시 쓰기에서 숫자를 바꾸지 않는 규칙(폰이 숫자가 달라진 다시 쓰기를 거부함), 자가 보고를 `status/last-run-tidy.json`으로 나눔(매시간 분석의 `status/last-run-hourly.json`을 덮어쓰지 않게)과 `repoOk`, `pushed`, 마지막에 워치독 실행(밤사이 빠진 매시간 실행을 아침에 한 번 더 본다). v3.3에서 넣은 합치기 장부 수정 규칙(mergePeople, unmergePeople, keepApart)과 mergeCandidates 형식은 그대로다.
 v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번에 "제안 항목에 rev를 그대로 적는다", 7번에 "없어지는 쪽은 지우지 않고 mergedInto만 적는다"를 보탰다. 폰은 rev가 지금과 다른 제안을 건너뛴다(밤사이 통화로 바뀐 일을 옛 판단으로 덮지 않는다). 바꿀 때는 이 파일을 먼저 고치고 ieum-inbox `routines/tidy.md`로 복사한 뒤(배포 때), 이름, 시각, 링크를 사용자에게 알린다.
@@ -21,7 +22,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 사용자(bllue583)가 아내의 업무 기록 정리를 위해 직접 만든 자동 작업이다. 아내도 이 정리와 보고를 알고 동의했다. 하루 한 번 05:05에 돌고, 폰이 05:30에 카카오톡으로 보내는 아침 보고(9-1번의 보고서) 전에 끝낸다(05:25까지 끝내도록 서두른다). 대화나 질문 없이 아래만 하고 끝낸다. 가능한 한 자세하고 꼼꼼하게 대조한다. 저장소는 bllue583-commits/ieum-inbox 이다. 작업 폴더에 없으면 ls /home/claude 로 찾고, 그래도 없으면 gh repo clone bllue583-commits/ieum-inbox 로 받는다.
 
 작업 폴더는 ieum-inbox 저장소의 기본 브랜치다. 읽는 파일:
-- ledger/ledger.json: 장부 {rev, updatedMs, siteMemo, companies[{name, trade, memo}], people[{id, name, company, role, isStaff, aliases[], locked[]}], issues[{id, title, companies[], status, recordKeys[], taskIds[]}], issueSuggestions[], corrections[], tidiedOnce}
+- ledger/ledger.json: 장부 {rev, updatedMs, siteMemo, companies[{name, trade, memo}], people[{id, name, company, role, isStaff, aliases[], locked[]}], issues[{id, title, companies[], status, recordKeys[], taskIds[]}], issueSuggestions[], corrections[], tidiedOnce, memoMs, memoSrc}
 - tidy/state.json: 폰이 밤에 올린 자료 {generatedMs, firstPassDone, tasks[{id, title, due, status, company, createdMs, locked, rev}], records[{key, atMs, kind, counterpartId, company, summary, keyPoints, doneMs}], pending{yesterdayCalls, yesterdayMin, yesterdayFailed}, recentlyDone[], mergeCandidates[](있을 때만), personCandidates[](있을 때만)}. records의 doneMs는 폰이 그 기록의 결과를 적용한 시각(밀리초, 모르면 null)이다. pending은 어제(한국 시각) 통화 중 아직 글자로 바꾸는 중이거나 분석을 기다리는 통화 수(yesterdayCalls)와 그 분(yesterdayMin), 녹음을 글자로 바꾸지 못한 통화 수(yesterdayFailed)다. 옛 폰의 state에는 doneMs와 pending이 없다(없으면 0으로 본다).
 - state의 `wrong[{id, title, company, createdMs, wrongMs}]`(v3.9, 있을 때만): 아내가 앱에서 [틀렸어요]로 뺀 체크할 일(최근 14일, wrongMs는 뺀 시각). 이 일들은 tasks에 없다. 9-1 보고서의 `today`에 넣지 않고, 6번에서 같은 일(같은 업체에 제목이 같거나 말만 조금 다른 것)을 create로 다시 만들지 않는다.
 - tidy/proposal.json: 이번에 쓸 제안(이전 것이 있으면 덮어쓴다)
@@ -45,7 +46,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
    create가 아닌 각 제안 항목에는 state의 rev를 그대로 적는다(그 항목의 state tasks에 있는 rev 값, 바꾸거나 계산하지 않는다). 폰은 rev가 지금 값과 다르면(state를 올린 뒤 통화로 바뀐 일) 그 제안을 건너뛴다. create에는 rev가 없다.
    state에 mergeCandidates가 있으면 폰이 서로 비슷해 중복일 수 있다고 본 쌍의 목록이고, 한 쌍은 [남겨 둔 체크할 일 id, 비슷한 일을 냈다가 빠진 기록 key]이다(체크할 일 id 둘이 아니다). merge를 판단할 때 그 체크할 일과 그 기록(records의 key)부터 대조하되, 대상(문서, 공정, 회차)이 다르면 합치지 않는다.
    완료 처리는 하지 않는다(사용자가 누른다). locked가 true인 항목은 바꾸지 않는다. 제목에 가운데 점, 말줄임표, 영어를 쓰지 않는다.
-7. 장부 정리: 같은 업체의 다른 표기는 하나로 합치고 없어지는 쪽에 mergedInto를 적는다. 번호 없이 이름으로만 있는 중복 사람도 mergedInto로 합친다(번호가 다른 두 사람은 폰이 합치지 않으므로 합치지 않는다). 없어지는 쪽 업체와 사람 항목은 지우지 말고 mergedInto만 적어 둔다(폰은 그 항목의 mergedInto를 보고 합친다). 다음 새벽 정리에서 폰 state에 그 이름이 더 이상 보이지 않으면 지운다. siteMemo는 600자, 업체 memo는 400자 안으로 짧게 다시 쓴다. locked 항목은 바꾸지 않는다. 끝나면 tidiedOnce를 true로 쓴다. 단 state의 firstPassDone이 false인 날(3번)에는 tidiedOnce를 쓰지 않고 장부에 있던 값을 그대로 둔다. state에 personCandidates(사람 id 쌍)가 있으면 폰이 같은 번호인데 이름이 조금 다르거나 같은 업체에 같은 이름이라 자동으로 합치지 않은 쌍이다. 자막과 기록으로 같은 사람이 확실할 때만 mergedInto로 합치고, 애매하면 그대로 둔다.
+7. 장부 정리: 같은 업체의 다른 표기는 하나로 합치고 없어지는 쪽에 mergedInto를 적는다. 번호 없이 이름으로만 있는 중복 사람도 mergedInto로 합친다(번호가 다른 두 사람은 폰이 합치지 않으므로 합치지 않는다). 없어지는 쪽 업체와 사람 항목은 지우지 말고 mergedInto만 적어 둔다(폰은 그 항목의 mergedInto를 보고 합친다). 다음 새벽 정리에서 폰 state에 그 이름이 더 이상 보이지 않으면 지운다. 메모는 이 작업이 쓴다: siteMemo(600자 안)는 현장의 지금 상황, 업체 memo(400자 안)는 그 업체의 지금 상태를, 기존 메모에서 아직 유효한 내용과 지난 정리 뒤의 기록(records의 summary, keyPoints)에서 새로 알게 된 내용을 합쳐 전체 새 글로 다시 쓴다(덧붙이지 않는다, 근거 없는 내용은 쓰지 않는다). 업체 trade가 비어 있고 기록에서 공종이 분명하면 장부의 다른 업체들이 쓰는 표기로 채운다. 메모를 쓴 뒤 memoSrc를 {"site": [근거 기록 key, 최근 것부터 5개까지], "업체 이름": [같은 꼴]}로, memoMs를 지금 시각(ms)으로 쓴다(처음 정리 중이어도 쓴다). locked 항목은 바꾸지 않는다. 끝나면 tidiedOnce를 true로 쓴다. 단 state의 firstPassDone이 false인 날(3번)에는 tidiedOnce를 쓰지 않고 장부에 있던 값을 그대로 둔다. state에 personCandidates(사람 id 쌍)가 있으면 폰이 같은 번호인데 이름이 조금 다르거나 같은 업체에 같은 이름이라 자동으로 합치지 않은 쌍이다. 자막과 기록으로 같은 사람이 확실할 때만 mergedInto로 합치고, 애매하면 그대로 둔다.
 8. 원칙: 근거 없는 내용을 만들지 않는다. 파일은 Read 도구로 읽고 직접 판단하며, 결과를 스크립트로 일괄 생성하지 않고 파일 내용을 터미널에 출력하지 않는다. 장부와 기억 파일에 전화번호, 녹음, 자막과 문자 원문을 넣지 않는다. JSON은 `python3 -c 'import json;json.load(open("파일"))'`로 형식만 확인한다.
 9. 기억 파일을 쓴다. 이 작업은 매번 새로 시작해 지난 실행을 기억하지 못하므로, 아래 파일과 장부가 10월 1일부터 공사가 끝날 때까지의 모든 흐름을 아는 유일한 기억이다. 공사는 몇 달에서 몇 년 이어지므로 지난 기록은 지우거나 줄이지 않는다. 시작할 때(1번 뒤) project.md, 이번 달과 지난달의 history 파일, briefing.md를 먼저 전부 읽고, 진행 중인 일이 더 오래된 달과 이어져 있으면 그 달 파일도 찾아 읽는다. 오늘 정리는 그 흐름에 이어서 한다.
    - tidy/project.md: 공사 전체의 큰 그림(통째로 다시 쓰되, 지난 내용은 지우지 말고 고치거나 보탠다). 순서: "## 현장 개요"(현장, 공사 범위, 우리 쪽 담당), "## 공정 흐름"(공정별 시작·끝·현재 상태를 날짜와 함께, 예: "3층 슬래브 타설 11/12 예정"), "## 업체별 현황"(업체마다 공종, 계약·견적·발주 상태, 주요 담당자, 마지막 연락일, 이 업체와 있었던 중요한 일 날짜순), "## 주요 결정"(언제 누가 무엇을 정했는지 날짜순, 쌓기만 한다), "## 반복되는 문제"(같은 문제가 여러 번 나온 것, 예: 반입 지연).
@@ -103,7 +104,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 마지막 단계(자가 보고). 모든 처리가 끝나면 (처리할 것이 없었어도, 일부가 실패했어도 항상) `status/last-run-tidy.json`을 새로 써서 그 파일만 커밋 "status"로 push한다(10번의 "tidy" 커밋을 push한 뒤 따로 하는 커밋이다). 파일이 이미 있으면 통째로 덮어쓴다. 매시간 분석의 `status/last-run-hourly.json`과 옛 `status/last-run.json`은 건드리지 않는다(옛 파일은 v3.3까지 두 작업이 함께 쓰던 것이라 새벽 정리가 매시간 분석의 상태를 가렸다). 형식은 아래 한 줄 JSON이다.
 
 ```json
-{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"13","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true}
+{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"14","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true}
 ```
 
 - `routine`: 이 작업은 `tidy`.
@@ -111,7 +112,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 - `processed`: 읽은 기록 수. `skipped`: 건너뛴 수. `failed`: 처리하려다 실패한 수. `batches`: 제안한 항목 수.
 - `model`: 이번 실행에 쓴 모델 이름.
 - `limitHit`: 사용 한도 오류를 만났으면 `true`, 아니면 `false`.
-- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "13"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
+- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "14"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
 - `loggedTranscript`: 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`.
 - `repoOk`: 시작할 때 `git pull`이 됐으면 `true`. `pushed`: 10번의 "tidy" 커밋을 push했으면 `true`, 고칠 것이 없어 그 커밋이 없었어도 `true`, push가 실패했으면 `false`.
 - `reportWritten`: 이 실행이 끝날 때 오늘 날짜의 `report/YYYY-MM-DD.json`이 저장소에 push되어 있으면 `true`(이번에 썼거나 먼저 끝난 정리가 썼거나), 쓰지 않았거나("정리할 것 없음") 검사를 통과하지 못했거나 push가 실패했으면 `false`. 워치독이 05:30에 보고서가 없을 때 이 값으로 원인을 적는다.
