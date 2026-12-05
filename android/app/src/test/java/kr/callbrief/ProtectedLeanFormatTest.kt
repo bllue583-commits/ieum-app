@@ -10,6 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -23,8 +24,10 @@ class ProtectedLeanFormatTest : ProtectedTextHostTestBase() {
     private val executor=Executors.newSingleThreadExecutor()
     private val name="lean-format-canary.db"
     private val schema="CREATE TABLE v(id INTEGER PRIMARY KEY,t TEXT,n INTEGER,r REAL,b BLOB,any_col);\n-- statement-break\nCREATE TRIGGER v_guard BEFORE DELETE ON v BEGIN SELECT RAISE(ABORT,'GUARD');END"
-    @Before fun prepare(){context=RuntimeEnvironment.getApplication();ShadowTextAtomicFile.failNext=false;ShadowTextAtomicFile.failedStage=null;ProtectedDatabase.writeFormat(2)}
-    @After fun stop(){ProtectedDatabase.writeFormat(2);executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))}
+    private fun lean(on:Boolean,build:String="host1")=ProtectedDatabase.leanWrites(if(on) setOf(name) else emptySet(),build)
+    private val st get()=ProtectedDatabase.leanStats(name)
+    @Before fun prepare(){context=RuntimeEnvironment.getApplication();ShadowTextAtomicFile.failNext=false;ShadowTextAtomicFile.failedStage=null;lean(true)}
+    @After fun stop(){lean(false);executor.shutdown();assertTrue(executor.awaitTermination(5,TimeUnit.SECONDS))}
     private fun <T> io(f:()->T):T=try{executor.submit<T>{f()}.get(60,TimeUnit.SECONDS)}catch(e:java.util.concurrent.ExecutionException){throw e.cause!!}
     private fun port()=AndroidSqlPort(context,name,schema.byteInputStream())
     private val sealed get()=ProtectedDatabase.file(context,name)
@@ -41,32 +44,45 @@ class ProtectedLeanFormatTest : ProtectedTextHostTestBase() {
 
     @Test fun L1EveryValueAndTypeComesBackFromTheLeanFile()=io{
         val before=port().use { fill(it);dump(it) }
-        assertEquals(2,ProtectedDatabase.lastWrittenFormat())
+        assertEquals(2,st.last)
         val after=port().use { dump(it) }
         assertEquals(before,after)
         port().use { p -> try{p.execute("DELETE FROM v");fail("trigger restored")}catch(_:RuntimeException){} }
     }
 
     @Test fun L2AFormatOneFileOpensAndTheNextWriteIsLeanAndSmaller()=io{
-        ProtectedDatabase.writeFormat(1)
+        lean(false)
         val before=port().use { fill(it);repeat(200){ i -> it.execute("INSERT INTO v VALUES(?,?,?,?,?,?)",1000+i,"content://ieum/tree/doc/$i",i,null,null,"x$i") };dump(it) }
-        assertEquals(1,ProtectedDatabase.lastWrittenFormat());val oneBytes=sealed.length()
-        ProtectedDatabase.writeFormat(2)
-        val proved=ProtectedDatabase.leanProved()
+        assertEquals(1,st.last);val oneBytes=sealed.length()
+        lean(true)
+        val proved=st.proved
         port().use { assertEquals(before,dump(it));it.execute("UPDATE v SET n=n WHERE id=1000") ;it.execute("INSERT INTO v(id,t) VALUES(5000,'new')") }
-        assertEquals(2,ProtectedDatabase.lastWrittenFormat());assertTrue(ProtectedDatabase.leanProved()>proved)
+        assertEquals(2,st.last);assertEquals(proved+1,st.proved);assertTrue(File(sealed.path+".lean-proved").isFile);assertFalse(File(sealed.path+".lean-proof").exists())
         assertTrue("lean ${sealed.length()} < format 1 $oneBytes",sealed.length()<oneBytes*0.9)
         port().use { p -> assertEquals(before.size+1,dump(p).size);assertEquals("new",p.query("SELECT t FROM v WHERE id=5000").single()["t"]) }
         // And back: a store written lean still writes and reads format 1 when told to.
-        ProtectedDatabase.writeFormat(1)
-        port().use { it.execute("INSERT INTO v(id,t) VALUES(5001,'one')") };assertEquals(1,ProtectedDatabase.lastWrittenFormat())
-        ProtectedDatabase.writeFormat(2)
+        lean(false)
+        port().use { it.execute("INSERT INTO v(id,t) VALUES(5001,'one')") };assertEquals(1,st.last)
+        lean(true)
         port().use { p -> assertEquals(before.size+2,dump(p).size) }
     }
 
-    @Test fun L3NoFallbackOnOrdinaryData()=io{
-        val fallbacks=ProtectedDatabase.leanFallbacks()
-        port().use { fill(it) };port().use { it.execute("INSERT INTO v(id,t) VALUES(9999,'x')") }
-        assertEquals(fallbacks,ProtectedDatabase.leanFallbacks())
+    @Test fun L3TheProofRunsOncePerBuildAndNotForOtherStores()=io{
+        val m=st.mismatches;val e=st.errors
+        port().use { fill(it) };val proved=st.proved
+        port().use { it.execute("INSERT INTO v(id,t) VALUES(9999,'x')") };assertEquals("same build: no second proof",proved,st.proved);assertEquals(2,st.last)
+        lean(true,"host2");port().use { it.execute("INSERT INTO v(id,t) VALUES(9998,'y')") };assertEquals("new build: proved again",proved+1,st.proved)
+        assertEquals(m,st.mismatches);assertEquals(e,st.errors)
+        ProtectedDatabase.leanWrites(setOf("some-other.db"),"host2");port().use { it.execute("INSERT INTO v(id,t) VALUES(9997,'z')") };assertEquals(1,st.last)
+    }
+
+    /** A process that died during the proof (out of memory, say) leaves its marker: later processes of that build write format 1. */
+    @Test fun L4AProofLeftHalfWayKeepsFormatOne()=io{
+        lean(false);port().use { fill(it) }
+        File(sealed.path+".lean-proof").writeText("")
+        lean(true,"host3");val e=st.errors
+        val before=port().use { it.execute("INSERT INTO v(id,t) VALUES(9996,'w')");dump(it) }
+        assertEquals(1,st.last);assertEquals(e+1,st.errors)
+        assertEquals(before,port().use { dump(it) })
     }
 }

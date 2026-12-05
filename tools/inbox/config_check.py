@@ -21,7 +21,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in ("bench", "samples", "power", "kakao", "site", "review"):
+        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db"):
             out.append(f"unknown block: {k}")
     b = cfg.get("bench")
     if b is not None:
@@ -78,6 +78,17 @@ def problems(cfg):
             # v5.0 r31-1 (DESIGN_V8 11-2): minutes of night catch-up runs on battery, 00:30-05:00 (absent: 150; 0 = off).
             if "nightMin" in p and not _int(p["nightMin"], 0, 180):
                 out.append("power.nightMin must be a whole number 0..180")
+    # v5.2 (DESIGN_V8 13): the sealed call store's write format, 1 or 2 (absent: 1). Every build from v5.2 reads both.
+    d = cfg.get("db")
+    if d is not None:
+        if not isinstance(d, dict):
+            out.append("db must be an object")
+        else:
+            for k in d:
+                if k != "format":
+                    out.append(f"db: unknown key {k}")
+            if "format" in d and not _int(d["format"], 1, 2):
+                out.append("db.format must be 1 or 2")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
