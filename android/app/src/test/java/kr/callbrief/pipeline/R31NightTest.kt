@@ -203,7 +203,7 @@ class R31NightTest:ProtectedTextHostTestBase() {
         rec("tiny",kst(0,50),0.5)            // under a second: not taken
         rec("old",kst(15,0,d=6),30.0)        // before yesterday: the charger's
         rec("charger",kst(11,0,d=7),20.0)    // charging_only (the native run died under it): the charger's
-        val t=CallTranscriber { _,pcm,_ -> clock+=pcm.size/16;listOf(CallTranscript.Segment(0,pcm.size*1000L/rate,"말")) }
+        val t=CallTranscriber { _,pcm,_ -> clock+=pcm.size/160;listOf(CallTranscript.Segment(0,pcm.size*1000L/rate,"말")) }
         CallTranscriptionStore(context,{ clock },{}).use { s ->
             s.offerAll(s.candidates(),{ null })
             val k=keys.getValue("charger");s.noteDeadline(k);s.noteDeadline(k);assertTrue(s.chargingOnly(k))
