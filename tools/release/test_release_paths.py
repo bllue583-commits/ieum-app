@@ -57,7 +57,7 @@ class ReleasePathsTest(unittest.TestCase):
         # The four files the workflow copies to the mailbox, the app, its build inputs and the version files.
         with open(WORKFLOW, encoding="utf-8") as f:
             copied = re.findall(r'"([^":]+):[^"]+"', re.search(r"for pair in (.*?); do", f.read()).group(1))
-        self.assertEqual({"docs/routines/hourly.md", "docs/routines/tidy.md", "tools/inbox/watchdog.py", "tools/report_check.py"}, set(copied))
+        self.assertEqual({"docs/routines/hourly.md", "docs/routines/tidy.md", "docs/routines/shadow.md", "tools/inbox/watchdog.py", "tools/report_check.py"}, set(copied))
         for f in copied + ["android/app/src/main/java/kr/callbrief/pipeline/CallUi.kt", "android/app/build.gradle.kts", "docs/routines/self-report.md",
                            "docs/VERSION", "docs/UPDATE_NOTE.txt", "tools/build_android_whisper.py", "tools/fetch_sherpa_onnx.py",
                            "run_gradle.py", "third_party/whisper.cpp-1.7.4/src/whisper.cpp", ".github/workflows/release-apk.yml",
