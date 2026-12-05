@@ -151,7 +151,7 @@ class R31PrivacyTimeTest:ProtectedTextHostTestBase() {
         seed("x",file("홍길동",at+5_000L),79_000)
         val log=listOf(entry(1,family,"우리집",at,79_000,excluded=true))
         CallRecordStore(context){ now }.use { db ->
-            assertEquals(CallRecordStore.ByTime.FORGET,db.verdictByTime(rid("x"),log,emptySet()))
+            assertEquals(CallRecordStore.Companion.ByTime.FORGET,db.verdictByTime(rid("x"),log,emptySet()))
             assertNull("paired this pass: not a candidate",db.verdictByTime(rid("x"),log,setOf(1L)))
             assertNull("no excluded entry: nothing to say",db.verdictByTime(rid("x"),listOf(entry(2,work,"김과장",at-2*3_600_000L,min)),emptySet()))
         }
@@ -160,17 +160,17 @@ class R31PrivacyTimeTest:ProtectedTextHostTestBase() {
     @Test fun theRuleByTimeAlone() {
         fun ex(start:Long,len:Long,id:Long=1)=entry(id,family,null,start,len,excluded=true)
         val t=1_000_000_000L
-        assertEquals(CallRecordStore.ByTime.FORGET,CallRecordStore.byTime(t,min,listOf(ex(t-30_000,min))))
-        assertEquals("2 minutes before the file's time",CallRecordStore.ByTime.FORGET,CallRecordStore.byTime(t,min,listOf(ex(t-120_000,min))))
+        assertEquals(CallRecordStore.Companion.ByTime.FORGET,CallRecordStore.byTime(t,min,listOf(ex(t-30_000,min))))
+        assertEquals("2 minutes before the file's time",CallRecordStore.Companion.ByTime.FORGET,CallRecordStore.byTime(t,min,listOf(ex(t-120_000,min))))
         assertNull("over a minute after it",CallRecordStore.byTime(t,0,listOf(ex(t+61_000,min))))
-        assertEquals("by its start (time less length)",CallRecordStore.ByTime.FORGET,CallRecordStore.byTime(t,5*min,listOf(ex(t-5*min-100_000,5*min))))
+        assertEquals("by its start (time less length)",CallRecordStore.Companion.ByTime.FORGET,CallRecordStore.byTime(t,5*min,listOf(ex(t-5*min-100_000,5*min))))
         assertNull("no length: no reading by the end",CallRecordStore.byTime(t,0,listOf(ex(t-5*min-100_000,5*min))))
-        assertEquals("any other call with a length near it",CallRecordStore.ByTime.HOLD,
+        assertEquals("any other call with a length near it",CallRecordStore.Companion.ByTime.HOLD,
             CallRecordStore.byTime(t,min,listOf(ex(t,min),entry(2,work,null,t-60_000,1_000,type=CallLog.Calls.OUTGOING_TYPE))))
-        assertEquals("a missed work call is none",CallRecordStore.ByTime.FORGET,
+        assertEquals("a missed work call is none",CallRecordStore.Companion.ByTime.FORGET,
             CallRecordStore.byTime(t,min,listOf(ex(t,min),entry(2,work,null,t-60_000,0,type=CallLog.Calls.MISSED_TYPE))))
-        assertEquals("120 s longer is still it",CallRecordStore.ByTime.FORGET,CallRecordStore.byTime(t,3*min,listOf(ex(t,min))))
-        assertEquals("over 120 s longer: held",CallRecordStore.ByTime.HOLD,CallRecordStore.byTime(t,3*min+1,listOf(ex(t,min))))
+        assertEquals("120 s longer is still it",CallRecordStore.Companion.ByTime.FORGET,CallRecordStore.byTime(t,3*min,listOf(ex(t,min))))
+        assertEquals("over 120 s longer: held",CallRecordStore.Companion.ByTime.HOLD,CallRecordStore.byTime(t,3*min+1,listOf(ex(t,min))))
         assertNull("paired this pass",CallRecordStore.byTime(t,min,listOf(ex(t,min)),setOf(1L)))
     }
 }
