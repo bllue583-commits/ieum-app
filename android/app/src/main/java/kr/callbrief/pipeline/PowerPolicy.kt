@@ -47,14 +47,38 @@ internal object TranscriptionPower {
     fun validBudget(v:Any?):Int? = whole(v)?.takeIf { it in BUDGET_MIN_LOW..BUDGET_MIN_HIGH }
     /** v4.6 r27-1: [v] as a battery share: a whole number [BUDGET_PCT_LOW]..[BUDGET_PCT_HIGH], else null. */
     fun validBudgetPct(v:Any?):Int? = whole(v)?.takeIf { it in BUDGET_PCT_LOW..BUDGET_PCT_HIGH }
-    /** Puts the stored budget ([PipelineSettingsKeys.POWER_BUDGET_MIN] and [PipelineSettingsKeys.POWER_BUDGET_PCT] in the
-     * settings [s]) in force. */
+    /** v5.0 r31-1 (DESIGN_V8 11-2): 밤 따라잡기. From [NIGHT_FROM_MIN] minutes past 00:00 KST (00:30) to
+     * [QueueOrder.REPORT_HOUR] (05:00) a phone off the charger runs the next morning report's recordings on battery
+     * ([PowerPolicy.Mode.NIGHT]) while it has at least [NIGHT_MIN_PCT]% and the night's runs stay under [nightMin] minutes and
+     * [NIGHT_PCT]% of the battery. No run begins on the night's rules after [NIGHT_LAST_START_MIN] (review M2). 00:30: 13 of 15
+     * nights the phone goes on the charger around midnight and the night costs no battery then; 60% (review, was 50): a night
+     * that never sees the charger still leaves half for the morning. The day's battery budget and gap do not apply. */
+    const val NIGHT_FROM_MIN=30
+    const val NIGHT_LAST_START_MIN=4*60+45
+    const val NIGHT_MIN_PCT=60
+    const val NIGHT_PCT=12
+    /** v5.0 r31-1: the night's minutes from the mailbox's app/config.json `power.nightMin` (a whole number 0..[NIGHT_MIN_HIGH],
+     * 0 = off, kept in settings [PipelineSettingsKeys.POWER_NIGHT_MIN] as last read), else [DEFAULT_NIGHT_MIN]; read and put in
+     * force like [budgetMin] ([load]). */
+    const val DEFAULT_NIGHT_MIN=150
+    const val NIGHT_MIN_HIGH=180
+    @Volatile var nightMin:Int=DEFAULT_NIGHT_MIN;private set
+    /** "config" when [nightMin] came from the mailbox's config, else "default" (the heartbeat's `power.nightMinSrc`). */
+    val nightMinSrc:String get()=if(nightFromConfig) "config" else "default"
+    @Volatile private var nightFromConfig=false
+    val NIGHT_MS:Long get()=nightMin*60_000L
+    /** v5.0 r31-1: [v] as the night's minutes: a whole number 0..[NIGHT_MIN_HIGH], else null. */
+    fun validNightMin(v:Any?):Int? = whole(v)?.takeIf { it in 0..NIGHT_MIN_HIGH }
+    /** Puts the stored budget ([PipelineSettingsKeys.POWER_BUDGET_MIN] and [PipelineSettingsKeys.POWER_BUDGET_PCT]; v5.0 r31-1
+     * [PipelineSettingsKeys.POWER_NIGHT_MIN] in the settings [s]) in force. */
     fun load(s:JSONObject?) {
         val v=validBudget(s?.opt(PipelineSettingsKeys.POWER_BUDGET_MIN));budgetMin=v ?: DEFAULT_BUDGET_MIN;fromConfig=v!=null
         val p=validBudgetPct(s?.opt(PipelineSettingsKeys.POWER_BUDGET_PCT));budgetPct=p ?: DEFAULT_BUDGET_PCT;pctFromConfig=p!=null
+        val n=validNightMin(s?.opt(PipelineSettingsKeys.POWER_NIGHT_MIN));nightMin=n ?: DEFAULT_NIGHT_MIN;nightFromConfig=n!=null
     }
     /** Host tests: the default again. */
-    internal fun resetBudgetForHost() { budgetMin=DEFAULT_BUDGET_MIN;fromConfig=false;budgetPct=DEFAULT_BUDGET_PCT;pctFromConfig=false }
+    internal fun resetBudgetForHost() { budgetMin=DEFAULT_BUDGET_MIN;fromConfig=false;budgetPct=DEFAULT_BUDGET_PCT;pctFromConfig=false
+        nightMin=DEFAULT_NIGHT_MIN;nightFromConfig=false }
     /** Battery runs at least this far apart (heat, and no "every call starts it at once" loop). */
     const val BATTERY_RUN_GAP_MS=30*60_000L
     /** "Today, short" on battery: calls of this length (from the call log, else estimated from the file size). */
@@ -175,11 +199,16 @@ internal data class PowerBudget(
     /** v4.2 r23-1: how long one whole piece is expected to take on battery (the recent median speed, no margin), 0: unknown
      * ([TranscriptionPower.DEFAULT_RATE] then). A battery run starts only while at least this much of the day's budget is left. */
     val pieceMs:Long=0,
+    /** v5.0 r31-1 (DESIGN_V8 11-2): tonight's (today KST, the night is 00:30..05:00) night runs: time and the charge they took
+     * (today.night, apart from the day's battery). */
+    val nightRunMs:Long=0,
+    val nightUah:Long=0,
 )
 
 /** v3.6 (DESIGN_V6 2.2): whether a transcription run may start now and how. Pure: everything comes in as arguments. */
 internal object PowerPolicy {
-    enum class Mode { PLUGGED, BATTERY }
+    /** v5.0 r31-1 (DESIGN_V8 11-2): [NIGHT] = 밤 따라잡기 on battery (its own ledger, window and limits). */
+    enum class Mode { PLUGGED, BATTERY, NIGHT }
     sealed class Decision {
         /** Run in [mode]: on battery only today's short calls, newest first; [runLimitMs] is how long the run may go (W1),
          * [threads] the cap before P7. */
@@ -223,8 +252,10 @@ internal object PowerPolicy {
     /** r23 review 2: a piece stopped this many times in a row for the plug going away runs to its end the next time (a
      * wireless pad put on and taken off often must not make the same piece again and again). */
     const val PLUG_DROP_STOPS=2
-    fun plugDropFits(b:PowerBudget,tailMs:Long,remainingMs:Long)=
-        b.batteryRunMs+tailMs.coerceAtLeast(0)+remainingMs.coerceAtLeast(0)<=TranscriptionPower.BATTERY_BUDGET_MS
+    fun plugDropFits(b:PowerBudget,tailMs:Long,remainingMs:Long,now:Long?=null)=
+        // v5.0 r31-1 (DESIGN_V8 11-6 M4): in the night's hours the tail goes to the night's minutes.
+        if(now!=null && nightHours(now)) b.nightRunMs+tailMs.coerceAtLeast(0)+remainingMs.coerceAtLeast(0)<=TranscriptionPower.NIGHT_MS
+        else b.batteryRunMs+tailMs.coerceAtLeast(0)+remainingMs.coerceAtLeast(0)<=TranscriptionPower.BATTERY_BUDGET_MS
     /** The battery budget is used up: [TranscriptionPower.BATTERY_BUDGET_MIN] minutes, or [TranscriptionPower.BATTERY_BUDGET_PCT]% of the battery.
      * v4.6 r27-1: the share comes from the config (`power.budgetPct`, default 5) like the minutes.
      * v4.2 r23-1: "min" also when less than one piece ([pieceMs]) of the minutes is left. Before, the run limit was raised to
@@ -233,6 +264,29 @@ internal object PowerPolicy {
     fun budgetHit(b:PowerBudget):String? = when {
         b.batteryRunMs+pieceMs(b)>TranscriptionPower.BATTERY_BUDGET_MS -> "min"
         b.capacityUah!=null && b.capacityUah>0 && b.batteryUah*100>=b.capacityUah*TranscriptionPower.BATTERY_BUDGET_PCT -> "pct"
+        else -> null
+    }
+
+    /** v5.0 r31-1 (DESIGN_V8 11-2): minutes past 00:00 KST. */
+    fun minuteOfDay(now:Long)=Instant.ofEpochMilli(now).atZone(TranscriptionPower.KST).let { it.hour*60+it.minute }
+    /** v5.0 r31-1: the night's hours, 00:30 to 05:00 KST, while the night is on (`power.nightMin` > 0). */
+    fun nightHours(now:Long)=TranscriptionPower.nightMin>0 && minuteOfDay(now).let { it>=TranscriptionPower.NIGHT_FROM_MIN && it<QueueOrder.REPORT_HOUR*60 }
+    /** v5.0 r31-1 (11-6 H5): 21:00 to 00:30 KST, when a wake that finds nothing to do arms the night's own wake ([nextNightMs]). */
+    fun beforeNight(now:Long)=TranscriptionPower.nightMin>0 && minuteOfDay(now).let { it>=21*60 || it<TranscriptionPower.NIGHT_FROM_MIN }
+    /** v5.0 r31-1: the next 00:30 KST after [now]. */
+    fun nextNightMs(now:Long):Long {
+        val z=Instant.ofEpochMilli(now).atZone(TranscriptionPower.KST)
+        val today=z.toLocalDate().atStartOfDay(TranscriptionPower.KST).plusMinutes(TranscriptionPower.NIGHT_FROM_MIN.toLong()).toInstant().toEpochMilli()
+        return if(today>now) today else z.toLocalDate().plusDays(1).atStartOfDay(TranscriptionPower.KST).plusMinutes(TranscriptionPower.NIGHT_FROM_MIN.toLong()).toInstant().toEpochMilli()
+    }
+    /** v5.0 r31-1 (11-6 M2): ms from [now] to 05:00 KST of its day (0 from then on). */
+    fun untilNightEnd(now:Long)=(Instant.ofEpochMilli(now).atZone(TranscriptionPower.KST).toLocalDate().atTime(QueueOrder.REPORT_HOUR,0)
+        .atZone(TranscriptionPower.KST).toInstant().toEpochMilli()-now).coerceAtLeast(0)
+    /** v5.0 r31-1 (DESIGN_V8 11-2, 11-6 M3): the night's limit is reached: its minutes with the next piece ([pieceMs], as
+     * [budgetHit] counts it), or [TranscriptionPower.NIGHT_PCT]% of the battery (the charge counter over the night's runs). */
+    fun nightHit(b:PowerBudget):String? = when {
+        b.nightRunMs+pieceMs(b)>TranscriptionPower.NIGHT_MS -> "min"
+        b.capacityUah!=null && b.capacityUah>0 && b.nightUah*100>=b.capacityUah*TranscriptionPower.NIGHT_PCT -> "pct"
         else -> null
     }
 
@@ -249,6 +303,20 @@ internal object PowerPolicy {
             if(morning(now) && s.pct<TranscriptionPower.MORNING_REST_PCT && s.status!="full" && s.status!="notCharging") return Decision.Wait("morning",untilSeven(now))
             val wireless=s.plugged=="wireless"
             return Decision.Run(Mode.PLUGGED,if(wireless) TranscriptionPower.THREADS_OTHER else TranscriptionPower.THREADS_WIRED,TranscriptionPower.SELF_END_MS,if(s.isPlugged) s.plugged else "debounce")
+        }
+        // v5.0 r31-1 (DESIGN_V8 11-2, 11-6 H4): the night comes before the day's battery rules. The day's budget starts again
+        // at 00:00, so at 00:30 the day's branch took the wake and ended IDLE (a battery run takes today's calls only), and
+        // yesterday's recordings waited for the charger. In the night's hours under 60% nothing runs on battery.
+        if(nightHours(now)) {
+            if(s.pct<TranscriptionPower.NIGHT_MIN_PCT) return Decision.Wait("low",null)
+            if(s.powerSave) return Decision.Wait("powerSave",null)
+            if(s.inCall) return Decision.Wait("inCall",null)
+            if(hot(s,b)) return Decision.Wait("hot",null)
+            if(nightHit(b)!=null) return Decision.Wait("budget",null)
+            // 11-6 M2: none begins after 04:45 (a run going on may finish its pieces up to 05:00); the day's rules decide then.
+            if(midRun || minuteOfDay(now)<TranscriptionPower.NIGHT_LAST_START_MIN)
+                return Decision.Run(Mode.NIGHT,TranscriptionPower.THREADS_OTHER,
+                    minOf(TranscriptionPower.SELF_END_MS,untilNightEnd(now),TranscriptionPower.NIGHT_MS-b.nightRunMs).coerceAtLeast(0),"none")
         }
         if(s.pct<TranscriptionPower.BATTERY_MIN_PCT) return Decision.Wait("low",null)
         if(s.powerSave) return Decision.Wait("powerSave",null)
@@ -317,7 +385,8 @@ internal object CpuSet {
 }
 
 /** v3.6 (DESIGN_V6 3.1): the power ledger under [PipelineSettingsKeys.TRANSCRIPTION_POWER]. Pure JSON helpers (JVM-tested).
- * Layout: {"today":{day, battery{runs,ms,min,audioMs,audioMin,mAhScreenOff}, plugged{runs,ms,min,audioMs,audioMin}, budgetHit,
+ * Layout: {"today":{day, battery{runs,ms,min,audioMs,audioMin,mAhScreenOff}, plugged{runs,ms,min,audioMs,audioMin},
+ * night{runs,ms,min,audioMs,audioMin,uah,mAh,firstMs} (v5.0 r31-1), nightHit (v5.0 r31-1: "min" or "pct"), budgetHit,
  * gapSkips,hotSkips,inCallSkips,morningSkips,lowSkips,powerSaveSkips,budgetSkips,levelFallingRuns,plugDropped,
  * killedChunkMs,deadlineMs,yieldCount,yieldMs,modelLoads,modelLoadMs,stopReasons{timeout,constraint,other},
  * (v4.1 r22-3: unplugStops and unplugLostMs went with the switch "충전 중에만")}, "prev":{same},
@@ -342,16 +411,24 @@ internal object PowerStats {
         return o
     }
     /** r24 review 8: every write to the day keeps the battery budget in force then (`budgetMin`; v4.6 r27-1 `budgetPct`), so a past day says its own. */
-    private fun today(o:JSONObject,day:Int)=roll(o,day).getJSONObject("today").also { it.put("budgetMin",TranscriptionPower.BATTERY_BUDGET_MIN).put("budgetPct",TranscriptionPower.BATTERY_BUDGET_PCT) }
+    private fun today(o:JSONObject,day:Int)=roll(o,day).getJSONObject("today").also { it.put("budgetMin",TranscriptionPower.BATTERY_BUDGET_MIN).put("budgetPct",TranscriptionPower.BATTERY_BUDGET_PCT)
+        .put("nightMin",TranscriptionPower.nightMin) }
     private fun inc(o:JSONObject,k:String,v:Long=1) { o.put(k,o.optLong(k,0)+v) }
     private fun sub(o:JSONObject,k:String)=o.optJSONObject(k) ?: JSONObject().also { o.put(k,it) }
 
-    /** A run that started a piece: its time ([ms], start to end), audio done and, on battery with the screen off, the charge it used. */
+    /** A run that started a piece: its time ([ms], start to end), audio done and, on battery with the screen off, the charge it used.
+     * v5.0 r31-1 (DESIGN_V8 11-2, 11-6 H3): a night run goes to today.night{runs,ms,min,audioMs,audioMin,uah,mAh,firstMs}
+     * ([uahScreenOff] is then the charge counter's drop over the run whatever the screen did), never to battery nor to
+     * lastBatteryRunEndMs (the day's budget and gap are the day's). */
     fun noteRun(old:JSONObject?,now:Long,mode:PowerPolicy.Mode,ms:Long,audioMs:Long,uahScreenOff:Long?):JSONObject {
         val o=copy(old);val t=today(o,PowerPolicy.day(now))
-        val m=sub(t,if(mode==PowerPolicy.Mode.BATTERY) "battery" else "plugged")
+        val m=sub(t,when(mode) { PowerPolicy.Mode.BATTERY -> "battery";PowerPolicy.Mode.NIGHT -> "night";PowerPolicy.Mode.PLUGGED -> "plugged" })
         inc(m,"runs");inc(m,"ms",ms.coerceAtLeast(0));m.put("min",m.optLong("ms")/60_000)
         inc(m,"audioMs",audioMs.coerceAtLeast(0));m.put("audioMin",m.optLong("audioMs")/60_000)
+        if(mode==PowerPolicy.Mode.NIGHT) {
+            if(!m.has("firstMs")) m.put("firstMs",now-ms.coerceAtLeast(0))
+            if(uahScreenOff!=null && uahScreenOff>0) { inc(m,"uah",uahScreenOff);m.put("mAh",m.optLong("uah")/1000) }
+        }
         if(mode==PowerPolicy.Mode.BATTERY) {
             if(uahScreenOff!=null && uahScreenOff>0) { inc(m,"uahScreenOff",uahScreenOff);m.put("mAhScreenOff",m.optLong("uahScreenOff")/1000) }
             o.put("lastBatteryRunEndMs",now);o.remove("batteryRunStartMs");o.remove("batteryRunAliveMs")
@@ -363,6 +440,8 @@ internal object PowerStats {
     fun noteSkip(old:JSONObject?,now:Long,reason:String):JSONObject { val o=copy(old);inc(today(o,PowerPolicy.day(now)),reason+"Skips");return o }
     /** Today's budget was found used up ("min" or "pct"). */
     fun noteBudgetHit(old:JSONObject?,now:Long,how:String):JSONObject { val o=copy(old);today(o,PowerPolicy.day(now)).put("budgetHit",how);return o }
+    /** v5.0 r31-1: tonight's limit was found reached ("min" or "pct", [PowerPolicy.nightHit]). */
+    fun noteNightHit(old:JSONObject?,now:Long,how:String):JSONObject { val o=copy(old);today(o,PowerPolicy.day(now)).put("nightHit",how);return o }
     /** Adds [v] to today's counter [k] (killedChunkMs, deadlineMs, yieldCount, yieldMs, modelLoads, modelLoadMs, levelFallingRuns, plugDropped). */
     fun add(old:JSONObject?,now:Long,k:String,v:Long=1):JSONObject { val o=copy(old);inc(today(o,PowerPolicy.day(now)),k,v);return o }
     fun noteStop(old:JSONObject?,now:Long,reason:String):JSONObject { val o=copy(old);inc(sub(today(o,PowerPolicy.day(now)),"stopReasons"),reason);return o }
@@ -552,8 +631,10 @@ internal object PowerStats {
         if(open>last && dead(open,now)) { val d=deadMs(o,open);last=open+d;if(PowerPolicy.day(open)==PowerPolicy.day(now)) used+=d }
         else if(open>last) last=now // one is running now: the gap holds
         val plugMs=o?.optLong("lastPluggedMs",0) ?: 0
+        val night=t?.optJSONObject("night")
         return PowerBudget(used,b?.optLong("uahScreenOff",0) ?: 0,capacity,last,plugMs,levelFalling(o,s,now),slow(o,now),
-            PowerPolicy.splitExpectMs(PipelineAudioMath.MAX_CHUNK_MS,rate(o,TranscriptionPower.THREADS_OTHER)).coerceAtMost(PowerPolicy.PIECE_CAP_MS))
+            PowerPolicy.splitExpectMs(PipelineAudioMath.MAX_CHUNK_MS,rate(o,TranscriptionPower.THREADS_OTHER)).coerceAtMost(PowerPolicy.PIECE_CAP_MS),
+            night?.optLong("ms",0) ?: 0,night?.optLong("uah",0) ?: 0)
     }
     /** v3.6.1 (T3a): between pieces, the run in [mode] may go on (the same mode still applies). [ownStartMs]: this battery
      * run's own start mark, null for a plugged-in run or before its first piece. */

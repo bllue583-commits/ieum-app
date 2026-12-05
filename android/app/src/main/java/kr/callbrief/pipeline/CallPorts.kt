@@ -220,6 +220,9 @@ object PipelineSettingsKeys {
     /** v4.6 r27-1: the day's battery share (%) from the mailbox's app/config.json `power.budgetPct` (3..15), kept as last
      * read; absent: the default ([TranscriptionPower.DEFAULT_BUDGET_PCT]). */
     const val POWER_BUDGET_PCT="powerBudgetPct"
+    /** v5.0 r31-1 (DESIGN_V8 11-2): the night's minutes on battery from the mailbox's app/config.json `power.nightMin` (0..180,
+     * 0 = off), kept as last read; absent: the default ([TranscriptionPower.DEFAULT_NIGHT_MIN]). */
+    const val POWER_NIGHT_MIN="powerNightMin"
 
     // ---- v3.7 r17-1 (DESIGN_V7 3.1 T5) ----
     // ---- v3.7 r17-2 (DESIGN_V7 3.2 M3): the morning report's coverage. ----

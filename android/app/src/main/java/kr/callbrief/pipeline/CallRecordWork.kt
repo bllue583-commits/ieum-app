@@ -82,7 +82,11 @@ internal class CallRecordAnalysisRunner(
           val rules=kr.callbrief.LocalPrivacy.rules(settings())
           val excludedRule:(String?,String?)->Boolean={ name,phone -> if(phone!=null) rules.excluded(phone,phone) else name!=null && rules.excluded(name) }
           try {
-            runCatching { db.reconcileCallLog(callLog()) }
+            // v5.0 r31-1 (DESIGN_V8 11-6 M3): this pass's read of the call log is kept for the time check before sending; not
+            // read (null): the calls go up as before (11-3, review H2 of 11/19).
+            val logRead=runCatching { callLog() }.getOrNull()
+            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l) }.getOrNull() }
+            var timeFailNoted=timeCheck?.ok==false // the store counted that pass's failure
             // Each edit goes up first; those that went are then taken off in one transaction (review data #2).
             val sentEdits=mutableListOf<String>()
             try { for((id,json) in db.pendingEdits()) { store.put(CallInbox.EDITS+"/"+id+".json",json);sentEdits+=id } }
@@ -162,6 +166,14 @@ internal class CallRecordAnalysisRunner(
                 // whatever that pass could read. A check that fails is "not confirmed": the record goes up (review H2).
                 val unlinked=r.kind=="통화" && !db.linked(r.recordId)
                 if(unlinked && runCatching { db.forgetIfExcluded(r,excludedRule) }.getOrDefault(false)) { note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
+                // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2, M3): an excluded call near its time in this pass's call log: forgotten or
+                // held (counted by the store). The pass's time check failed, or this one cannot tell: not sent this time.
+                if(unlinked && logRead!=null) {
+                    if(timeCheck?.ok==false) return false
+                    val v=runCatching { db.verdictByTime(r.recordId,logRead,timeCheck?.pairedExcluded ?: emptySet()) }
+                    if(v.isFailure) { if(!timeFailNoted) note(CallRecordStore.PRIVACY_N_TIME_CHECK_FAILED);timeFailNoted=true;return false }
+                    v.getOrNull()?.let { db.applyVerdictByTime(r.recordId,it);return false }
+                }
                 if(db.isPersonal(r.counterpartKey)) { db.keepPersonal(r.recordId);if(unlinked) note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
                 if(unlinked && runCatching { db.personalByFileName(r) }.getOrDefault(false)) { db.keepPersonal(r.recordId);note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
                 // Sent and answered (the answer waits to be applied): never again. Sent and silent for 6 hours: again.

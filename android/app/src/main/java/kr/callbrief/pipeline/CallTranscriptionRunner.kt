@@ -443,7 +443,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         var decision=PowerPolicy.decide(start,budget,now)
         // r23 review: less than a whole piece is left of the budget, but the short call a battery run would take first is
         // expected to fit: decide again with that call's own piece.
-        if(decision is PowerPolicy.Decision.Wait && decision.reason=="budget" && PowerPolicy.budgetHit(budget)=="min" && budget.batteryRunMs<TranscriptionPower.BATTERY_BUDGET_MS) {
+        if(decision is PowerPolicy.Decision.Wait && decision.reason=="budget" && !PowerPolicy.nightHours(now) && PowerPolicy.budgetHit(budget)=="min" && budget.batteryRunMs<TranscriptionPower.BATTERY_BUDGET_MS) {
             val len=runCatching { CallTranscriptionStore(storage).use { it.nextShortLengthMs(CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),it.bytesPerMs())) } }.getOrNull()
             val piece=len?.let { PowerPolicy.shortPieceMs(it,PowerStats.rate(power(settings),TranscriptionPower.THREADS_OTHER)) }
             if(piece!=null && piece<PowerPolicy.pieceMs(budget)) { budget=budget.copy(pieceMs=piece);decision=PowerPolicy.decide(start,budget,now) }
@@ -453,12 +453,15 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         if(decision is PowerPolicy.Decision.Wait) {
             // Only decided: no run counted, no budget used (DESIGN_V6 함정 ⑥). An explicit delay, not WorkManager's backoff.
             savePower(settings) { o -> var x=PowerStats.noteSkip(o,now,decision.reason)
-                if(decision.reason=="budget") PowerPolicy.budgetHit(budget)?.let { x=PowerStats.noteBudgetHit(x,now,it) }
+                // v5.0 r31-1: in the night's hours "budget" is the night's limit (the day's is not looked at then).
+                if(decision.reason=="budget") { if(PowerPolicy.nightHours(now)) PowerPolicy.nightHit(budget)?.let { x=PowerStats.noteNightHit(x,now,it) }
+                    else PowerPolicy.budgetHit(budget)?.let { x=PowerStats.noteBudgetHit(x,now,it) } }
                 // v3.6.1 (T1): why it is hot, counted; the rest clears a slow verdict once it is over.
                 if(decision.reason=="hot") x=PowerStats.noteHot(x,now,if(start.thermal>=PowerPolicy.SEVERE) "severe" else PowerPolicy.hotWhy(start,budget));x }
             decision.retryInMs?.let { later(storage,it) }
             // The waiting count opens the store: at most every half hour from a wake that only decided.
             if(decision.reason!="gap" && decision.reason!="inCall" && now-(power(settings).optJSONObject("waiting")?.optLong("atMs",0) ?: 0)>=TranscriptionPower.BATTERY_RUN_GAP_MS) noteWaiting(settings,now)
+            armNightIfDue(storage,settings,now)
             return Result.success()
         }
         val run=decision as PowerPolicy.Decision.Run
@@ -484,9 +487,12 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         // user's stops.
         var pieceBegan=0L;var pieceExpect=0L;var recording:String?=null
         val battery=run.mode==PowerPolicy.Mode.BATTERY
+        // v5.0 r31-1 (DESIGN_V8 11-6 H1, H3): the plug-drop watch and the plugged-in piece speeds are for plugged-in runs only;
+        // a night run (on battery) has neither, nor the battery run's start mark (a night run the process died in is not counted).
+        val plugged=run.mode==PowerPolicy.Mode.PLUGGED
         val events=object:CallTranscriptionRunner.Events {
             // r23 review 2: a finished piece ends the stops in a row of the user and of the plug.
-            override fun piece(ms:Long,audioMs:Long,cold:Boolean) { pieceBegan=0L;savePower(settings) { o -> val x=PowerStats.clearStreaks(PowerStats.notePiece(o,ms,audioMs,threads,cold,plugged=!battery))
+            override fun piece(ms:Long,audioMs:Long,cold:Boolean) { pieceBegan=0L;savePower(settings) { o -> val x=PowerStats.clearStreaks(PowerStats.notePiece(o,ms,audioMs,threads,cold,plugged=plugged))
                 if(battery) PowerStats.noteBatteryAlive(x,System.currentTimeMillis()) else x } }
             override fun pieceStart(audioMs:Long,expectedMs:Long) { pieceExpect=expectedMs;pieceBegan=System.currentTimeMillis()
                 if(battery) savePower(settings) { PowerStats.noteBatteryAlive(it,pieceBegan,expectedMs) } }
@@ -504,7 +510,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         // r23 review (r23-1 completed): a plugged-in run whose plug goes away mid-piece finishes the piece only when the day's
         // battery budget holds the rest of it ([PowerPolicy.plugDropFits]); else the piece is cancelled and the run yields
         // (finished pieces kept, no stall, no attempt; the next run takes it up from that piece). Looked at every 20 seconds.
-        val watch=if(battery) null else Thread({
+        val watch=if(!plugged) null else Thread({
             while(!Thread.currentThread().isInterrupted && !plugDropStop) {
                 try { Thread.sleep(20_000L) } catch(_:InterruptedException) { break }
                 runCatching {
@@ -515,7 +521,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     // r23 review 2: the plug physically out past the debounce only; the same piece stopped twice runs on.
                     if(began0>0 && PowerPolicy.plugGone(s,o.optLong("lastPluggedMs",0),t) && PowerStats.streak(o,"plugDrop",recording)<PowerPolicy.PLUG_DROP_STOPS) {
                         val tail=t-o.optLong("lastPluggedMs",t).coerceAtMost(t)
-                        if(!PowerPolicy.plugDropFits(b,tail,began0+pieceExpect-t)) { plugDropStop=true;runCatching { engine?.cancel() } }
+                        if(!PowerPolicy.plugDropFits(b,tail,began0+pieceExpect-t,t)) { plugDropStop=true;runCatching { engine?.cancel() } }
                     }
                 }
             }
@@ -524,7 +530,10 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             GeneralLocalStore(storage).use { local -> CallTranscriptionStore(storage).use { store ->
                 // v3.6 W5: failed rows get their new-build try only while plugged in.
                 if(run.mode==PowerPolicy.Mode.PLUGGED) runCatching { store.requeueFailed() }
-                val window=if(run.mode==PowerPolicy.Mode.BATTERY) CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs()) else null
+                // v5.0 r31-1 (DESIGN_V8 11-6 H2): a night run takes the next morning report's calls, the shortest first.
+                val window=when(run.mode) { PowerPolicy.Mode.BATTERY -> CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs())
+                    PowerPolicy.Mode.NIGHT -> CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(now),store.bytesPerMs(),night=true)
+                    PowerPolicy.Mode.PLUGGED -> null }
                 val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
                         pieceStats={ st -> runCatching { settings.update { s -> s.put(PhoneStatus.STT_DECODE,SttPieceStats.add(runCatching { JSONObject(s.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),st).toString()) } } }),
                     read={ c -> readAudio(local,c) },
@@ -559,17 +568,19 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 if(runner.startedPieces>0) {
                     val endSnap=BatterySnapshot.read(storage)
                     // Charge used: battery runs with the screen off at both ends only (the phone's whole use, an upper bound).
-                    val uah=if(run.mode==PowerPolicy.Mode.BATTERY && !start.screenOn && !endSnap.screenOn) start.chargeUah?.let { a -> endSnap.chargeUah?.let { b -> (a-b).takeIf { it>0 } } } else null
+                    // v5.0 r31-1 (11-6 H3): a night run counts the charge counter's drop whatever the screen did (its 12% limit).
+                    val drop=if(run.mode!=PowerPolicy.Mode.PLUGGED) start.chargeUah?.let { a -> endSnap.chargeUah?.let { b -> (a-b).takeIf { it>0 } } } else null
+                    val uah=when(run.mode) { PowerPolicy.Mode.BATTERY -> drop?.takeIf { !start.screenOn && !endSnap.screenOn };PowerPolicy.Mode.NIGHT -> drop;PowerPolicy.Mode.PLUGGED -> null }
                     savePower(settings) { o -> var x=PowerStats.noteRun(o,end,run.mode,end-now,runner.doneAudioMs,uah)
                         // Begun as plugged in (or within the plug debounce) but ended on battery: the time since the plug was
                         // last seen goes to the battery budget, with the gap after it (review r16-1 #3).
                         if(run.mode==PowerPolicy.Mode.PLUGGED && !endSnap.isPlugged) {
                             val since=o.optLong("lastPluggedMs",now).coerceIn(now,end)
-                            x=PowerStats.add(PowerStats.noteRun(x,end,PowerPolicy.Mode.BATTERY,end-since,0,null),end,"plugDropMs",end-since)
+                            // v5.0 r31-1 (DESIGN_V8 11-6 M4): a plug gone in the night's hours books the tail to the night.
+                            x=PowerStats.add(PowerStats.noteRun(x,end,if(PowerPolicy.nightHours(since)) PowerPolicy.Mode.NIGHT else PowerPolicy.Mode.BATTERY,end-since,0,null),end,"plugDropMs",end-since)
                         }
                         if(pass.state=="STOPPED" && !userStop()) x=PowerStats.noteStop(x,end,if(timeLimitStop(began)) "timeout" else "other")
-                        // v3.7 r17-3: CPU ms of the run and, on battery, the charge counter's drop (whatever the screen did).
-                        val drop=if(run.mode==PowerPolicy.Mode.BATTERY) start.chargeUah?.let { a -> endSnap.chargeUah?.let { b -> (a-b).takeIf { it>0 } } } else null
+                        // v3.7 r17-3: CPU ms of the run and, on battery (v5.0: by night too), the charge counter's drop (whatever the screen did).
                         PowerStats.noteCpu(x,end,cpuAtStart?.let { a -> Telemetry.processCpuMs()?.let { b -> (b-a).takeIf { it>=0 } } },drop) }
                 }
                 runCatching { val (n,oldest)=store.powerWaiting(CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(end),store.bytesPerMs()))
@@ -578,9 +589,12 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 // at once while plugged in, after the gap on battery (the next wake decides again either way).
                 if(CallTranscriptionRunner.requeueNow(pass.state,pass.pieces) || severe()) {
                     if(severe()) later(applicationContext,TranscriptionPower.HOT_DELAY_MS*2)
-                    // A battery run that ended because the plug went in goes on at once (review r16-1 #7).
-                    else if(run.mode==PowerPolicy.Mode.PLUGGED || BatterySnapshot.read(storage).isPlugged) enqueue(applicationContext) else later(applicationContext,TranscriptionPower.BATTERY_RUN_GAP_MS)
+                    // A battery run that ended because the plug went in goes on at once (review r16-1 #7). v5.0 r31-1 (11-6 M1):
+                    // a night run too (the next run decides again: still the night, the plug, or a wait).
+                    else if(run.mode!=PowerPolicy.Mode.BATTERY || BatterySnapshot.read(storage).isPlugged) enqueue(applicationContext) else later(applicationContext,TranscriptionPower.BATTERY_RUN_GAP_MS)
                 }
+                // v5.0 r31-1 (11-6 H5): nothing left for this run before the night: the night's own wake, if it has work.
+                if(pass.state=="IDLE") armNightIfDue(storage,settings,end,store)
                 Result.success()
             } }
         } catch(_:Exception) {
@@ -589,6 +603,18 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             if(battery && ownStart!=null) { val t=System.currentTimeMillis();savePower(settings) { PowerStats.noteRun(it,t,PowerPolicy.Mode.BATTERY,t-now,0,null) } }
             if(runAttemptCount<3)Result.retry() else Result.failure()
         } finally { watch?.interrupt() }
+    }
+
+    /** v5.0 r31-1 (DESIGN_V8 11-6 H5): a wake between 21:00 and 00:30 that runs nothing (a wait, or a run that found nothing
+     * it may take) while the night's window holds work: wake again at the next 00:30 under the night's own name ([armNight]),
+     * since nothing else wakes then (the hourly tick may come up to an hour late, the charger trigger only with a plug). */
+    private fun armNightIfDue(context:Context,settings:SecureSettings,now:Long,open:CallTranscriptionStore?=null) = runCatching {
+        if(!PowerPolicy.beforeNight(now)) return@runCatching
+        val at=PowerPolicy.nextNightMs(now)
+        // Once a night: the store is opened only until the wake is set (the ledger keeps for which 00:30).
+        if(power(settings).optLong(NIGHT_ARMED_KEY,0)==at) return@runCatching
+        fun any(st:CallTranscriptionStore)=st.nextQueued(battery=CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(at),st.bytesPerMs(),night=true))!=null
+        if(open?.let(::any) ?: CallTranscriptionStore(context).use(::any)) { armNight(context,at-now);savePower(settings) { it.put(NIGHT_ARMED_KEY,at) } }
     }
 
     /** v4.2 r23-2: the stop under way came from the user (the app stopped from the task manager), not the piece. */
@@ -648,6 +674,15 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         /** v3.6: wake again after [delayMs] (a tick that queues the run), never holding the run's own chain. */
         fun later(context:Context,delayMs:Long) {
             WorkManager.getInstance(context).enqueueUniqueWork(LATER,ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<CallTranscriptionTick>().setInitialDelay(delayMs.coerceAtLeast(60_000L),TimeUnit.MILLISECONDS).build())
+        }
+        /** v5.0 r31-1 (DESIGN_V8 11-6 H5): the night's start wake, under its own name so [later]'s REPLACE never takes it; KEEP:
+         * the first wake of the evening sets it, the later ones leave it. */
+        const val NIGHT="calls-transcription-night"
+        /** The power ledger's key of the 00:30 the night's wake was set for. */
+        private const val NIGHT_ARMED_KEY="nightArmedMs"
+        fun armNight(context:Context,delayMs:Long) = runCatching {
+            WorkManager.getInstance(context).enqueueUniqueWork(NIGHT,ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<CallTranscriptionTick>().setInitialDelay(delayMs.coerceAtLeast(60_000L),TimeUnit.MILLISECONDS).build())
         }
         /** v3.6: the charger trigger, armed while on battery (KEEP), dropped while plugged in (it would only queue one more run). */
