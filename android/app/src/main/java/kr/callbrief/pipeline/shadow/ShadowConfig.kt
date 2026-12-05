@@ -52,8 +52,17 @@ internal data class ShadowConfig(
 internal object ShadowCandidates {
     data class Setting(val floor:Float=PipelineAudioMath.SPEECH_FLOOR,val loudShare:Float=PipelineAudioMath.LOUD_SHARE,val noiseMul:Float=PipelineAudioMath.NOISE_MUL)
     const val AA="aa"
-    val BASE=Setting()
-    private val TABLE=mapOf(AA to BASE,"loud015" to BASE.copy(loudShare=PipelineAudioMath.LOUD_SHARE_LOW),"noise2" to BASE.copy(noiseMul=2f))
+    /** The setting every transcript up to v6.3 was made with. */
+    val ORIGINAL=Setting()
+    private val NAMED=mapOf("base" to ORIGINAL,"loud015" to ORIGINAL.copy(loudShare=PipelineAudioMath.LOUD_SHARE_LOW),"noise2" to ORIGINAL.copy(noiseMul=2f))
+    /** v6.4 (plan 5절): the app's own transcription runs [PipelineAudioMath.ASR_PROFILE]; adopting a candidate is a build that changes
+     * that name, never a remote value. After it, "base" is the reverse shadow (the old setting as the candidate). */
+    val CURRENT:Setting=NAMED[PipelineAudioMath.ASR_PROFILE] ?: ORIGINAL
+    /** The shadow's current side. */
+    val BASE get()=CURRENT
+    private val TABLE=NAMED+(AA to CURRENT)
+    /** The setting a stored transcript was made with ([kr.callbrief.pipeline.NumberGuard.Times.profile]); null when unknown. */
+    fun profile(name:String):Setting? = NAMED[name]
     fun of(name:String):Setting? = TABLE[name]
     val names get()=TABLE.keys
 }

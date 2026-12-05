@@ -12,7 +12,7 @@ import sys
 CANDIDATES = {"a", "b", "c"}
 
 
-SHADOW_CANDIDATES = ("aa", "loud015", "noise2")
+SHADOW_CANDIDATES = ("aa", "base", "loud015", "noise2")
 
 
 def _int(v, lo, hi):

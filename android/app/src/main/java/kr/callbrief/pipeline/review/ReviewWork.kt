@@ -227,7 +227,9 @@ internal object Review {
         val rate=PipelineAudioMath.TARGET_RATE
         val start=times.startsMs[line];val end=maxOf(times.endsMs[line],start+1000)
         var best:Triple<ByteArray,Long,Long>?=null
-        BenchAudio.read(app,bench).use { input -> PipelineAudioDecoder().decode(input,bench.mime) { _,offset,pcm ->
+        // The times are on the audio as the transcript's own setting cut it (v6.4): an unknown setting cannot be clipped.
+        val st=kr.callbrief.pipeline.shadow.ShadowCandidates.profile(times.profile) ?: error("REVIEW_PROFILE")
+        BenchAudio.read(app,bench).use { input -> PipelineAudioDecoder(speechFloor=st.floor,loudShare=st.loudShare,noiseMul=st.noiseMul).decode(input,bench.mime) { _,offset,pcm ->
             val pieceEnd=offset+pcm.size*1000L/rate
             if(best==null && start>=offset && start<pieceEnd) {
                 val fromMs=(start-offset-CLIP_PAD_MS).coerceAtLeast(0)
