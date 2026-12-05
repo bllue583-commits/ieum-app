@@ -390,7 +390,7 @@ internal object Bench {
     fun heartbeat(s:JSONObject):JSONObject? = runCatching { BenchState.heartbeat(BenchState.parse(s.optString(BenchState.KEY)),config(s).first) }.getOrNull()
 }
 
-/** v4.3 r24-3 (DESIGN_V8 6-4): `power.budgetMin` (v4.6 r27-1: and `power.budgetPct`, 3..15) of the mailbox's app/config.json, read with the bench's switch at every
+/** v4.3 r24-3 (DESIGN_V8 6-4): `power.budgetMin` (v4.6 r27-1: and `power.budgetPct`, 3..15; v5.0 r31-1: and `power.nightMin`, 0..180) of the mailbox's app/config.json, read with the bench's switch at every
  * heartbeat ([Bench.onHeartbeat]). A whole number 10..60 is kept in settings and put in force; no file, no `power` block or
  * a value out of range (5, 100, "40") means the default (the stored value goes). A network error never reaches here (the
  * last value stays). */
@@ -401,9 +401,13 @@ internal object PowerConfig {
     /** v4.6 r27-1: the battery share (%) [text] asks for (`power.budgetPct`, 3..15), null for the default. */
     fun budgetPctOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("budgetPct") }.getOrNull()
         ?.let { kr.callbrief.pipeline.TranscriptionPower.validBudgetPct(it) }
+    /** v5.0 r31-1 (DESIGN_V8 11-2): the night's minutes [text] asks for (`power.nightMin`, 0..180, 0 = off), null for the default. */
+    fun nightMinOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("nightMin") }.getOrNull()
+        ?.let { kr.callbrief.pipeline.TranscriptionPower.validNightMin(it) }
     fun apply(settings:SecureSettings,text:String?) {
         keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_BUDGET_MIN,budgetOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validBudget(it) }
         keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_BUDGET_PCT,budgetPctOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validBudgetPct(it) }
+        keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_NIGHT_MIN,nightMinOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validNightMin(it) }
         kr.callbrief.pipeline.TranscriptionPower.load(settings.snapshot())
     }
     private fun keep(settings:SecureSettings,key:String,want:Int?,valid:(Any?)->Int?) {

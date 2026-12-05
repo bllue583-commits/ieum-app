@@ -183,7 +183,11 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     /** v3.6 (DESIGN_V6 2.1): what a battery run may take: calls from [fromMs] (KST midnight) whose length is between
      * [TranscriptionPower.SHORT_MIN_MS] and [TranscriptionPower.SHORT_MAX_MS]. The length is the decoded one, else the call
      * log's, else the file size over [bytesPerMs] (null: unknown, not taken). Never charging_only rows. */
-    data class BatteryWindow(val fromMs:Long,val bytesPerMs:Double?)
+    data class BatteryWindow(val fromMs:Long,val bytesPerMs:Double?,
+        /** v5.0 r31-1 (DESIGN_V8 11-2, 11-6 H2): the night's window: calls from [fromMs] ([QueueOrder.fromMs], the next morning
+         * report's) of any known length from [NIGHT_MIN_LEN_MS], never charging_only, the shortest first (the most calls done
+         * by 05:05, one deadline: SPT), then the newest. */
+        val night:Boolean=false)
     /** SQL for a job's length (j = the job row, [at] the recording's time); takes two arguments, bytes per ms twice (bound as
      * text, hence the casts). v3.7 (T3, review r16-1 #2): after the decoded length comes the call log's: the longest answered
      * entry in the usual pairing window ([FirstPass.inWindow]: 2 minutes before to 1 minute after; the longest, so a doubtful
@@ -202,6 +206,12 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     private fun nextShortRow(w:BatteryWindow):Map<String,Any?>? {
         val at="coalesce(x.original_started_at_ms,x.modified_at_ms,0)"
         val bpm=w.bytesPerMs ?: 0.0
+        // v5.0 r31-1: an unknown length (NULL) is never taken (it fails the >=), as for the day's window.
+        if(w.night) return db.query("""SELECT * FROM (SELECT j.state,j.reason,j.attempts,j.updated_ms AS job_updated_ms,x.*,$at AS q_at,${lengthSql("x.byte_count",at)} AS q_len
+            FROM call_transcription_jobs j JOIN ($select WHERE r.owner_key=? AND gone.ciphertext_sha256 IS NULL) x
+            ON x.recording_id=j.recording_id AND x.source_version=j.source_version AND x.audio_sha256=j.audio_sha
+            WHERE j.state='QUEUED' AND j.charging_only=0) WHERE q_at>=CAST(? AS INTEGER) AND q_len>=CAST(? AS INTEGER)
+            ORDER BY q_len,q_at DESC,job_updated_ms LIMIT 1""".trimIndent(),bpm,bpm,GeneralLocalStore.OWNER,w.fromMs,NIGHT_MIN_LEN_MS).singleOrNull()
         return db.query("""SELECT * FROM (SELECT j.state,j.reason,j.attempts,j.updated_ms AS job_updated_ms,x.*,$at AS q_at,${lengthSql("x.byte_count",at)} AS q_len
             FROM call_transcription_jobs j JOIN ($select WHERE r.owner_key=? AND gone.ciphertext_sha256 IS NULL) x
             ON x.recording_id=j.recording_id AND x.source_version=j.source_version AND x.audio_sha256=j.audio_sha
@@ -341,6 +351,8 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         const val STALE_RUNNING_MS=11*60_000L
         /** v3.6 W4: this many native deadlines on one recording send it to the charger. */
         const val DEADLINES_TO_CHARGER=2
+        /** v5.0 r31-1 (DESIGN_V8 11-2): the night's window takes calls of at least this length (1 s). */
+        const val NIGHT_MIN_LEN_MS=1_000L
         /** v3.6 W4: failures that come back the same however often they are tried (the m4a cannot be read, too short, nothing in it). */
         fun permanent(code:String)=code in PERMANENT_CODES
         val PERMANENT_CODES=listOf("CodecException","ANDROID_STT_PCM_SIZE")

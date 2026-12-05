@@ -175,6 +175,31 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
          * forgotten); calls sent without their entry. */
         const val PRIVACY_N_KEPT_BY_NAME="privacyKeptByName";const val PRIVACY_N_KEPT_BY_LINK="privacyKeptByLink"
         const val PRIVACY_N_UPLOADED_UNLINKED="privacyUploadedUnlinked"
+        /** v5.0 r31-1 (DESIGN_V8 11-3, 11-6): calls without their entry forgotten because only an excluded entry is near their
+         * time ([byTime] FORGET, not sent before); held as personal because an excluded and another entry are both near, or
+         * the recording is much longer than the excluded entry (HOLD); passes whose time check failed (unlinked calls not
+         * sent then). */
+        const val PRIVACY_N_KEPT_BY_TIME="privacyKeptByTime";const val PRIVACY_N_HELD_AMBIGUOUS="privacyHeldAmbiguous"
+        const val PRIVACY_N_TIME_CHECK_FAILED="privacyTimeCheckFailed"
+        /** v5.0 r31-1 (11-6 L11): a recording this much longer than the excluded entry near it is not forgotten but held. */
+        const val TIME_LONGER_MS=120_000L
+        /** v5.0 r31-1 (DESIGN_V8 11-3): what the time alone says of a call recording without its entry. */
+        enum class ByTime { FORGET, HOLD }
+        /** v5.0 r31-1 (DESIGN_V8 11-3, 11-6), pure: a recording at [atMs] (its file's time) of [durationMs] against this read of
+         * the call log [log] (excluded entries included: they are never stored, E9). Near = the usual window
+         * ([FirstPass.inWindow]) of its time or, with a length, of its time less the length (a file timed at the call's end, H1).
+         * An answered excluded entry near it ([FirstPass.answered]; not one paired this pass, [pairedExcluded], M4) and no other
+         * entry with a length near it (any kind, M5): FORGET (one call at a time: the recording is that call), unless the
+         * recording is over [TIME_LONGER_MS] longer than that entry (L11): HOLD. An excluded and another entry both near (two
+         * calls within 3 minutes): HOLD (losing a work call beats the server reading a personal one). No excluded entry near:
+         * null (as before). The names are not looked at: the file name and the rule's name may differ (12/4 22:41). */
+        fun byTime(atMs:Long,durationMs:Long,log:List<FirstPass.LogEntry>,pairedExcluded:Set<Long> =emptySet()):ByTime? {
+            fun near(e:FirstPass.LogEntry)=FirstPass.inWindow(atMs,e.startMs) || durationMs>0 && FirstPass.inWindow(atMs-durationMs,e.startMs)
+            val excluded=log.filter { it.excluded && FirstPass.answered(it) && it.id !in pairedExcluded && near(it) }
+            if(excluded.isEmpty()) return null
+            if(log.any { !it.excluded && it.durationMs>0 && near(it) }) return ByTime.HOLD
+            return if(durationMs>excluded.maxOf { it.durationMs }+TIME_LONGER_MS) ByTime.HOLD else ByTime.FORGET
+        }
         /** v4.1 r22-1 (review H1, H2): the same person for the privacy check: exactly the same letters once spaces, emoji,
          * punctuation and case are ignored ([kr.callbrief.core.PrivacyRules.normalizeAlias]). Never one name inside another
          * ("민수" is not "김민수 과장", "대표님" not "김대표"): what this matches is forgotten or kept as personal for good, so
@@ -1393,14 +1418,23 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     // ---- 처음 정리 -------------------------------------------------------------------------------------------------
     /** Stores the call log and ties each recorded call to its entry. A call known only by a phone-book name gets
      * the entry's number as its key, so it reaches the same person as calls named by number. */
-    fun reconcileCallLog(log:List<FirstPass.LogEntry>) {
+    fun reconcileCallLog(log:List<FirstPass.LogEntry>):TimeCheck {
         var stats:FirstPass.MatchStats?=null
-        reconcileInTransaction(log) { stats=it }
+        val (open,pairedExcluded)=reconcileInTransaction(log) { stats=it }
+        // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2): the time check in a transaction of its own, so its failure keeps the pairing
+        // and the forgotten excluded calls above (a nested transaction that throws rolls the outer one back); a failed check
+        // tells the hourly pass to send no call without its entry this time.
+        val ok=log.none { it.excluded } || runCatching { port.transaction { applyByTime(verdictsByTime(open.map { it.r },log,pairedExcluded));null } }.isSuccess
+        if(!ok) privacyNote(PRIVACY_N_TIME_CHECK_FAILED)
         ContactCards.touch(this) { log.map { it.numberKey } }
         // Why recordings did or did not pair, for the heartbeat's callLog.match (design 3.4).
         stats?.let { st -> settingsEdit { s -> s.put(PipelineSettingsKeys.CALLLOG_MATCH_STATS,st.mergeInto(s.optString(PipelineSettingsKeys.CALLLOG_MATCH_STATS,""),clock())) } }
+        return TimeCheck(ok,pairedExcluded)
     }
-    private fun reconcileInTransaction(log:List<FirstPass.LogEntry>,onStats:(FirstPass.MatchStats)->Unit)=port.transaction {
+    /** v5.0 r31-1 (11-6 H2, M3, M4): whether this pass's time check ran through, and the excluded entries paired this pass
+     * (their calls are forgotten; they are no candidates for another recording). */
+    data class TimeCheck(val ok:Boolean,val pairedExcluded:Set<Long>)
+    private fun reconcileInTransaction(log:List<FirstPass.LogEntry>,onStats:(FirstPass.MatchStats)->Unit):Pair<List<MatchRecord>,Set<Long>> =port.transaction {
         // Every call since 10/1 is kept (missed, rejected, unrecorded, numbers found personal); only the user's own
         // exclusion rule keeps an entry out, and one stored before the rule was added goes now.
         for(e in log) {
@@ -1445,8 +1479,35 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(peopleByNumber(number).isEmpty())
                 rows("SELECT p.id FROM call_links l JOIN people p ON p.id=l.person_id WHERE l.record_id=? AND p.phone_key IS NULL",recordId).firstOrNull()?.str("id")?.let { addNumber(it,number) }
         }
-        privacyByName(open.filter { it.r.recordId !in paired },log);null
+        val unpaired=open.filter { it.r.recordId !in paired }
+        privacyByName(unpaired,log)
+        unpaired to paired.values.filter { it.excluded }.map { it.id }.toSet()
     }
+    /** v5.0 r31-1 (DESIGN_V8 11-3): [byTime] for the calls not yet sent or answered ([TRANSCRIBED], [WAITING_CONSENT]; a call
+     * sent and still waiting for its answer is TRANSCRIBED too, 11-6 M6). Reads only, so a failure here writes nothing. */
+    private fun verdictsByTime(open:List<FirstPass.RecordForMatch>,log:List<FirstPass.LogEntry>,pairedExcluded:Set<Long>):List<Pair<String,ByTime>> =
+        open.mapNotNull { r ->
+            val state=rows("SELECT state FROM call_records WHERE record_id=?",r.recordId).firstOrNull()?.str("state")
+            if(state!=TRANSCRIBED && state!=WAITING_CONSENT) null else byTime(r.startedMs,r.durationMs,log,pairedExcluded)?.let { r.recordId to it } }
+    /** v5.0 r31-1: FORGET as a paired excluded call (counted keptByLink when it was sent before, 11-6 M6, else keptByTime);
+     * HOLD: the counterpart key cleared (no card, no person's numbers, L8) and kept as personal on the phone ([keepPersonal]:
+     * words wiped, no personal streak), counted heldAmbiguous. */
+    private fun applyByTime(verdicts:List<Pair<String,ByTime>>) {
+        for((id,v) in verdicts) when(v) {
+            ByTime.FORGET -> { privacyNote(if(rows("SELECT 1 FROM call_inbox_sent WHERE record_id=?",id).isNotEmpty()) PRIVACY_N_KEPT_BY_LINK else PRIVACY_N_KEPT_BY_TIME);forgetCall(id) }
+            ByTime.HOLD -> { port.execute("UPDATE call_records SET counterpart_key=NULL WHERE record_id=?",id);keepPersonal(id);privacyNote(PRIVACY_N_HELD_AMBIGUOUS) }
+        }
+    }
+    /** v5.0 r31-1 (DESIGN_V8 11-6 M3): the time check once more just before sending, for a call without its entry, with this
+     * pass's read of the call log [log] (a record made after the call-log pass would go up unchecked). Reads only; throws
+     * when it cannot tell (the caller then does not send). */
+    fun verdictByTime(recordId:String,log:List<FirstPass.LogEntry>,pairedExcluded:Set<Long>):ByTime? {
+        if(log.none { it.excluded }) return null
+        val r=matchRecords(recordId,fill=false).singleOrNull() ?: return null
+        return verdictsByTime(listOf(r.r),log,pairedExcluded).singleOrNull()?.second
+    }
+    /** v5.0 r31-1: [verdictByTime]'s answer put into effect (see [applyByTime]). */
+    fun applyVerdictByTime(recordId:String,v:ByTime)=port.transaction { applyByTime(listOf(recordId to v));null }
     /** v4.1 r22-1 (design E9): a call recording still without its call-log entry whose file name names an excluded person
      * (a number or phone-book name of an excluded entry in this read of the call log; such entries are never stored) is
      * forgotten here, as a paired excluded call is. Before, such a record went up: the only check before sending was
@@ -1515,7 +1576,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private class MatchRecord(val r:FirstPass.RecordForMatch,val filledTime:Boolean,val displayName:String?=null)
     /** Calls (not texts or mail) not yet tied to an entry, each at its recording's time (see [reconcileCallLog]); the
      * counterpart from the record, else from the recording's file name. */
-    private fun matchRecords():List<MatchRecord> {
+    private fun matchRecords(only:String?=null,
+        /** v5.0 r31-1: false reads only (the times and names found are not written back). */
+        fill:Boolean=true):List<MatchRecord> {
         val tables=rows("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('recordings','local_files')").mapNotNull { it.str("name") }.toSet()
         val rec="recordings" in tables;val files=rec && "local_files" in tables
         val at=listOfNotNull(if(rec) "r.original_started_at_ms" else null,if(files) "l.filename_time_candidate_ms" else null,"c.started_ms",
@@ -1523,15 +1586,15 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val join=(if(rec) " LEFT JOIN recordings r ON r.recording_id=c.recording_id" else "")+(if(files) " LEFT JOIN local_files l ON l.recording_id=c.recording_id" else "")
         return rows("""SELECT c.record_id,c.started_ms,c.duration_ms,c.counterpart,c.counterpart_key,${if(rec) "r.display_name" else "NULL"} AS display_name,
             COALESCE($at) AS at_ms FROM call_records c$join WHERE c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%'
-            AND c.record_id NOT IN (SELECT record_id FROM call_record_log)""").mapNotNull { row ->
+            AND c.record_id NOT IN (SELECT record_id FROM call_record_log)${if(only!=null) " AND c.record_id=?" else ""}""",*listOfNotNull(only).toTypedArray()).mapNotNull { row ->
             val atMs=row.long("at_ms")?.takeIf { it>0 } ?: return@mapNotNull null
             val id=row.str("record_id")!!
             val filled=row.long("started_ms")==null
-            if(filled) port.execute("UPDATE call_records SET started_ms=? WHERE record_id=? AND started_ms IS NULL",atMs,id)
+            if(filled && fill) port.execute("UPDATE call_records SET started_ms=? WHERE record_id=? AND started_ms IS NULL",atMs,id)
             var counterpart=row.str("counterpart");var key=row.str("counterpart_key")
             if(counterpart==null && key==null) row.str("display_name")?.let { CallTranscriptionRunner.counterpart(it) }?.let { cp ->
                 counterpart=cp;key=counterpartKey(cp)
-                port.execute("UPDATE call_records SET counterpart=?,counterpart_key=? WHERE record_id=? AND counterpart IS NULL AND counterpart_key IS NULL",cp,key,id) }
+                if(fill) port.execute("UPDATE call_records SET counterpart=?,counterpart_key=? WHERE record_id=? AND counterpart IS NULL AND counterpart_key IS NULL",cp,key,id) }
             MatchRecord(FirstPass.RecordForMatch(id,atMs,counterpart,key,row.long("duration_ms") ?: 0),filled,row.str("display_name"))
         }
     }

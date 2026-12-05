@@ -85,6 +85,14 @@ internal object PowerText {
             // r23 review: battery runs the process died in, and the minutes counted for them (until last seen alive).
             .put("killedRuns",n(b,"killedRuns")).put("killedMin",n(b,"killedMs")/60_000))
         o.put("plugged",JSONObject().put("runs",n(p,"runs")).put("ms",n(p,"ms")).put("min",n(p,"min")).put("audioMin",n(p,"audioMin")))
+        // v5.0 r31-1 (DESIGN_V8 11-2): the night's runs on battery (00:30..05:00 KST, apart from battery), its limit hit and
+        // the minutes in force that day; firstMs is when the first night run began (11-6 H5).
+        val nt=d?.optJSONObject("night")
+        o.put("night",JSONObject().put("runs",n(nt,"runs")).put("ms",n(nt,"ms")).put("min",n(nt,"min")).put("audioMs",n(nt,"audioMs"))
+            .put("audioMin",n(nt,"audioMin")).put("uah",n(nt,"uah")).put("mAh",n(nt,"mAh"))
+            .put("firstMs",(nt?.opt("firstMs") as? Number)?.toLong()?.takeIf { it>0 } ?: JSONObject.NULL))
+        o.put("nightMin",TranscriptionPower.validNightMin(d?.opt("nightMin")) ?: TranscriptionPower.nightMin)
+        o.put("nightHit",d?.optString("nightHit")?.takeIf { it=="min" || it=="pct" } ?: "none")
         o.put("budgetMin",dayBudget(d)).put("budgetPct",dayBudgetPct(d))
         o.put("budgetHit",d?.optString("budgetHit")?.takeIf { it=="min" || it=="pct" } ?: "none")
         DAY_COUNTS.forEach { o.put(it,n(d,it)) }
@@ -132,6 +140,8 @@ internal object PowerText {
         o.put("budgetMin",TranscriptionPower.BATTERY_BUDGET_MIN).put("budgetSrc",TranscriptionPower.budgetSrc)
         // v4.6 r27-1: the battery share (%) in force and where it came from.
         o.put("budgetPct",TranscriptionPower.BATTERY_BUDGET_PCT).put("budgetPctSrc",TranscriptionPower.budgetPctSrc)
+        // v5.0 r31-1 (DESIGN_V8 11-2): the night's minutes in force (0 = off) and where they came from.
+        o.put("nightMin",TranscriptionPower.nightMin).put("nightMinSrc",TranscriptionPower.nightMinSrc)
         return o
     }
 }
