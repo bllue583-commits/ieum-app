@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
     val encrypted: EncryptedRecordingStore
     init {
         check(Looper.myLooper()!=Looper.getMainLooper()) { "LOCAL_IO_THREAD_REQUIRED" }
+        // v5.2 (design v5.2 P3): the write format is put in force where the store opens, so no process opens it without it.
+        DbFormat.loadFrom(context)
         port=AndroidSqlPort(context,DATABASE,context.assets.open("call_core_schema.sql"));port.requireProtectedPersistence();overlay(port)
         repository=SqlCallRepository(port,OWNER)
         if(port.needs(SCOPE_STEP)) { repository.initializeLocalScope();port.markDone(SCOPE_STEP) }

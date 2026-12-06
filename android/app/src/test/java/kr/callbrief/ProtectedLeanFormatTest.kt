@@ -76,13 +76,48 @@ class ProtectedLeanFormatTest : ProtectedTextHostTestBase() {
         ProtectedDatabase.leanWrites(setOf("some-other.db"),"host2");port().use { it.execute("INSERT INTO v(id,t) VALUES(9997,'z')") };assertEquals(1,st.last)
     }
 
-    /** A process that died during the proof (out of memory, say) leaves its marker: later processes of that build write format 1. */
-    @Test fun L4AProofLeftHalfWayKeepsFormatOne()=io{
+    /** Design v5.2 P1: a process of this build that died in the proof leaves "build:1"; the next process tries once more. */
+    @Test fun L4AProofLeftHalfWayIsTriedOnceMoreInTheSameBuild()=io{
+        lean(false);port().use { fill(it) }
+        val marker=File(sealed.path+".lean-proof");marker.writeText("host3:1")
+        lean(true,"host3");val proved=st.proved;val e=st.errors
+        val before=port().use { it.execute("INSERT INTO v(id,t) VALUES(9996,'w')");dump(it) }
+        assertEquals(2,st.last);assertEquals(proved+1,st.proved);assertEquals(e,st.errors);assertFalse(marker.exists())
+        assertEquals(before,port().use { dump(it) })
+    }
+
+    /** Two tries in this build: that build writes format 1 (and keeps the marker); another build proves afresh. */
+    @Test fun L5TwoFailedTriesKeepThisBuildOnFormatOneAndANewBuildProvesAgain()=io{
+        lean(false);port().use { fill(it) }
+        val marker=File(sealed.path+".lean-proof");marker.writeText("host5:2")
+        lean(true,"host5");val e=st.errors;val proved=st.proved
+        val before=port().use { it.execute("INSERT INTO v(id,t) VALUES(9995,'w')");dump(it) }
+        assertEquals(1,st.last);assertEquals(e+1,st.errors);assertEquals(proved,st.proved);assertEquals("host5:2",marker.readText())
+        assertEquals(before,port().use { dump(it) })
+        lean(true,"host6")
+        port().use { it.execute("INSERT INTO v(id,t) VALUES(9994,'v')") }
+        assertEquals(2,st.last);assertEquals(proved+1,st.proved);assertFalse(marker.exists())
+    }
+
+    /** A marker without a build (the first v5.2 draft) counts as no try. */
+    @Test fun L6AMarkerWithoutABuildIsNoTry()=io{
         lean(false);port().use { fill(it) }
         File(sealed.path+".lean-proof").writeText("")
-        lean(true,"host3");val e=st.errors
-        val before=port().use { it.execute("INSERT INTO v(id,t) VALUES(9996,'w')");dump(it) }
-        assertEquals(1,st.last);assertEquals(e+1,st.errors)
-        assertEquals(before,port().use { dump(it) })
+        lean(true,"host7");val proved=st.proved
+        port().use { it.execute("INSERT INTO v(id,t) VALUES(9993,'u')") }
+        assertEquals(2,st.last);assertEquals(proved+1,st.proved)
+        assertEquals(0,ProtectedDatabase.proofTries("","host7"));assertEquals(0,ProtectedDatabase.proofTries("host6:2","host7"))
+        assertEquals(1,ProtectedDatabase.proofTries("host7:1","host7"));assertEquals(0,ProtectedDatabase.proofTries("host7:x","host7"))
+    }
+
+    /** Design v5.2 P4: the plain bytes of the last seal and the open, the format read, and the format-1 size counted on demand. */
+    @Test fun L7TheNumbersForTheJudgement()=io{
+        port().use { fill(it);assertEquals(2,st.last);val lean=st.plainBytes;assertTrue(lean>0)
+            val one=ProtectedDatabase.formatOneBytes(name);assertTrue("format 1 $one > lean $lean",one>lean)
+            assertEquals("nothing written",lean,st.plainBytes) }
+        assertEquals("not open: none",-1L,ProtectedDatabase.formatOneBytes(name))
+        port().use { assertEquals(2,st.opened);assertTrue(st.plainBytes>0) }
+        lean(false);port().use { it.execute("INSERT INTO v(id,t) VALUES(9992,'t')");assertEquals(1,st.last) }
+        port().use { assertEquals(1,st.opened) }
     }
 }

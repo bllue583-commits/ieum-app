@@ -450,7 +450,9 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 
 
 ## 봉인 형식 2 (v5.2, DESIGN_V8 13)
-- 켜기: `ops/inbox-config.json`에 `"db": {"format": 2}`. 끄기: `1`로(다음 쓰기부터 형식 1). 통화 저장소만 해당.
-- 하트비트 `dbFormat{last,proved,mismatches,errors,proofMs}`. `mismatches`·`errors`가 0이 아니면 형식 1로 돌아가 있는 것이다.
+- 켜기: `ops/inbox-config.json`에 `"db": {"format": 2}`. 끄기: 명시적으로 `1`(다음 쓰기부터 형식 1). 통화 저장소만 해당.
+  `db` 블록을 지우거나 설정 파일이 없어도 **끄기가 아니다**(저장된 형식 유지).
+- 하트비트 `dbFormat{want,last,opened,plainBytes,proved,mismatches,errors,proofMs,oneBytes,oneAtMs}`(횟수는 프로세스를 넘어 누적).
+  `want:2`인데 `last:1`이면 이 빌드가 증명에 실패해 형식 1로 쓰는 중이다. 절감 바이트 = `oneBytes − plainBytes`.
 - **형식 2를 한 번이라도 켠 뒤로는 v5.2 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 형식 2 파일을 못 열어 DB가 막힌다).
-- `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시)는 내용 없는 작은 파일이다.
+- `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시, `빌드:시도 횟수`)는 내용 없는 작은 파일이다. 같은 빌드에서 두 번 실패하면 그 빌드는 형식 1, 새 빌드는 다시 증명한다.

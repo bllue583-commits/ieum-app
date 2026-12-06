@@ -57,8 +57,6 @@ class IeumApplication : Application() {
                 held?.let { if(heldFor===app && it.usable()) return it }
                 held?.let { runCatching { it.close() } };held=null;heldFor=null
                 // What the open did with a half-written file (r9-1), for the heartbeat's dbRecovery; also when the open fails.
-                // v5.2 (DESIGN_V8 13): the write format the mailbox's config last asked for, before the first write.
-                runCatching { DbFormat.load(SecureSettings(app).snapshot()) }
                 val s=try { CallRecordStore(CallPipelineStartup.storage(app)) }
                     catch(e:Exception) { noteOpenError(app,e);throw e }
                     finally { noteRecovery(app) }
