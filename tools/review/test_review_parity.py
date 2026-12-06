@@ -17,7 +17,21 @@ pe = load('promise_eval_parity', ROOT / 'tools' / 'eval' / 'promise_eval.py')
 
 TEXTS = ["계약금 삼십만 원 송금", "계약금 30만원 송금", "샘플 다섯 개, 두 장", "3억 5천만 원 입금", "천이백 원", "1,200원",
          "이사 갈 때 사과", "내일 오전 10시 반", "5퍼센트 할인", "3층 2개 13호", "철근 2톤 납품", "Ｄ13 Abc_x!", "오 분 뒤 전화",
-         "  공백   많은   제목 ", "", "십 년", "세 시에 두 번"]
+         "  공백   많은   제목 ", "", "십 년", "세 시에 두 번", "３만원", "٣개", "１,２００원 입금"]
+
+
+def _fuzz(n=500, seed=5):
+    """Seeded made-up strings from numerals, Unicode digits, units, spaces and marks: the hand-picked list missed
+    non-ASCII digits once (review of N9), so the cheap broad sweep stays."""
+    import random
+    rnd = random.Random(seed)
+    parts = list("0123456789") + list("０１２３٣٤") + list("영공일이삼사오육칠팔구십백천만억") + \
+        ["원", "개", "명", "층", "호", "시", "분", "퍼센트", "프로", "%", "km", "톤", "다섯", "두", "세", "열"] + \
+        [" ", " ", ",", ".", "!", "가", "나", "사과", "이사", "Ab", "_"]
+    return ["".join(rnd.choice(parts) for _ in range(rnd.randint(1, 12))) for _ in range(n)]
+
+
+TEXTS += _fuzz()
 PAIRS = [("견적", "견적서 보내기"), ("계약금 30만원 송금", "계약금 삼십만 원 송금하기"), ("카탈로그 보내기", "카탈로그 발송"),
          ("도면 회신", "3층 도면 회신 드리기"), ("abcabcabc", "cabcab"), ("샘플 5개 발송", "샘플 50개 발송"),
          ("가" * 230 + "나다라" * 5, "가" * 240 + "나다"), ("", "무엇"), ("전혀 다른 말", "철근 입고 확인"),

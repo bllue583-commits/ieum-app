@@ -188,8 +188,11 @@ def main(argv):
     if not bad and prev_path:
         try:
             prev = _load(prev_path)
-        except (OSError, ValueError):
+        except FileNotFoundError:
             prev = None  # no previous file (first copy, 404): nothing to keep
+        except (OSError, ValueError) as e:
+            print(f"cannot read the previous file {prev_path}: {e}")
+            return 1
         bad = dropped(cfg, prev)
     for p in bad:
         print(p)

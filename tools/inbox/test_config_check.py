@@ -123,6 +123,9 @@ class ConfigCheckTest(unittest.TestCase):
             self.assertEqual(cc.main(["x", new, "--previous", os.path.join(d, "none.json")]), 0)
             self.assertEqual(cc.main(["x", new]), 0)
             self.assertEqual(cc.main(["x", new, "--previous"]), 2)
+            with open(old, "w") as f:
+                f.write("{not json")
+            self.assertEqual(cc.main(["x", new, "--previous", old]), 1)  # unreadable is not "nothing to keep"
 
 
 if __name__ == "__main__":

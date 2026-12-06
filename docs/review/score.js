@@ -46,15 +46,25 @@ const BIG = { 만: 10 ** 4, 억: 10 ** 8, 조: 10 ** 12 };
 const NATIVE = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
 const NUMCH = "영공일이삼사오육륙칠팔구십백천만억조";
 const KO_UNIT = "원|만|억|조|시|분|초|일|월|년|개|명|번|층|호|퍼센트|프로|%|km|kg|살|장|대|권|달|주|회|차";
-const TOK = `(?:\\d[\\d,]*|[${NUMCH}])`;
-const SPAN = new RegExp(`(?<![가-힣\\d])${TOK}(?:\\s?${TOK})*(?=\\s*(?:${KO_UNIT}))`, "g");
+// \p{Nd} with the u flag: Python's \d and int() take any Unicode decimal digit ("３만원", "٣개"), JS's \d only 0-9.
+const TOK = `(?:\\p{Nd}[\\p{Nd},]*|[${NUMCH}])`;
+const SPAN = new RegExp(`(?<![가-힣\\p{Nd}])${TOK}(?:\\s?${TOK})*(?=\\s*(?:${KO_UNIT}))`, "gu");
 const NATIVE_RE = /(?<![가-힣])(다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)\s*(?=(시|개|명|번|살|장|대|권|달|병|잔|통))/g;
 const UNIT_AFTER = new RegExp(`\\s*(?:${KO_UNIT})+`, "y");
 
+// Each Unicode decimal digit block is a run of ten starting at zero, so a digit's value is its place in its run, mod 10.
+function asciiDigits(t) {
+  return [...t].map(c => {
+    let cp = c.codePointAt(0), k = 0;
+    while (k < 60 && /\p{Nd}/u.test(String.fromCodePoint(cp - k - 1))) k++;
+    return String(k % 10);
+  }).join("");
+}
+
 function parseNum(span) {
   let total = 0, chunk = 0, num = null;
-  for (const t of span.match(new RegExp(`\\d[\\d,]*|[${NUMCH}]`, "g")) || []) {
-    if (/\d/.test(t[0])) num = parseInt(t.replace(/,/g, ""), 10);
+  for (const t of span.match(new RegExp(`\\p{Nd}[\\p{Nd},]*|[${NUMCH}]`, "gu")) || []) {
+    if (/\p{Nd}/u.test(t[0])) num = parseInt(asciiDigits(t.replace(/,/g, "")), 10);
     else if (t in SINO) num = SINO[t];
     else if (t in SMALL) { chunk += (num === null ? 1 : num) * SMALL[t]; num = null; }
     else if (t in BIG) { total += ((chunk + (num || 0)) || 1) * BIG[t]; chunk = 0; num = null; }
@@ -293,7 +303,9 @@ export function aggregate(outcomes, nowMs) {
   // Only answers counted by the registered scorer's rules: an older answer (before v5.3 A6) counted an owner mix-up as
   // right and its numbers per promise, and has no text left to count again; mixing the two would give neither number.
   const scored = whole.filter(o => o.commit?.eval === EVAL_VERSION);
-  if (scored.length) {
+  // Written even when every answer is older (then commitCalls 0, which fails min_calls): otherwise the mailbox would keep
+  // a status/gold-commit.json counted by the old rules and the scorecard would grade it.
+  if (whole.length) {
     commit = {
       ...finish(addCounts(scored.map(o => o.commit)), scored.length),
       missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length,

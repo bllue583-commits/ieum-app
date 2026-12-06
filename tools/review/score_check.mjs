@@ -47,5 +47,6 @@ const o3 = outcomeOf(whole, { ...ans, tasks: [{ status: "ok" }, { status: "owner
 assert.deepEqual([o3.commit.tp, o3.commit.fp, o3.commit.fn], [2, 1, 1]);
 // Answers from before the rule change are left out of the commitment numbers (their counts are not the scorer's).
 const old = { ...o, commit: { tp: 2, fp: 1, fn: 1, numPromise: 1, numExact: 0 } };
-assert.equal(aggregate([old], 9).commit, null); assert.equal(aggregate([old, o], 9).commit.olderAnswers, 1);
+// Written anyway with no calls (fails min_calls), so the mailbox never keeps numbers counted by the old rules.
+assert.equal(aggregate([old], 9).commit.commitCalls, 0); assert.equal(aggregate([old], 9).commit.olderAnswers, 1); assert.equal(aggregate([old, o], 9).commit.olderAnswers, 1);
 console.log("ok");
