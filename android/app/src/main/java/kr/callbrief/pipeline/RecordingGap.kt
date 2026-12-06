@@ -197,7 +197,7 @@ internal object RecordingGap {
     /** The stored call log of the last [DAY_MS] (plus what the per-call check needs: [CallFollowupNotice.MAX_AGE_MS]) and the
      * folder's file times, read from the local store. */
     internal fun read(app:Context,s:JSONObject,now:Long):Facts? = runCatching {
-        kr.co.callsummary.core.android.AndroidSqlPort(app,kr.callbrief.GeneralLocalStore.DATABASE,app.assets.open("call_core_schema.sql")).use { p ->
+        kr.callbrief.GeneralLocalStore.openPort(app).use { p ->
             fun n(v:Any?)=(v as? Number)?.toLong()
             val tables=p.query("SELECT name FROM sqlite_master WHERE type='table'").map { it["name"].toString() }.toSet()
             val from=now-maxOf(DAY_MS,CallFollowupNotice.MAX_AGE_MS)-BEFORE_MS-AFTER_MS

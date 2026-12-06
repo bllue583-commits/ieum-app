@@ -249,7 +249,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private val migrationMerges=mutableListOf<JSONObject>()
     /** Set by [migrate]: the stored data changed, so every contact card is worked out again once the store is open. */
     private var migratedThisOpen=false
-    private val openPort=run { OPEN_STAGE.set(STAGE_OPEN);AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")) }
+    private val openPort=run { OPEN_STAGE.set(STAGE_OPEN);GeneralLocalStore.openPort(context) }
     /** Every read and write goes through here: never on the main thread (r9-1, see [MAIN_THREAD_CHECK]). */
     private val port:AndroidSqlPort get() { checkThread();return openPort }
     /** v3.8 r18: the sealed file, measured the way the lights and the heartbeat measure the store ([StatusLights.read]). */

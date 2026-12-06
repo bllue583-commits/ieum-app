@@ -182,6 +182,7 @@ internal object PhoneStatus {
             .put("dbPercent",w.dbPercent ?: JSONObject.NULL).put("updateAvailableCode",w.updateAvailableCode ?: JSONObject.NULL)
             .put("updateReadySinceMs",w.updateReadySinceMs ?: JSONObject.NULL)
             .put("dbOpenMs",w.dbOpenMs ?: JSONObject.NULL).put("homeReadMs",w.homeReadMs ?: JSONObject.NULL)
+            .put("dbFormat",kr.callbrief.DbFormat.heartbeat())
             .put("resultChain",w.resultChainRound?.let { r -> JSONObject().put("round",r).put("nextMs",w.resultChainNextMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
         val match=w.callLogMatch?.let(::counts)
         // v3.7 r17-3: the day's reasons (a "day" string, so after the counts filter).
@@ -354,6 +355,8 @@ internal object PhoneStatus {
     fun publish(context:Context,store:CallInboxStore? =CallInboxConfig.store(),now:Long=System.currentTimeMillis()) {
         try {
             store ?: return
+            // v5.2 (design v5.2 P4): the store format's totals and the once-a-day format-1 size, before the heartbeat is built.
+            kr.callbrief.DbFormat.note(context.applicationContext,now)
             val input=collect(context.applicationContext,now)
             store.replace(PATH,build(input).toString())
             rememberToken(context.applicationContext)

@@ -324,7 +324,7 @@ internal object StatusLights {
         var queue:Queue?=null;var late:Int?=null;var oldestLate:Long?=null;var failed:Int?=null;var rowsTotal:Long?=null
         var textFailed:Int?=null
         runCatching {
-            kr.co.callsummary.core.android.AndroidSqlPort(app,kr.callbrief.GeneralLocalStore.DATABASE,app.assets.open("call_core_schema.sql")).use { p ->
+            kr.callbrief.GeneralLocalStore.openPort(app).use { p ->
                 fun n(v:Any?)=(v as? Number)?.toLong()
                 val tables=p.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map { it["name"].toString() }.toSet()
                 runCatching { rowsTotal=tables.sumOf { t -> n(p.query("SELECT count(*) AS n FROM \"${t.replace("\"","\"\"")}\"").single()["n"]) ?: 0L } }

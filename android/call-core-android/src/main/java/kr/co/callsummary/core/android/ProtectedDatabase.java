@@ -191,7 +191,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                     recoverArtifacts(key);
                     byte[] encoded;try(InputStream in=readMainPreservingArtifacts()){encoded=readBounded(in,MAX_PLAIN_BYTES+128);}
                     RESTORES.incrementAndGet();
-                    byte[] plain=unseal(encoded,key);try{restore(db,plain);lastPlain=plain.clone();keyProof=sealProof(key);cipherHash=sha(encoded);verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);Arrays.fill(encoded,(byte)0);}
+                    byte[] plain=unseal(encoded,key);try{int opened=restore(db,plain);LeanStats ls=leanStats(storeName(path));ls.opened=opened;ls.plainBytes=plain.length;lastPlain=plain.clone();keyProof=sealProof(key);cipherHash=sha(encoded);verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);Arrays.fill(encoded,(byte)0);}
                 }else{
                     if(schema==null)throw error("TEXT_STORE_NOT_INITIALIZED");
                     for(String statement:schema.split("\n-- statement-break\n"))db.execSQL(statement);
@@ -215,6 +215,47 @@ public final class ProtectedDatabase implements AutoCloseable {
         long changes(){return number("SELECT total_changes()");}
         long schemaVersion(){return number("PRAGMA schema_version");}
         void sealedNow(){sealedChanges=changes();sealedSchema=schemaVersion();}
+        /** null: lean not decided on this state yet; true: lean proved (this build); false: format 1 for the rest of this state. */
+        Boolean leanOk;
+        /** v5.2 (DESIGN_V8 13, design v5.2 P1): the bytes the next seal writes. Lean only for a store named in [leanWrites].
+         * Before the first lean write of a build, the lean bytes are restored into a fresh memory database and must come back
+         * byte for byte. A marker file "<build>:<tries>" is written before the proof and removed when it ends; a process that
+         * dies in it (out of memory, say) leaves the marker, and the next process of the same build tries once more; after
+         * [PROOF_TRIES] tries (or a proof that did not match) that build writes format 1. A marker of another build is
+         * replaced: a new build proves afresh. Any failure: format 1 (counted). */
+        byte[] writeSnapshot(){
+            String store=storeName(path);LeanStats st=leanStats(store);
+            if(!leanStores.contains(store)||Boolean.FALSE.equals(leanOk))return formatOne(st);
+            byte[] lean=null;
+            try{
+                lean=snapshotLean(db);
+                if(leanOk==null){
+                    String build=leanBuild;File proved=new File(path.getPath()+".lean-proved"),running=new File(path.getPath()+".lean-proof");
+                    if(build.equals(readTag(proved)))leanOk=true;
+                    else{
+                        int tries=proofTries(readTag(running),build);
+                        if(tries>=PROOF_TRIES){leanOk=false;st.errors++;android.util.Log.w(TAG,"lean proof failed "+tries+" times in this build; format 1");}
+                        else{
+                            long t0=System.nanoTime();
+                            writeTagOrThrow(running,build+":"+(tries+1));
+                            boolean same=roundTrips(lean);
+                            st.proofMs=(System.nanoTime()-t0)/1_000_000L;
+                            if(same){writeTag(proved,build);running.delete();leanOk=true;st.proved++;}
+                            else{writeTag(running,build+":"+PROOF_TRIES);leanOk=false;st.mismatches++;android.util.Log.w(TAG,"lean round trip differs; format 1");}
+                        }
+                    }
+                }
+                if(Boolean.TRUE.equals(leanOk)){st.last=2;st.plainBytes=lean.length;byte[] r=lean;lean=null;return r;}
+            }catch(CoreException e){
+                // The lean bytes over a size line are over it in format 1 too (format 1 is larger): the same refusal.
+                if(CAPACITY_CODE.equals(e.code))throw e;
+                leanOk=false;st.errors++;CAPACITY_KIND.remove();
+            }catch(Throwable e){
+                leanOk=false;st.errors++;CAPACITY_KIND.remove();android.util.Log.w(TAG,"lean failed: "+e.getClass().getSimpleName()+"; format 1");
+            }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
+            return formatOne(st);
+        }
+        byte[] formatOne(LeanStats st){byte[] p=snapshot(db);st.last=1;st.plainBytes=p.length;return p;}
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
         byte[] sealedBytes(File f){if(!f.isFile()||f.length()>MAX_PLAIN_BYTES+128)return null;
             try(InputStream in=new FileInputStream(f)){return readBounded(in,MAX_PLAIN_BYTES+128);}catch(Exception e){CAPACITY_KIND.remove();return null;}}
@@ -277,7 +318,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                 // the whole-store snapshot is skipped (r8-1). Any change, even one rolled back, takes the snapshot as before.
                 changesAfter=changes();schemaAfter=schemaVersion();
                 boolean unchanged=changesAfter==sealedChanges&&schemaAfter==sealedSchema&&changesAfter>=0;
-                if(outer&&!unchanged){plain=snapshot(db);if(!Arrays.equals(lastPlain,plain)){
+                if(outer&&!unchanged){plain=writeSnapshot();if(!Arrays.equals(lastPlain,plain)){
                     SecretKey key;try{key=existingKey();}catch(Exception e){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     if(key==null){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     try{persist(plain,key);}catch(CoreException e){if(e.code.startsWith("TEXT_STORE_KEY")||e.code.equals("TEXT_STORE_AUTHENTICATION_FAILED"))verified=false;throw e;}
@@ -311,6 +352,40 @@ public final class ProtectedDatabase implements AutoCloseable {
             finally{if(ciphertext!=null)Arrays.fill(ciphertext,(byte)0);}
         }
         void close(){if(lastPlain!=null)Arrays.fill(lastPlain,(byte)0);if(keyProof!=null)Arrays.fill(keyProof,(byte)0);if(db!=null&&db.isOpen())db.close();try{if(lock!=null&&lock.isValid())lock.release();lockChannel.close();lockFile.close();}catch(Exception ignored){}}
+    }
+    /** v5.2 (DESIGN_V8 13): stores (by name) whose writes use format 2 (lean: no per-value wrapper, rowid as a plain number,
+     * streamed). Empty (the default): every write is format 1. Restore reads both, always. [buildTag] names the build that
+     * proved the lean round trip for a store (a small side file, no content), so the proof runs once per build and store. */
+    private static volatile Set<String> leanStores=Collections.emptySet();
+    private static volatile String leanBuild="";
+    public static void leanWrites(Set<String> names,String buildTag){
+        if(names==null||buildTag==null||!buildTag.matches("[A-Za-z0-9_.-]{1,40}"))throw error("TEXT_STORE_FORMAT_INVALID");
+        for(String n:names)name(n);leanStores=Collections.unmodifiableSet(new HashSet<>(names));leanBuild=buildTag;
+    }
+    /** Measurement only, per store name: format of the last sealed write in this process (0 before any), lean proofs passed,
+     * lean proofs that did not match, lean proofs or lean snapshots that failed (an error, or a proof left half way by a
+     * process that died: the store then writes format 1 in this process), the last proof's milliseconds (-1: none), the format
+     * the store was read in when this process opened it (0: not opened) and the plain bytes of the last seal or open (-1: none). */
+    public static final class LeanStats{public volatile int last,opened,proved,mismatches,errors;public volatile long proofMs=-1,plainBytes=-1;}
+    private static final Map<String,LeanStats> LEAN=new java.util.concurrent.ConcurrentHashMap<>();
+    public static LeanStats leanStats(String name){return LEAN.computeIfAbsent(name,k->new LeanStats());}
+    /** Proof tries per build before that build writes format 1 (design v5.2 P1: the first try and one more). */
+    static final int PROOF_TRIES=2;
+    /** Tries already made by [build] from a marker's text ("build:tries"); another build's marker or an unreadable one: 0. */
+    public static int proofTries(String marker,String build){
+        int at=marker.lastIndexOf(':');if(at<=0||!marker.substring(0,at).equals(build))return 0;
+        try{return Math.max(0,Integer.parseInt(marker.substring(at+1)));}catch(NumberFormatException e){return 0;}
+    }
+    /** v5.2 (design v5.2 P4): the plain bytes the open store [name] would seal in format 1 now, counted from a format-1
+     * snapshot that is wiped at once (nothing is written). Over the 16 MiB or row line in format 1: [MAX_PLAIN_BYTES]+1 (the
+     * line the judgement watches). -1 when the store is not open in this process, -2 when the snapshot fails otherwise.
+     * For a once-a-day heartbeat number only: it costs one format-1 snapshot. */
+    public static long formatOneBytes(String name){
+        State s=null;synchronized(STORES){for(State x:STORES.values())if(storeName(x.path).equals(name)){s=x;break;}}
+        if(s==null)return -1;
+        synchronized(s){byte[] p=null;try{if(s.held||!s.db.isOpen())return -1;p=snapshot(s.db);return p.length;}
+            catch(CoreException e){CAPACITY_KIND.remove();return CAPACITY_CODE.equals(e.code)?MAX_PLAIN_BYTES+1L:-2;}
+            catch(Throwable e){CAPACITY_KIND.remove();return -2;}finally{if(p!=null)Arrays.fill(p,(byte)0);}}
     }
     private static byte[] snapshot(SQLiteDatabase db){try{
         JSONArray objects=new JSONArray(),tables=new JSONArray();
@@ -348,8 +423,79 @@ public final class ProtectedDatabase implements AutoCloseable {
         byte[] result=new JSONObject().put("format",1).put("objects",objects).put("tables",tables).toString().getBytes(StandardCharsets.UTF_8);
         if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
     }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}}
-    private static void restore(SQLiteDatabase db,byte[] plain){try{
-        JSONObject root=new JSONObject(new String(plain,StandardCharsets.UTF_8));if(root.getInt("format")!=1)throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");
+    /** True when [lean] restored into a fresh memory database gives the same lean bytes again. Format 2 carries the SQLite
+     * type of every value, so equal bytes mean equal schema, rows, rowids, types and values (the review 12/5 lowered the
+     * peak: no format-1 snapshot is made). Throws what restore or the snapshot throws. */
+    static boolean roundTrips(byte[] lean){
+        SQLiteDatabase copy=null;byte[] again=null;
+        try{copy=restoreCopy(lean);again=snapshotLean(copy);return Arrays.equals(again,lean);}
+        finally{if(again!=null)Arrays.fill(again,(byte)0);if(copy!=null)copy.close();}
+    }
+    /** [plain] (format 1 or 2) restored into a fresh memory database the caller closes. For the proof and the fixture test. */
+    static SQLiteDatabase restoreCopy(byte[] plain){
+        SQLiteDatabase copy=SQLiteDatabase.create(null);
+        try{copy.execSQL("PRAGMA temp_store=MEMORY");restore(copy,plain);return copy;}catch(RuntimeException e){copy.close();throw e;}
+    }
+    /** A small side file's text (a build tag), or "" when missing or unreadable. */
+    private static String readTag(File f){try{if(!f.isFile()||f.length()>64)return "";return new String(java.nio.file.Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8).trim();}catch(Exception e){return "";}}
+    private static void writeTag(File f,String tag){try{writeTagOrThrow(f,tag);}catch(Exception ignored){}}
+    private static void writeTagOrThrow(File f,String tag)throws IOException{java.nio.file.Files.write(f.toPath(),tag.getBytes(StandardCharsets.UTF_8));}
+    /** v5.2 format 2: the same objects and tables; a row is [rowid, values...] with an integer as a JSON number, text as a
+     * JSON string, null as null, and only a float ({"f":x}) or a blob ({"b":base64}) wrapped. Streamed (no object per value)
+     * and without org.json's escaping of '/'. Same row-size, row-count and size lines as format 1. */
+    private static byte[] snapshotLean(SQLiteDatabase db){
+        Buffer bytes=new Buffer(1<<20);
+        try{
+            android.util.JsonWriter w=new android.util.JsonWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8));
+            w.beginObject().name("format").value(2).name("objects").beginArray();
+            try(Cursor c=db.rawQuery("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,name",null)){
+                while(c.moveToNext())w.beginObject().name("type").value(c.getString(0)).name("name").value(c.getString(1)).name("sql").value(c.getString(2)).endObject();
+            }
+            w.endArray().name("tables").beginArray();
+            try(Cursor names=db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name!='sqlite_master' ORDER BY name",null)){
+                int rows=0;while(names.moveToNext()){
+                    String table=names.getString(0);
+                    StringBuilder sizeExpression=new StringBuilder("0");
+                    try(Cursor info=db.rawQuery("PRAGMA table_info("+quote(table)+")",null)){
+                        while(info.moveToNext())sizeExpression.append("+coalesce(length(CAST(").append(quote(info.getString(info.getColumnIndexOrThrow("name")))).append(" AS BLOB)),0)");
+                    }
+                    try(Cursor size=db.rawQuery("SELECT max("+sizeExpression+") FROM "+quote(table),null)){
+                        if(size.moveToFirst()&&!size.isNull(0)&&size.getLong(0)>MAX_ROW_BYTES)throw capacity(CAPACITY_ROW);
+                    }
+                    w.beginObject().name("name").value(table);
+                    try(Cursor c=db.rawQuery("SELECT rowid AS __eum_rowid__,* FROM "+quote(table)+" ORDER BY rowid",null)){
+                        w.name("columns").beginArray();for(String column:c.getColumnNames())w.value(column);w.endArray();
+                        w.name("rows").beginArray();
+                        while(c.moveToNext()){
+                            if(++rows>100000)throw capacity(CAPACITY_TOTAL);w.beginArray();
+                            for(int i=0;i<c.getColumnCount();i++){
+                                switch(c.getType(i)){
+                                    case Cursor.FIELD_TYPE_NULL:w.nullValue();break;
+                                    case Cursor.FIELD_TYPE_INTEGER:w.value(c.getLong(i));break;
+                                    case Cursor.FIELD_TYPE_FLOAT:w.beginObject().name("f").value(c.getDouble(i)).endObject();break;
+                                    case Cursor.FIELD_TYPE_BLOB:w.beginObject().name("b").value(Base64.encodeToString(c.getBlob(i),Base64.NO_WRAP)).endObject();break;
+                                    default:w.value(c.getString(i));
+                                }
+                            }w.endArray();
+                            if(bytes.size()>MAX_PLAIN_BYTES)throw capacity(CAPACITY_TOTAL);
+                        }
+                        w.endArray();
+                    }
+                    w.endObject();
+                }
+            }
+            w.endArray().endObject();w.flush();
+            byte[] result=bytes.toByteArray();
+            if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
+        }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}
+        finally{wipe(bytes);}
+    }
+    /** Best effort: the final buffer is zeroed in place (buffers left behind while it grew are not). */
+    private static final class Buffer extends ByteArrayOutputStream{Buffer(int n){super(n);}void zero(){Arrays.fill(buf,(byte)0);count=0;}}
+    private static void wipe(Buffer bytes){bytes.zero();}
+    /** Returns the format read (1 or 2). */
+    private static int restore(SQLiteDatabase db,byte[] plain){try{
+        JSONObject root=new JSONObject(new String(plain,StandardCharsets.UTF_8));int format=root.getInt("format");if(format!=1&&format!=2)throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");
         JSONArray objects=root.getJSONArray("objects"),tables=root.getJSONArray("tables");
         db.setForeignKeyConstraintsEnabled(false);db.beginTransaction();try{
             for(int i=0;i<objects.length();i++){JSONObject o=objects.getJSONObject(i);if(o.getString("type").equals("table")&&!o.getString("name").equals("android_metadata"))db.execSQL(o.getString("sql"));}
@@ -360,7 +506,12 @@ public final class ProtectedDatabase implements AutoCloseable {
                 String sql="INSERT INTO "+quote(table)+"("+col+") VALUES("+marks+")";
                 for(int j=0;j<rows.length();j++){
                     JSONArray row=rows.getJSONArray(j);Object[] args=new Object[row.length()];
-                    for(int k=0;k<args.length;k++){if(row.isNull(k))args[k]=null;else{JSONObject v=row.getJSONObject(k);if(v.has("i"))args[k]=v.getLong("i");else if(v.has("f"))args[k]=v.getDouble("f");else if(v.has("b"))args[k]=Base64.decode(v.getString("b"),Base64.NO_WRAP);else args[k]=v.getString("s");}}
+                    for(int k=0;k<args.length;k++){if(row.isNull(k))args[k]=null;
+                        else if(format==2&&!(row.get(k) instanceof JSONObject)){Object v=row.get(k);
+                            if(v instanceof String)args[k]=v;
+                            else if(v instanceof Integer||v instanceof Long)args[k]=((Number)v).longValue();
+                            else throw error("TEXT_STORE_FORMAT_REQUIRES_REVIEW");}
+                        else{JSONObject v=row.getJSONObject(k);if(v.has("i"))args[k]=v.getLong("i");else if(v.has("f"))args[k]=v.getDouble("f");else if(v.has("b"))args[k]=Base64.decode(v.getString("b"),Base64.NO_WRAP);else args[k]=v.getString("s");}}
                     db.execSQL(sql,args);for(Object arg:args)if(arg instanceof byte[])Arrays.fill((byte[])arg,(byte)0);
                 }
             }
@@ -368,5 +519,6 @@ public final class ProtectedDatabase implements AutoCloseable {
             try(Cursor c=db.rawQuery("PRAGMA foreign_key_check",null)){if(c.moveToFirst())throw error("TEXT_STORE_INTEGRITY_REQUIRES_REVIEW");}
             db.setTransactionSuccessful();
         }finally{db.endTransaction();db.setForeignKeyConstraintsEnabled(true);}
+        return format;
     }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_RESTORE_FAILED");}}
 }

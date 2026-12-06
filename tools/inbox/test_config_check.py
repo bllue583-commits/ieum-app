@@ -102,6 +102,14 @@ class ConfigCheckTest(unittest.TestCase):
             self.assertTrue(cc.problems({"review": bad}), bad)
         self.assertTrue(cc.problems({"review": True}))
 
+    def test_the_db_format(self):
+        for ok in (1, 2):
+            self.assertEqual(cc.problems({"db": {"format": ok}}), [], ok)
+        for bad in (0, 3, "2", True, 2.0):
+            self.assertTrue(cc.problems({"db": {"format": bad}}), bad)
+        self.assertTrue(cc.problems({"db": {"fmt": 2}}))
+        self.assertTrue(cc.problems({"db": 2}))
+
 
 if __name__ == "__main__":
     unittest.main()
