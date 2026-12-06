@@ -25,7 +25,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check the file
-        run: python3 tools/inbox/config_check.py ops/inbox-config.json
+        env:
+          GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
+        run: |
+          # Roadmap N8: compare with what the phone reads now, so a merge cannot drop the db/review/update block.
+          prev="$RUNNER_TEMP/previous.json"
+          if [ -n "$GH_TOKEN" ] && gh api "repos/$INBOX/contents/app/config.json" --jq .content 2>/dev/null | base64 -d > "$prev" 2>/dev/null && [ -s "$prev" ]; then
+            python3 tools/inbox/config_check.py ops/inbox-config.json --previous "$prev"
+          else
+            echo "::warning title=inbox-config::could not read the mailbox's app/config.json; checked without --previous"
+            python3 tools/inbox/config_check.py ops/inbox-config.json
+          fi
       - name: Copy to the mailbox
         env:
           GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}

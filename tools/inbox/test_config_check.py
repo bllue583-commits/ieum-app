@@ -102,6 +102,28 @@ class ConfigCheckTest(unittest.TestCase):
             self.assertTrue(cc.problems({"review": bad}), bad)
         self.assertTrue(cc.problems({"review": True}))
 
+    def test_sticky_blocks_cannot_be_dropped(self):
+        # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
+        prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}
+        self.assertEqual(cc.dropped({"review": {"on": False}, "db": {"format": 1}}, prev), [])
+        self.assertEqual(len(cc.dropped({"review": {"on": True}}, prev)), 1)
+        self.assertEqual(len(cc.dropped({}, prev)), 2)
+        self.assertEqual(cc.dropped({}, {"power": {"budgetMin": 40}}), [])  # other blocks may go
+        self.assertEqual(cc.dropped({}, None), [])  # no previous file
+
+    def test_previous_on_the_command_line(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            new, old = os.path.join(d, "new.json"), os.path.join(d, "old.json")
+            with open(new, "w") as f:
+                json.dump({"bench": {"on": False}}, f)
+            with open(old, "w") as f:
+                json.dump({"review": {"on": True}}, f)
+            self.assertEqual(cc.main(["x", new, "--previous", old]), 1)
+            self.assertEqual(cc.main(["x", new, "--previous", os.path.join(d, "none.json")]), 0)
+            self.assertEqual(cc.main(["x", new]), 0)
+            self.assertEqual(cc.main(["x", new, "--previous"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

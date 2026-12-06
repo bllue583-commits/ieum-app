@@ -35,7 +35,201 @@ function bagHits(ref, hyp) {
   return hit;
 }
 
-const NUMBERISH = /[0-9]|[일이삼사오육칠팔구십백천만]\s?(?:층|톤|개|장|대|원|시|분|일|호|동|미터|m|루베)/;
+// ---- The registered promise scorer, tools/eval/promise_eval.py v2 (with ko_cer.normalize and difflib's ratio), ported
+// line for line so the page reports the numbers that scorer would (v5.3 A6; tools/review/test_review_parity.py runs both
+// on the same made-up calls). Change it only together with promise_eval.py: its rules are fixed with the gold set.
+export const EVAL_VERSION = 2;
+const THRESHOLD = 0.6;
+const SINO = { 영: 0, 공: 0, 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
+const SMALL = { 십: 10, 백: 100, 천: 1000 };
+const BIG = { 만: 10 ** 4, 억: 10 ** 8, 조: 10 ** 12 };
+const NATIVE = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+const NUMCH = "영공일이삼사오육륙칠팔구십백천만억조";
+const KO_UNIT = "원|만|억|조|시|분|초|일|월|년|개|명|번|층|호|퍼센트|프로|%|km|kg|살|장|대|권|달|주|회|차";
+const TOK = `(?:\\d[\\d,]*|[${NUMCH}])`;
+const SPAN = new RegExp(`(?<![가-힣\\d])${TOK}(?:\\s?${TOK})*(?=\\s*(?:${KO_UNIT}))`, "g");
+const NATIVE_RE = /(?<![가-힣])(다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)\s*(?=(시|개|명|번|살|장|대|권|달|병|잔|통))/g;
+const UNIT_AFTER = new RegExp(`\\s*(?:${KO_UNIT})+`, "y");
+
+function parseNum(span) {
+  let total = 0, chunk = 0, num = null;
+  for (const t of span.match(new RegExp(`\\d[\\d,]*|[${NUMCH}]`, "g")) || []) {
+    if (/\d/.test(t[0])) num = parseInt(t.replace(/,/g, ""), 10);
+    else if (t in SINO) num = SINO[t];
+    else if (t in SMALL) { chunk += (num === null ? 1 : num) * SMALL[t]; num = null; }
+    else if (t in BIG) { total += ((chunk + (num || 0)) || 1) * BIG[t]; chunk = 0; num = null; }
+  }
+  return total + chunk + (num || 0);
+}
+
+/** ko_cer.normalize: spoken numbers to digits ("삼십만 원" = "30만원" -> "300000원"), no marks or spaces, lower case. */
+export function koNorm(t) {
+  t = (t || "").normalize("NFC");
+  t = t.replace(SPAN, m => String(parseNum(m)));
+  t = t.replace(NATIVE_RE, (_, w) => String(NATIVE[w]));
+  t = t.replaceAll("퍼센트", "%").replaceAll("프로", "%");
+  return t.replace(/[^\p{L}\p{N}_%]/gu, "").toLowerCase();
+}
+
+/** promise_eval.numbers_in: numbers with a unit in a title, as written ("철근 30만원 입금" -> ["30만원"]). */
+export function numbersIn(text) {
+  text = text || "";
+  const out = [];
+  for (const m of text.matchAll(SPAN)) {
+    const end = m.index + m[0].length;
+    UNIT_AFTER.lastIndex = end;
+    const unit = UNIT_AFTER.exec(text);
+    out.push(text.slice(m.index, unit ? UNIT_AFTER.lastIndex : end));
+  }
+  return out;
+}
+
+const numSet = p => new Set((p.numbers || []).map(koNorm).filter(Boolean));
+
+// difflib.SequenceMatcher(None, a, b).ratio(), autojunk included (only bites when b has 200 letters or more).
+function ratio(a, b) {
+  a = [...a]; b = [...b];
+  const b2j = new Map();
+  b.forEach((c, j) => { if (!b2j.has(c)) b2j.set(c, []); b2j.get(c).push(j); });
+  if (b.length >= 200) { const ntest = Math.floor(b.length / 100) + 1; for (const [c, js] of [...b2j]) if (js.length > ntest) b2j.delete(c); }
+  const longest = (alo, ahi, blo, bhi) => {
+    let bi = alo, bj = blo, k = 0, j2len = new Map();
+    for (let i = alo; i < ahi; i++) {
+      const next = new Map();
+      for (const j of b2j.get(a[i]) || []) {
+        if (j < blo) continue;
+        if (j >= bhi) break;
+        const n = (j2len.get(j - 1) || 0) + 1;
+        next.set(j, n);
+        if (n > k) { bi = i - n + 1; bj = j - n + 1; k = n; }
+      }
+      j2len = next;
+    }
+    while (bi > alo && bj > blo && a[bi - 1] === b[bj - 1]) { bi--; bj--; k++; }
+    while (bi + k < ahi && bj + k < bhi && a[bi + k] === b[bj + k]) k++;
+    return [bi, bj, k];
+  };
+  let matched = 0;
+  const queue = [[0, a.length, 0, b.length]];
+  while (queue.length) {
+    const [alo, ahi, blo, bhi] = queue.pop();
+    const [i, j, k] = longest(alo, ahi, blo, bhi);
+    if (!k) continue;
+    matched += k;
+    if (alo < i && blo < j) queue.push([alo, i, blo, j]);
+    if (i + k < ahi && j + k < bhi) queue.push([i + k, ahi, j + k, bhi]);
+  }
+  const n = a.length + b.length;
+  return n ? 2 * matched / n : 1;
+}
+
+/** promise_eval.partial: the shorter text against its best window of the same length in the longer one (0..1). */
+export function partial(a, b) {
+  a = [...koNorm(a)]; b = [...koNorm(b)];
+  if (!a.length || !b.length) return 0;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  let best = 0;
+  for (let i = 0; i <= l.length - s.length; i++) {
+    best = Math.max(best, ratio(s, l.slice(i, i + s.length)));
+    if (best === 1) break;
+  }
+  return best;
+}
+
+export const similarity = (g, p) => (g.who ?? null) === (p.who ?? null) ? partial(g.what, p.what) : 0;
+
+/** promise_eval.evaluate's loop body for one call: raw counts, summed over calls before any ratio. */
+export function countCall(G, P) {
+  const c = { tp: 0, fp: 0, fn: 0, numberMismatch: 0, unknownOwner: 0, both: 0, either: 0, dueSeen: 0, dueSame: 0,
+    goldNumbers: G.reduce((a, g) => a + numSet(g).size, 0) };
+  c.unknownOwner = P.filter(p => p.who !== "me" && p.who !== "them").length;
+  const pairs = [];
+  G.forEach((g, i) => P.forEach((p, j) => pairs.push([similarity(g, p), i, j])));
+  pairs.sort((x, y) => y[0] - x[0] || x[1] - y[1] || x[2] - y[2]);
+  const usedG = new Set(), usedP = new Set();
+  for (const [s, i, j] of pairs) {
+    if (s < THRESHOLD || usedG.has(i) || usedP.has(j)) continue;
+    usedG.add(i); usedP.add(j);
+    const gn = numSet(G[i]), pn = numSet(P[j]);
+    const shared = [...gn].filter(x => pn.has(x)).length;
+    if (gn.size) { c.both += shared; c.either += gn.size + pn.size - shared; }
+    if (G[i].due) { c.dueSeen++; if (G[i].due === (P[j].due ?? null)) c.dueSame++; }
+    if (shared === gn.size && shared === pn.size) c.tp++;
+    else { c.numberMismatch++; c.fp++; c.fn++; }
+  }
+  c.fp += P.length - usedP.size; c.fn += G.length - usedG.size;
+  return c;
+}
+
+// Python's round(x, 4) for x >= 0: the exact binary value, ties to even (Math.round would give 1/32 -> 0.0313, Python 0.0312).
+export function r4(x) {
+  const [ip, fp] = x.toFixed(100).split(".");
+  let n = BigInt(ip + fp.slice(0, 4));
+  const d = fp[4], rest = fp.slice(5);
+  if (d > "5" || (d === "5" && (/[1-9]/.test(rest) || n % 2n === 1n))) n += 1n;
+  return Number(n) / 10000;
+}
+
+/** promise_eval.evaluate's returned numbers from summed raw counts (calls = scored calls). */
+export function finish(c, calls) {
+  const precision = c.tp + c.fp ? c.tp / (c.tp + c.fp) : 0, recall = c.tp + c.fn ? c.tp / (c.tp + c.fn) : 0;
+  return {
+    commitRecall: r4(recall), commitPrecision: r4(precision), numberExact: c.either ? r4(c.both / c.either) : null,
+    commitCalls: calls, commitNumbers: c.goldNumbers, tp: c.tp, fp: c.fp, fn: c.fn, numberMismatch: c.numberMismatch,
+    unknownOwner: c.unknownOwner, dueExact: c.dueSeen ? r4(c.dueSame / c.dueSeen) : null,
+    f1: precision + recall ? r4(2 * precision * recall / (precision + recall)) : 0,
+  };
+}
+
+const COUNTS = ["tp", "fp", "fn", "numberMismatch", "unknownOwner", "both", "either", "dueSeen", "dueSame", "goldNumbers"];
+function addCounts(list) {
+  const s = Object.fromEntries(COUNTS.map(k => [k, 0]));
+  for (const c of list) for (const k of COUNTS) s[k] += c[k] || 0;
+  return s;
+}
+
+/** promise_eval.evaluate on {call id: [promise]} objects (calls with no pred entry left out as missingCalls). */
+export function evaluate(gold, pred) {
+  const ids = Object.keys(gold);
+  const scored = ids.filter(id => id in pred);
+  return { ...finish(addCounts(scored.map(id => countCall(gold[id], pred[id]))), scored.length),
+    missingCalls: ids.length - scored.length, goldCalls: ids.length };
+}
+
+// ---- One whole-call answer as promise_eval's input. PRED = the app's check items as from_analysis reads them (meta.tasks
+// are the analysis's create/update tasks). GOLD = what the person's answer says the promises are:
+//   ok -> the item as it is; notPromise -> nothing; owner -> the item with the other owner (so, as in the scorer, it does
+//   not pair: one false positive and one miss); number -> the item with a number that matches none (pairs, then counts as
+//   numberMismatch; which number is wrong and the right one are only a free note, so one of the item's numbers is replaced
+//   by one that matches none: numberExact counts one number neither shares);
+//   wrong ("다른 게 틀려요": content) -> an empty text, which pairs with nothing; each missed line -> a promise of no known
+//   owner (pairs with nothing: one miss). The page has no due yet (meta v1), so dueExact stays null.
+const OTHER = { me: "them", them: "me" };
+export const UNKNOWN_NUMBER = "모름"; // normalizes to itself; numbers_in never yields it (no digit or Sino-Korean numeral)
+
+export function predOf(meta) {
+  return (meta.tasks || []).map(t => ({ who: String(t.owner || "unknown").toLowerCase(), what: String(t.title || "").trim(),
+    evidence: String(t.quote || ""), numbers: numbersIn(String(t.title || "").trim()), due: t.due ?? null }))
+    .filter(p => p.what);
+}
+
+export function goldOf(meta, answer) {
+  const judged = answer.tasks || [];
+  const gold = [];
+  (meta.tasks || []).forEach((t, i) => {
+    const what = String(t.title || "").trim();
+    const st = judged[i]?.status;
+    if (!what || !st || st === "notPromise") return;
+    const p = predOf({ tasks: [t] })[0];
+    const g = { who: p.who === "me" || p.who === "them" ? p.who : null, what: p.what, numbers: p.numbers, due: p.due };
+    if (st === "owner") g.who = OTHER[p.who] ?? null;
+    else if (st === "number") g.numbers = [...p.numbers.slice(1), UNKNOWN_NUMBER];
+    else if (st === "wrong") g.what = "";
+    gold.push(g);
+  });
+  for (const m of answer.missed || []) if ((m || "").trim()) gold.push({ who: null, what: m.trim(), numbers: numbersIn(m.trim()), due: null });
+  return gold;
+}
 
 /** The numbers one answer gives (no text). meta: the clip's JSON; answer: what the page writes to answers/<id>.json. */
 export function outcomeOf(meta, answer, atMs) {
@@ -67,26 +261,14 @@ export function outcomeOf(meta, answer, atMs) {
     const names = (answer.names || []).map(norm).filter(n => n.length >= 2);
     const joined = hypAll.join("");
     out.names = { total: names.length, hit: names.filter(n => joined.includes(n)).length };
-    const tasks = meta.tasks || [];
-    const judged = answer.tasks || [];
-    let tp = 0, fp = 0, numPromise = 0, numExact = 0;
-    tasks.forEach((t, i) => {
-      const st = judged[i]?.status;
-      if (!st) return;
-      if (st === "notPromise") { fp++; return; }
-      tp++;
-      if (NUMBERISH.test(`${t.title} ${t.quote}`)) { numPromise++; if (st !== "number") numExact++; }
-    });
-    const missed = (answer.missed || []).filter(s => (s || "").trim()).length;
-    out.commit = { tp, fp, fn: missed, numPromise, numExact };
+    // Raw counts of the registered scorer on this call (no text): aggregate sums them over calls, as promise_eval does.
+    out.commit = { eval: EVAL_VERSION, ...countCall(goldOf(meta, answer), predOf(meta)) };
   } else {
     const st = answer.task?.status;
     out.flagHit = fixed > 0 || unclear > 0 || (!!st && st !== "ok");
   }
   return out;
 }
-
-const r4 = x => Math.round(x * 10000) / 10000;
 
 /** status/gold-transcript.json and status/gold-commit.json (keys of tools/inbox/score.py item_gold) from the outcomes;
  * null for a file with nothing to show yet. flags: precision of the flagged lines (for the page, not the scorecard). */
@@ -108,15 +290,14 @@ export function aggregate(outcomes, nowMs) {
       source: "review-random-whole", atMs: nowMs,
     };
   }
-  if (whole.length) {
-    const tp = sum(whole, o => o.commit?.tp), fp = sum(whole, o => o.commit?.fp), fn = sum(whole, o => o.commit?.fn);
-    const np = sum(whole, o => o.commit?.numPromise), ne = sum(whole, o => o.commit?.numExact);
+  // Only answers counted by the registered scorer's rules: an older answer (before v5.3 A6) counted an owner mix-up as
+  // right and its numbers per promise, and has no text left to count again; mixing the two would give neither number.
+  const scored = whole.filter(o => o.commit?.eval === EVAL_VERSION);
+  if (scored.length) {
     commit = {
-      commitRecall: tp + fn ? r4(tp / (tp + fn)) : null,
-      commitPrecision: tp + fp ? r4(tp / (tp + fp)) : null,
-      numberExact: np ? r4(ne / np) : null,
-      commitCalls: whole.length, commitNumbers: np, tp, fp, fn,
-      source: "review-random-whole", atMs: nowMs,
+      ...finish(addCounts(scored.map(o => o.commit)), scored.length),
+      missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length,
+      source: "review-random-whole", tool: `promise_eval v${EVAL_VERSION} (score.js)`, atMs: nowMs,
     };
   }
   const flags = { asked: lines.length, hit: lines.filter(o => o.flagHit).length };
