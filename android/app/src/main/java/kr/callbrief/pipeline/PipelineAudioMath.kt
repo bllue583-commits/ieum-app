@@ -100,6 +100,8 @@ internal object PipelineAudioMath {
      * variant "vadLow" (B7) tries [LOUD_SHARE_LOW] with [SPEECH_FLOOR_LOW] for a quiet other side. */
     const val LOUD_SHARE=0.3f
     const val LOUD_SHARE_LOW=0.15f
+    /** The noise bound: this many times the quiet (20th percentile) level. v6.1 shadow candidate "noise2" tries 2. */
+    const val NOISE_MUL=3f
     /** Two minutes: a stopped piece costs little (it is redone from its start) and fits well inside WorkManager's time limit. */
     const val MAX_CHUNK_MS=120_000L
     const val CUT_SEARCH_MS=2_000L
@@ -398,12 +400,22 @@ internal class PipelineAudioStream(val sampleRate:Int,val channels:Int,maxChunkM
 internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_RATE,private val keepGapMs:Long=1500,private val padMs:Long=300,
                                   private val floor:Float=PipelineAudioMath.SPEECH_FLOOR,
                                   /** v3.3 B7 (golden variant only): share of the loud level that counts as speech. */
-                                  private val loudShare:Float=PipelineAudioMath.LOUD_SHARE) {
+                                  private val loudShare:Float=PipelineAudioMath.LOUD_SHARE,
+                                  /** v6.1 shadow candidate "noise2": the quiet (20th percentile) level times this is the noise bound. */
+                                  private val noiseMul:Float=PipelineAudioMath.NOISE_MUL) {
     class Part(val chunk:Int,val from:Int,val to:Int)
     /** [origin]: start sample on the original timeline (from the chunk's ms offset, as before). */
     class Piece(val origin:Long){ val parts=ArrayList<Part>(2);var length=0L;private set
         fun add(p:Part){parts+=p;length+=p.to-p.from} }
     val pieces=ArrayList<Piece>()
+    /** v6.1: raw chunks whose threshold the floor, the noise bound or the loud share set. */
+    var byFloor=0;private set
+    var byNoise=0;private set
+    var byLoud=0;private set
+    /** v6.1 shadow: the same speech kept as [other] (same pieces, same samples): a candidate that changes nothing is skipped. */
+    fun sameAs(other:PipelineSpeechPlan):Boolean = applies()==other.applies() && pieces.size==other.pieces.size &&
+        pieces.indices.all { i -> val a=pieces[i];val b=other.pieces[i]
+            a.origin==b.origin && a.length==b.length && a.parts.size==b.parts.size && a.parts.indices.all { j -> a.parts[j].let { x -> b.parts[j].let { y -> x.chunk==y.chunk && x.from==y.from && x.to==y.to } } } }
     private val sizes=ArrayList<Int>();private val sums=ArrayList<Int>()
     var total=0L;private set
     val chunks get()=sizes.size
@@ -416,7 +428,9 @@ internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_
         val rms=PipelineAudioMath.rmsWindows(data,rate,30,from,to)
         if(rms.isEmpty())return
         val sorted=rms.sorted();val low=sorted[rms.size/5];val loud=sorted[rms.size*9/10]
-        val threshold=max(floor,min(low*3,loud*loudShare)) // continuous speech: the floor is speech itself
+        val threshold=max(floor,min(low*noiseMul,loud*loudShare)) // continuous speech: the floor is speech itself
+        // v6.1 (DESIGN v6.0 B1): which bound set this chunk's threshold (numbers only, for the heartbeat's vad.by).
+        when { floor>=min(low*noiseMul,loud*loudShare) -> byFloor++;low*noiseMul<=loud*loudShare -> byNoise++;else -> byLoud++ }
         val gap=(keepGapMs/30).toInt();val pad=(padMs/30).toInt()
         val start=offsetMs*rate/1000
         var i=0
@@ -446,6 +460,10 @@ internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_
  * most [PipelineAudioMath.MAX_CHUNK_MS] (a single over-long stretch is cut like [PipelineAudioMath.split], streamed).
  * Holds at most one output piece besides the raw chunk being read. */
 internal class PipelineSpeechAssembler(plan:PipelineSpeechPlan,private val rate:Int=PipelineAudioMath.TARGET_RATE,
+                                       /** v6.1 shadow: called just before each [emit] with the plan parts packed into it, in order
+                                        * (null: one continuous stretch, so its times are the original ones from its start). Not
+                                        * last, so a trailing lambda is still [emit]. */
+                                       private val parts:(List<PipelineSpeechPlan.Part>?)->Unit={},
                                        /** (original start ms, samples) */ private val emit:(Long,FloatArray)->Unit) {
     /** Pieces packed together ([long]=false, origin of the first), or one over-long piece cut on its own. */
     private class Group(val origin:Long,val pieces:List<PipelineSpeechPlan.Piece>,val length:Long,val long:Boolean){
@@ -473,7 +491,7 @@ internal class PipelineSpeechAssembler(plan:PipelineSpeechPlan,private val rate:
             while(part<group.parts.size&&group.parts[part].chunk==index){
                 val p=group.parts[part]
                 if(group.long){
-                    (chunker ?: PipelineChunker(rate){s,x,a,b->emit(group.origin*1000/rate+s*1000/rate,x.copyOfRange(a,b))}.also{chunker=it}).add(data,from+p.from,from+p.to)
+                    (chunker ?: PipelineChunker(rate){s,x,a,b->parts(null);emit(group.origin*1000/rate+s*1000/rate,x.copyOfRange(a,b))}.also{chunker=it}).add(data,from+p.from,from+p.to)
                 } else {
                     val buf=packed ?: FloatArray(group.length.toInt()).also{packed=it;filled=0}
                     System.arraycopy(data,from+p.from,buf,filled,p.to-p.from);filled+=p.to-p.from
@@ -481,7 +499,7 @@ internal class PipelineSpeechAssembler(plan:PipelineSpeechPlan,private val rate:
                 part++
             }
             if(part<group.parts.size){ check(group.parts[part].chunk>index){"PIPELINE_AUDIO_PLAN"};return }
-            if(group.long){ chunker?.finish();chunker=null } else { emit(group.origin*1000/rate,checkNotNull(packed));packed=null }
+            if(group.long){ chunker?.finish();chunker=null } else { parts(group.parts);emit(group.origin*1000/rate,checkNotNull(packed));packed=null }
             g++;part=0
         }
     }

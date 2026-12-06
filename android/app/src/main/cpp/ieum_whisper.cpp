@@ -161,6 +161,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_t
         json += "{\"offsets\":{\"from\":" + std::to_string(whisper_full_get_segment_t0(h->ctx,i)*10);
         json += ",\"to\":" + std::to_string(whisper_full_get_segment_t1(h->ctx,i)*10);
         json += "},\"text\":" + quote(whisper_full_get_segment_text(h->ctx,i));
+        // v6.1 (DESIGN v6.0 B5): the no-speech probability of the window this segment came from (a number, no text).
+        json += ",\"nsp\":" + fixed(whisper_full_get_segment_no_speech_prob(h->ctx,i),"%.3f");
         json += ",\"tokens\":[";
         const int tokens = whisper_full_n_tokens(h->ctx,i); bool first = true;
         for (int j=0; j<tokens; ++j) {

@@ -143,6 +143,25 @@ internal class AndroidWhisperEngine(private val context:Context,private val api:
             }
             return NUMBER.findAll(text).filter { m -> m.range.minOf { p[owner[it]] }<threshold }.map { it.value }.distinct().toList()
         }
+        /** v6.1: the lowest token probability over the numbers of one segment's tokens, in tenths (0..9); -1 without a number. */
+        fun numberP(tokens:JSONArray):Int {
+            val text=StringBuilder();val owner=ArrayList<Int>();val p=DoubleArray(tokens.length()) { 1.0 }
+            for(j in 0 until tokens.length()) {
+                val t=tokens.optJSONArray(j) ?: continue
+                p[j]=t.optDouble(1,1.0).takeIf { it.isFinite() } ?: 1.0
+                for(c in t.optString(0)) { text.append(c);owner+=j }
+            }
+            val low=NUMBER.findAll(text).map { m -> m.range.minOf { p[owner[it]] } }.minOrNull() ?: return -1
+            return (low*10).toInt().coerceIn(0,9)
+        }
+        /** v6.1 (DESIGN v6.0 B5): windows that gave text while the model said "no speech" above [NO_SPEECH_P]. Segments of one
+         * window share its value, so a run of equal values counts once. */
+        const val NO_SPEECH_P=0.6
+        fun noSpeechWindows(segments:List<kr.callbrief.pipeline.CallTranscript.Segment>):Int {
+            var n=0;var last=Float.NaN
+            for(s in segments) { if(s.noSpeech<0f) { last=Float.NaN;continue };if(s.noSpeech!=last && s.noSpeech>NO_SPEECH_P) n++;last=s.noSpeech }
+            return n
+        }
         /** A malformed or blank segment is dropped on its own; one whose times run backwards or have no length is set
          * right (A8: start=last end, end=start+1) and counted. The rest of the piece is kept. An empty result is silence.
          * Reads the v3.3 output (tokens, timings) and the older one without them. */
@@ -157,8 +176,11 @@ internal class AndroidWhisperEngine(private val context:Context,private val api:
                     if(start<last){start=last;fixed=true}
                     if(end<=start){end=start+1;fixed=true}
                     val unsure=s.optJSONArray("tokens")?.let { runCatching { uncertainNumbers(it) }.getOrDefault(emptyList()) } ?: emptyList()
+                    val numP=s.optJSONArray("tokens")?.let { runCatching { numberP(it) }.getOrDefault(-1) } ?: -1
+                    val nsp=s.optDouble("nsp",-1.0).takeIf { it.isFinite() && it>=0.0 && it<=1.0 }
                     last=end;text.append(value);if(fixed)repaired++
-                    segments.put(JSONObject().put("startMs",start).put("endMs",end).put("text",value).apply { if(unsure.isNotEmpty()) put("uncertainNumbers",JSONArray(unsure)) });true
+                    segments.put(JSONObject().put("startMs",start).put("endMs",end).put("text",value).apply { if(unsure.isNotEmpty()) put("uncertainNumbers",JSONArray(unsure))
+                        if(numP>=0) put("numberP",numP);if(nsp!=null) put("nsp",nsp) });true
                 }.getOrDefault(false)
                 if(!ok)dropped++
             }

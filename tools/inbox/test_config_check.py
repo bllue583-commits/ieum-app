@@ -32,6 +32,18 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertTrue(cc.problems({"samples": {"on": True, "maxMinutes": 121}}))
         self.assertTrue(cc.problems([]))
 
+    def test_shadow_and_quick_blocks(self):
+        ok = {"review": {"on": True}, "shadow": {"on": True, "cand": "loud015", "min": 20, "minFull": 40},
+              "quick": {"perDay": 8, "numbers": True, "numC": 0.3}}
+        self.assertEqual(cc.problems(ok), [])
+        self.assertTrue(cc.problems({"shadow": {"on": True}}))  # needs review.on
+        self.assertTrue(cc.problems({"review": {"on": True}, "shadow": {"on": True, "cand": "beam5"}}))
+        self.assertTrue(cc.problems({"shadow": {"on": "true"}}))
+        self.assertTrue(cc.problems({"shadow": {"on": False, "min": 120}}))
+        self.assertTrue(cc.problems({"quick": {"perDay": 30}}))
+        self.assertTrue(cc.problems({"quick": {"numC": 2}}))
+        self.assertTrue(cc.problems({"shadow": {"on": False, "asr": 1}}))
+
     def test_an_empty_object_is_valid_and_off(self):
         self.assertEqual(cc.problems({}), [])
         self.assertEqual(cc.summary({}), "bench=off samples=off budgetMin=20 budgetPct=5 webMax=2000 site=default")
