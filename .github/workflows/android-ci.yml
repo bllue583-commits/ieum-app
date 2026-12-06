@@ -35,6 +35,9 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
+      # tools/review runs docs/review/score.js under Node (its parity with tools/eval/promise_eval.py, v5.3 A6 / N9).
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
       - uses: actions/cache@v4
         with:
           path: |
@@ -51,6 +54,10 @@ jobs:
           python3 -m unittest discover -s tools/release -p 'test_*.py'
           python3 -m unittest discover -s tools/review -p 'test_*.py'
           python3 tools/check_ui_rules.py
+          # Roadmap N8: a PR may not drop a db/review/update block that its base branch's ops/inbox-config.json has.
+          if [ -n "$GITHUB_BASE_REF" ] && git show "origin/$GITHUB_BASE_REF:ops/inbox-config.json" > "$RUNNER_TEMP/base-config.json" 2>/dev/null; then
+            python3 tools/inbox/config_check.py ops/inbox-config.json --previous "$RUNNER_TEMP/base-config.json"
+          fi
       # Secrets and the like block; a personal home path only warns until the old ones in docs are replaced (design H5).
       - name: Export scan
         run: |
