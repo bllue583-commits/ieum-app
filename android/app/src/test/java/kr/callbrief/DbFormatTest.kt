@@ -28,6 +28,7 @@ class DbFormatTest : ProtectedTextHostTestBase() {
         for(text in listOf(null,"","not json","{}","""{"db":{}}""","""{"db":{"format":3}}""","""{"db":{"format":"1"}}""","""{"db":{"format":1.5}}""","""{"db":null}"""))
             { DbFormat.apply(s,text);assertEquals("kept for $text",2,s.snapshot().optInt(DbFormat.KEY)) }
         DbFormat.apply(s,"""{"db":{"format":1}}""");assertEquals(1,s.snapshot().optInt(DbFormat.KEY))
+        assertEquals("the heartbeat shows what was just applied",1,DbFormat.heartbeat().getInt("want"))
         DbFormat.apply(s,null);assertEquals(1,s.snapshot().optInt(DbFormat.KEY))
     }
 
@@ -46,5 +47,12 @@ class DbFormatTest : ProtectedTextHostTestBase() {
         assertEquals(1L,h.getLong("proved"));assertEquals(1L,h.getLong("errors"));assertEquals(2,counted)
         // Writing format 1: no format-1 count is made (the plain bytes already are format 1).
         st.last=1;DbFormat.note(app,t0+3*day,one);assertEquals(2,counted)
+        // Over the line in format 1 comes back as 16 MiB + 1 and is shown; a failed count is not tried again the same day;
+        // a store not open in this process is tried at the next heartbeat.
+        st.last=2;DbFormat.note(app,t0+4*day) { ProtectedDatabase.MAX_PLAIN_BYTES+1L }
+        assertEquals(ProtectedDatabase.MAX_PLAIN_BYTES+1L,DbFormat.heartbeat().getLong("oneBytes"))
+        DbFormat.note(app,t0+5*day) { -1L };assertEquals(t0+4*day,DbFormat.heartbeat().getLong("oneAtMs"))
+        DbFormat.note(app,t0+5*day+1) { -2L };assertEquals(t0+5*day+1,DbFormat.heartbeat().getLong("oneAtMs"))
+        assertEquals("kept",ProtectedDatabase.MAX_PLAIN_BYTES+1L,DbFormat.heartbeat().getLong("oneBytes"))
     }
 }

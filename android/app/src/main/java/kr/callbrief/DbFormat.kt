@@ -20,7 +20,8 @@ internal object DbFormat {
     fun apply(settings:SecureSettings,text:String?) {
         val want=of(text)
         if(want!=null && valid(settings.snapshot().opt(KEY))!=want) settings.update { it.put(KEY,want) }
-        load(settings.snapshot())
+        val s=settings.snapshot();this.want=valid(s.opt(KEY))
+        load(s)
     }
     /** Puts the stored format in force for the next write. */
     fun load(s:JSONObject?) {
@@ -51,8 +52,11 @@ internal object DbFormat {
         }
         val lean=st.last==2 || (st.last==0 && st.opened==2)
         if(lean && now-old.optLong("oneAtMs",0L)>=DAY_MS) {
+            // -1: the store is not open in this process (try next heartbeat); -2: failed (counted as tried, not again today);
+            // over 16 MiB comes back as 16 MiB + 1.
             val n=oneBytes(GeneralLocalStore.DATABASE)
-            if(n>=0) { totals.put("oneBytes",n);totals.put("oneAtMs",now) }
+            if(n>=0) totals.put("oneBytes",n)
+            if(n!=-1L) totals.put("oneAtMs",now)
         }
         if(totals.toString()!=old.toString()) settings.update { it.put(STATS,totals) }
         synchronized(this) { reportedProved=proved;reportedMismatches=mismatches;reportedErrors=errors }

@@ -45,7 +45,7 @@ class ProtectedLeanFixtureTest {
                 rows(db,"SELECT rowid,id,t,typeof(t),n,typeof(n),r,typeof(r),b,typeof(b) FROM a ORDER BY rowid"))
             assertEquals(listOf(listOf(3L,"x",42L,"integer"),listOf(9L,"y","42","text"),listOf(10L,"z",1.5,"real"),listOf(11L,"w",null,"null")),
                 rows(db,"SELECT rowid,k,v,typeof(v) FROM c ORDER BY rowid"))
-            assertEquals(listOf(listOf("index","c_k"),listOf("trigger","a_guard")),
+            assertEquals(listOf(listOf("trigger","a_guard"),listOf("index","c_k")),
                 rows(db,"SELECT type,name FROM sqlite_master WHERE type IN('index','trigger') ORDER BY name"))
             try { db.execSQL("DELETE FROM a");fail("the trigger came back") } catch(_:RuntimeException) {}
             assertTrue("the fixture is a lean file the proof accepts",ProtectedDatabase.roundTrips(leanOf(db)))

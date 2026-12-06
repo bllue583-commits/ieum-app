@@ -2,7 +2,6 @@ package kr.callbrief.pipeline
 
 import android.content.Context
 import kr.callbrief.GeneralLocalStore
-import kr.co.callsummary.core.android.AndroidSqlPort
 
 /** Job ledger for on-device transcription, in the same protected (Keystore-sealed) local database as the
  * recordings it points at. One row per recording version; states QUEUED|RUNNING|DONE|FAILED|SKIPPED. */
@@ -16,7 +15,7 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
                          val archived:Boolean,val grantActive:Boolean,val bytes:Long=0,val modifiedMs:Long=0)
     data class Job(val candidate:Candidate,val state:String,val reason:String,val attempts:Int)
 
-    private val db=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql"))
+    private val db=GeneralLocalStore.openPort(context)
     init {
         try {
             db.requireProtectedPersistence();GeneralLocalStore.overlay(db)

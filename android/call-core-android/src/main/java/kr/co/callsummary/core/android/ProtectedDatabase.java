@@ -377,13 +377,15 @@ public final class ProtectedDatabase implements AutoCloseable {
         try{return Math.max(0,Integer.parseInt(marker.substring(at+1)));}catch(NumberFormatException e){return 0;}
     }
     /** v5.2 (design v5.2 P4): the plain bytes the open store [name] would seal in format 1 now, counted from a format-1
-     * snapshot that is wiped at once (nothing is written). -1 when the store is not open in this process or the snapshot
-     * fails (over a size line, say). For a once-a-day heartbeat number only: it costs one format-1 snapshot. */
+     * snapshot that is wiped at once (nothing is written). Over the 16 MiB or row line in format 1: [MAX_PLAIN_BYTES]+1 (the
+     * line the judgement watches). -1 when the store is not open in this process, -2 when the snapshot fails otherwise.
+     * For a once-a-day heartbeat number only: it costs one format-1 snapshot. */
     public static long formatOneBytes(String name){
         State s=null;synchronized(STORES){for(State x:STORES.values())if(storeName(x.path).equals(name)){s=x;break;}}
         if(s==null)return -1;
         synchronized(s){byte[] p=null;try{if(s.held||!s.db.isOpen())return -1;p=snapshot(s.db);return p.length;}
-            catch(Throwable e){CAPACITY_KIND.remove();return -1;}finally{if(p!=null)Arrays.fill(p,(byte)0);}}
+            catch(CoreException e){CAPACITY_KIND.remove();return CAPACITY_CODE.equals(e.code)?MAX_PLAIN_BYTES+1L:-2;}
+            catch(Throwable e){CAPACITY_KIND.remove();return -2;}finally{if(p!=null)Arrays.fill(p,(byte)0);}}
     }
     private static byte[] snapshot(SQLiteDatabase db){try{
         JSONArray objects=new JSONArray(),tables=new JSONArray();

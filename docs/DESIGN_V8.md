@@ -434,10 +434,11 @@
   실패는 모두 형식 1로(상한 거부만 그대로 거부).
 - **설정이 없으면 그대로 (P2):** 설정 파일 404·깨짐·`db` 블록 없음·허용 밖 값은 저장된 형식을 바꾸지 않는다. 형식 1로 가는 것은 명시적 `format: 1`뿐.
   우선순위: 명시적 `format: 1` > 이 빌드의 증명 실패 > 저장된 설정.
-- **형식을 정하는 곳은 저장소를 여는 한 곳 (P3):** `GeneralLocalStore`가 만들어질 때 저장된 형식을 넣는다(전에는 `IeumApplication.store()`만).
+- **형식을 정하는 곳은 저장소를 여는 한 곳 (P3):** 통화 저장소의 포트는 모두 `GeneralLocalStore.openPort`로 연다(`CallRecordStore`, `CallTranscriptionStore`,
+  `PreviewSeed`, `RecordingGap`, `StatusLights` 포함). 여기서 저장된 형식을 먼저 넣으므로 형식을 모른 채 쓰는 프로세스가 없다.
 - **판정 숫자 (P4):** 하트비트 `dbFormat{want,last,opened,plainBytes,proved,mismatches,errors,proofMs,oneBytes,oneAtMs}`. 횟수는 설정에 누적
   (`dbFormatStats`), `plainBytes`는 마지막 봉인(또는 열기)의 평문 바이트, `oneBytes`는 형식 2로 쓰는 동안 하루 한 번 형식 1이면 몇 바이트일지
-  센 값(쓰지 않음). 절감 = `oneBytes − plainBytes`.
+  센 값(쓰지 않음, 형식 1로 16MiB를 넘으면 16MiB+1). 절감 = `oneBytes − plainBytes`.
 - **고정 픽스처 (P5):** `ProtectedLeanFixtureTest`의 손으로 쓴 형식 2 평문이 행·rowid·타입·값 그대로 복원돼야 한다. 깨지면 읽는 코드를 고친다.
 - 증명은 처음 쓸 때 있는 행만 덮는다. 인코딩이 타입으로만 정해지므로 받아들인다.
 

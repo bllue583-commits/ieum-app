@@ -3,7 +3,6 @@ package kr.callbrief.pipeline
 import android.content.Context
 import kr.callbrief.GeneralLocalStore
 import kr.callbrief.SecureSettings
-import kr.co.callsummary.core.android.AndroidSqlPort
 import java.time.LocalDate
 
 /** Local design preview only (BuildConfig.LOCAL_PREVIEW): a made-up day on a building site so every screen has
@@ -52,7 +51,7 @@ internal object PreviewSeed {
                     listOf(task("레미콘 배차 확정 전화",d(3),"수요일까지 확정해서 전화드릴게요","○○레미콘"),task("최은정 팀장 레미콘 단가표 회신 확인",null,"단가표도 한 번 보내주세요","○○레미콘")),
                     cp("최은정","○○레미콘","팀장"),companyMemo="금요일 배차 협의 중",companyTrade="타설")),
             Call(0,16,30,2,"010-3344-5566","네, 알겠습니다. 확인하고 다시 연락드릴게요.",null))
-        AndroidSqlPort(storage,GeneralLocalStore.DATABASE,storage.assets.open("call_core_schema.sql")).use { p -> p.transaction {
+        GeneralLocalStore.openPort(storage).use { p -> p.transaction {
             p.execute("INSERT OR IGNORE INTO board_state(owner_key,revision) VALUES(?,0)",GeneralLocalStore.OWNER)
             p.execute("INSERT OR IGNORE INTO folder_grants VALUES('preview',?,'content://preview/tree',1,1,1)",GeneralLocalStore.OWNER)
             calls.indices.forEach { i -> p.execute("INSERT OR IGNORE INTO recordings(recording_id,owner_key,grant_id,document_id,display_name,mime_type,byte_count,first_seen_ms,last_seen_ms,source_seq,source_version,head_revision) VALUES(?,?,'preview',?,?,'audio/mp4',10,0,0,1,1,1)",

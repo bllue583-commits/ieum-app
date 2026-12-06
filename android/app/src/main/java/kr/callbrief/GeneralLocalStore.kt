@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS local_visibility(recording_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS local_visibility_history(event_id TEXT PRIMARY KEY,recording_id TEXT NOT NULL,archived INTEGER NOT NULL,revision INTEGER NOT NULL,at_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT NOT NULL,actual_document_id TEXT NOT NULL,source_signature TEXT NOT NULL,plaintext_sha256 TEXT NOT NULL,metadata_json TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN(0,1)));
 """
+        /** v5.2 (design v5.2 P3): the one way to open the call store's port. The write format the mailbox's config asked for is
+         * put in force first, so no process writes the store without it (format 1 and 2 by turns would be a false alarm). */
+        fun openPort(context: Context): AndroidSqlPort { DbFormat.loadFrom(context);return AndroidSqlPort(context,DATABASE,context.assets.open("call_core_schema.sql")) }
         private fun androidVault(context: Context): VaultAccess {
             val keys=AndroidVaultKeys();val vault=AndroidVaultFactory.open(context,keys)
             return VaultAccess(vault,context.noBackupFilesDir.toPath().resolve("audio-vault-v2"),keys::createNewKey)
@@ -54,9 +57,7 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
     val encrypted: EncryptedRecordingStore
     init {
         check(Looper.myLooper()!=Looper.getMainLooper()) { "LOCAL_IO_THREAD_REQUIRED" }
-        // v5.2 (design v5.2 P3): the write format is put in force where the store opens, so no process opens it without it.
-        DbFormat.loadFrom(context)
-        port=AndroidSqlPort(context,DATABASE,context.assets.open("call_core_schema.sql"));port.requireProtectedPersistence();overlay(port)
+        port=openPort(context);port.requireProtectedPersistence();overlay(port)
         repository=SqlCallRepository(port,OWNER)
         if(port.needs(SCOPE_STEP)) { repository.initializeLocalScope();port.markDone(SCOPE_STEP) }
         val privateContext=object:ContextWrapper(context) { override fun getNoBackupFilesDir()=File(super.getNoBackupFilesDir(),"local-recordings-v2").apply { mkdirs() } }
