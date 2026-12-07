@@ -343,12 +343,19 @@ async function start() {
   keys = await loadKeys();
   await showKey();
   showPersisted();
-  if (!keys || !getToken()) { $("head").textContent = keys ? "우편함 토큰이 필요해요." : "이 브라우저에는 확인용 키가 없어요."; show("setup"); return; }
+  if (!keys || !getToken()) {
+    $("head").textContent = keys ? "우편함 토큰이 필요해요." : "이 브라우저에는 확인용 키가 없어요.";
+    // Opened with a token but no key (12/7): the record shows it (keyState 0), so "never opened" and "opened, key gone" differ.
+    if (getToken()) noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.keyState = keyNow; });
+    show("setup"); return;
+  }
   $("head").textContent = "확인 요청을 불러오는 중…";
   try {
     queue = await listClips();
     failedHere = 0;
-    noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.listed = queue.length; o.lastFailed = 0; });
+    noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.listed = queue.length; o.lastFailed = 0;
+      // keyState: 0 no key in this browser, 1 the app's registered key, 2 not registered yet, 3 an old key (crypto.js).
+      o.keyState = keyNow; });
     $("head").textContent = queue.length ? `확인할 것 ${queue.length}건` : "확인할 것이 없어요";
     readJson(OUTCOMES).then(({ data }) => data && showScores(aggregate(data.outcomes || [], Date.now()))).catch(() => {});
     await next();
