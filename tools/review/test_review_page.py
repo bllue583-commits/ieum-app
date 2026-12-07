@@ -44,7 +44,7 @@ class ReviewPageTest(unittest.TestCase):
         page = open(os.path.join(DOCS, "index.html"), encoding="utf-8").read()
         box = page[page.index('<div id="iosTabBox"'):]
         box = box[:box.index("</div>")]
-        for words in ("Safari로 열기", "홈 화면에 추가", "웹 앱으로 열기"):
+        for words in ("Safari로 열기", "홈 화면에 추가", "웹 앱으로 열기", "주소창 오른쪽의 <b>⋯</b> → <b>공유</b>", "옛 iOS", "Safari가 아니에요"):
             self.assertIn(words, box)
 
 

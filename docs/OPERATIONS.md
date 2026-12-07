@@ -321,6 +321,7 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 ### 확인 요청 (DESIGN_V8 10절 — 관리자가 듣고 고친다)
 
 - 켜기: `ops/review-key.pub`(관리자 브라우저의 공개 키)가 빌드에 들어간 뒤 `ops/inbox-config.json`의 `review.on`을 true로. 끄면 폰이 우편함의 녹음·답과 `review` 브랜치를 모두 지운다.
+- 키(12/7, v5.2부터): 관리자 아이폰의 홈 화면 앱(Safari → 홈 화면에 추가한 `이음 확인` 아이콘)에서 만든 키, 지문 `5124efc8`. Safari 탭과 저장소가 따로이고 7일 삭제 규칙 밖이다. 아이콘을 지우면 키도 지워진다. 12/5의 PC 브라우저 키(`3c60ce94`)는 `docs/review/registered.js`의 `old`로 옮겼다. 키를 바꿀 때는 `ops/review-key.pub`과 `registered.js`를 같은 커밋에서 바꾼다(`tools/review/test_review_key_print.py`).
 - 페이지: `https://bllue583-commits.github.io/ieum-app/review/`. 개인 키는 그 브라우저에만 있다. 브라우저 데이터를 지우면 새 키 → 새 빌드가 필요하다(기다리던 녹음은 7일 뒤 폰이 지운다).
 - 하트비트 `review{on,keyed,sent,random,answered,applied,expired,live,failed,lastCode}`와 `status/review.json{on,pending,oldestH}`는 숫자만이다. 루틴과 Claude는 `review` 브랜치를 열지 않는다.
 - 점수: `review/outcomes.json`(숫자만) → `status/gold-transcript.json`, `status/gold-commit.json`(무작위 통화만).
@@ -453,7 +454,10 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 ## 봉인 형식 2 (v5.2, DESIGN_V8 13)
 - 켜기: `ops/inbox-config.json`에 `"db": {"format": 2}`. 끄기: 명시적으로 `1`(다음 쓰기부터 형식 1). 통화 저장소만 해당.
   `db` 블록을 지우거나 설정 파일이 없어도 **끄기가 아니다**(저장된 형식 유지).
-- 하트비트 `dbFormat{want,last,opened,plainBytes,proved,mismatches,errors,proofMs,oneBytes,oneAtMs}`(횟수는 프로세스를 넘어 누적).
-  `want:2`인데 `last:1`이면 이 빌드가 증명에 실패해 형식 1로 쓰는 중이다. 절감 바이트 = `oneBytes − plainBytes`.
+- 하트비트 `dbFormat{want,last,opened,plainBytes,proved,mismatches,errors,forced,proofMs,oneBytes,oneLeanBytes,oneAtMs}`(`proved`·`mismatches`·
+  `errors`·`forced`는 프로세스를 넘어 누적).
+  `want:2`인데 `last:1`이면 이 빌드가 증명에 실패해 형식 1로 쓰는 중이다. `forced`는 형식 1이 16MiB를 넘어 형식 2로 대신 쓴 횟수(DESIGN_V8 13-6 P6):
+  0보다 크면 선을 넘은 것이고 `format: 1`은 효과가 없다. `oneBytes`(형식 1이면 몇 바이트)와 `oneLeanBytes`(같은 순간의 형식 2 바이트)는 형식 2로
+  쓰는 동안 하루 한 번 함께 잰다. 절감 바이트 = `oneBytes − oneLeanBytes`. 스위치 전(형식 1로 쓰는 동안)에는 둘 다 null이다.
 - **형식 2를 한 번이라도 켠 뒤로는 v5.2 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 형식 2 파일을 못 열어 DB가 막힌다).
 - `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시, `빌드:시도 횟수`)는 내용 없는 작은 파일이다. 같은 빌드에서 두 번 실패하면 그 빌드는 형식 1, 새 빌드는 다시 증명한다.

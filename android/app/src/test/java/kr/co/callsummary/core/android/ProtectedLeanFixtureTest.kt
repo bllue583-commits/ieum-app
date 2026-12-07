@@ -52,6 +52,31 @@ class ProtectedLeanFixtureTest {
         } finally { db.close() }
     }
 
+    /** Design v5.2 10절: extreme values, written by hand the same way (never made by the writer, so a reader change shows).
+     * Long's ends, a float near the top and minus zero, an empty blob, text written with \u escapes (and an escaped '/'), an
+     * emoji as an escaped surrogate pair and as raw UTF-8, a null, and a table with no rows. */
+    private val extremes="""{"format":2,"objects":[""" +
+        """{"type":"table","name":"e","sql":"CREATE TABLE e(id INTEGER PRIMARY KEY,v)"},""" +
+        """{"type":"table","name":"x","sql":"CREATE TABLE x(k TEXT)"}],""" +
+        """"tables":[{"name":"e","columns":["__eum_rowid__","id","v"],"rows":[""" +
+        """[1,1,-9223372036854775808],[2,2,9223372036854775807],[3,3,{"f":1.0E300}],[4,4,{"f":-0.0}],[5,5,{"b":""}],""" +
+        """[6,6,"\u0041\u00e9\ud55c\/\u005c"],[7,7,"\ud83d\ude00"],[8,8,"😀"],[9,9,null]]},""" +
+        """{"name":"x","columns":["__eum_rowid__","k"],"rows":[]}]}"""
+
+    @Test fun theExtremeValuesFixtureRestoresEveryRowTypeAndValue() {
+        val db=ProtectedDatabase.restoreCopy(extremes.toByteArray(Charsets.UTF_8))
+        try {
+            val got=rows(db,"SELECT rowid,v,typeof(v),length(CAST(v AS BLOB)) FROM e ORDER BY rowid")
+            assertEquals(listOf(listOf(1L,Long.MIN_VALUE,"integer"),listOf(2L,Long.MAX_VALUE,"integer"),listOf(3L,1.0E300,"real")),got.take(3).map { it.take(3) })
+            assertEquals("real",got[3][2]);assertTrue("minus zero is zero: ${got[3][1]}",(got[3][1] as Double)==0.0)
+            assertEquals(listOf(
+                listOf(5L,listOf<Byte>(),"blob",0L),listOf(6L,"Aé한/\\","text",8L),listOf(7L,"😀","text",4L),listOf(8L,"😀","text",4L),listOf(9L,null,"null",null)),got.drop(4))
+            assertEquals(2,(got[6][1] as String).length)
+            assertEquals(listOf(listOf("x",0L)),rows(db,"SELECT name,(SELECT count(*) FROM x) FROM sqlite_master WHERE name='x'"))
+            assertTrue("the extremes are a lean file the proof accepts",ProtectedDatabase.roundTrips(leanOf(db)))
+        } finally { db.close() }
+    }
+
     /** The same fixture's rows through a store's own lean writer (format 2 again), for the proof above. */
     private fun leanOf(db:android.database.sqlite.SQLiteDatabase):ByteArray {
         val m=ProtectedDatabase::class.java.getDeclaredMethod("snapshotLean",android.database.sqlite.SQLiteDatabase::class.java);m.isAccessible=true

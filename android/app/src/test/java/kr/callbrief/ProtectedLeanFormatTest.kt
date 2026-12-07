@@ -1,6 +1,7 @@
 package kr.callbrief
 
 import android.content.Context
+import kr.co.callsummary.core.CoreException
 import kr.co.callsummary.core.android.AndroidSqlPort
 import kr.co.callsummary.core.android.ProtectedDatabase
 import org.junit.*
@@ -119,5 +120,56 @@ class ProtectedLeanFormatTest : ProtectedTextHostTestBase() {
         port().use { assertEquals(2,st.opened);assertTrue(st.plainBytes>0) }
         lean(false);port().use { it.execute("INSERT INTO v(id,t) VALUES(9992,'t')");assertEquals(1,st.last) }
         port().use { assertEquals(1,st.opened) }
+    }
+
+    /** Real data over the line (no test seam): 9 rows of 1,000,000 '/' are about 9 MB in format 2 and 18 MB in format 1,
+     * which writes each '/' as "\/" (13-1). Over the 16 MiB line in format 1 only. One transaction: one seal. */
+    private val slashes="/".repeat(1_000_000)
+    private fun overTheLine(p:AndroidSqlPort)=p.transaction { repeat(9) { i -> p.execute("INSERT INTO v(id,t) VALUES(?,?)",20_000+i,slashes) } }
+    private fun refused(f:()->Unit) { try { f();fail("over the line in format 1 was written") } catch(e:CoreException) { assertEquals(ProtectedDatabase.CAPACITY_CODE,e.code) } }
+    private fun withoutId(rows:List<Map<String,Any?>>,id:Long)=rows.filter { (it["id"] as Number).toLong()!=id }
+
+    /** Design v5.2 P6: past the line, a fall-back to format 1 of a store read as (or last written as) format 2 writes format 2. */
+    @Test fun L8OverTheLineInFormatOneAStoreReadAsFormatTwoWritesFormatTwo()=io{
+        lean(true,"host8");port().use { fill(it);overTheLine(it) };assertEquals(2,st.last)
+        val before=port().use { dump(it) };assertEquals(9,before.count { it["t"]==slashes })
+        // The next process is told to write format 1 (explicit format 1; a dead proof, a lean error or no settings go the same way).
+        lean(false,"host8");val forced=st.forced
+        port().use { p -> assertEquals(2,st.opened);st.last=0
+            p.execute("INSERT INTO v(id,t) VALUES(30000,'after')");assertEquals(2,st.last);assertEquals(forced+1,st.forced)
+            // The same process after its own format-2 write (last 2), with the open format not known: format 2 again.
+            st.opened=0;p.execute("INSERT INTO v(id,t) VALUES(30001,'again')");assertEquals(2,st.last);assertEquals(forced+2,st.forced) }
+        port().use { p -> assertEquals(2,st.opened);val after=dump(p)
+            assertEquals(before,withoutId(withoutId(after,30000L),30001L));assertEquals(before.size+2,after.size)
+            assertEquals("after",p.query("SELECT t FROM v WHERE id=30000").single()["t"]) }
+    }
+
+    /** P6 and its marker: a round trip that did not match is kept as "<build>:mismatch"; a later process of that build reads it as
+     * all tries used and refuses a write over the line (better stopped than changed values); another build proves afresh. */
+    @Test fun L9AMismatchOfThisBuildRefusesOverTheLineAndANewBuildProvesAgain()=io{
+        assertEquals(2,ProtectedDatabase.proofTries("host9:mismatch","host9"));assertEquals(0,ProtectedDatabase.proofTries("host9:mismatch","host10"))
+        lean(true,"host9");port().use { fill(it);overTheLine(it) };assertEquals(2,st.last)
+        val before=port().use { dump(it) }
+        val marker=File(sealed.path+".lean-proof");marker.writeText("host10:mismatch")
+        val forced=st.forced;val e=st.errors;val m=st.mismatches;val proved=st.proved
+        lean(true,"host10")
+        port().use { p -> assertEquals(2,st.opened);refused { p.execute("INSERT INTO v(id,t) VALUES(30002,'x')") } }
+        assertEquals(e+1,st.errors);assertEquals(m,st.mismatches);assertEquals(forced,st.forced);assertEquals("host10:mismatch",marker.readText())
+        lean(false,"host10")
+        port().use { p -> st.last=0;refused { p.execute("INSERT INTO v(id,t) VALUES(30003,'x')") } }
+        assertEquals(forced,st.forced);assertEquals(before,port().use { dump(it) })
+        // Another build: the marker is not its own. Format 1 asked: forced to format 2; format 2 asked: proved afresh.
+        lean(false,"host11");port().use { p -> st.last=0;p.execute("INSERT INTO v(id,t) VALUES(30004,'y')") };assertEquals(forced+1,st.forced);assertEquals(2,st.last)
+        lean(true,"host11");port().use { it.execute("INSERT INTO v(id,t) VALUES(30005,'z')") }
+        assertEquals(proved+1,st.proved);assertEquals(2,st.last);assertFalse(marker.exists())
+        assertEquals(before.size+2,port().use { dump(it) }.size)
+    }
+
+    /** P6 leaves a store never format 2 in this process as it was: format 1 over the line is refused. */
+    @Test fun L10AStoreNotFormatTwoInThisProcessIsRefusedAsBefore()=io{
+        lean(false,"host12");port().use { fill(it) }
+        val before=port().use { dump(it) };val forced=st.forced
+        port().use { p -> assertEquals(1,st.opened);assertEquals(1,st.last);refused { overTheLine(p) } }
+        assertEquals(forced,st.forced);assertEquals(before,port().use { dump(it) })
     }
 }
