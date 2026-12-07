@@ -28,6 +28,25 @@ class ReviewPageTest(unittest.TestCase):
             "default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "connect-src https://api.github.com",
             "media-src blob:", "img-src 'self' data:", "manifest-src 'self'", "form-action 'none'", "base-uri 'none'"]))
 
+    def test_keys_are_added_never_overwritten(self):
+        app = open(os.path.join(DOCS, "app.js"), encoding="utf-8").read()
+        self.assertRegex(app, r'const saveKeys = pair => idb\("readwrite", s => s\.add\(pair, "pair"\)\)')
+
+    def test_unregistered_key_waits_without_opening_clips(self):
+        app = open(os.path.join(DOCS, "app.js"), encoding="utf-8").read()
+        body = app[app.index("async function start()"):]
+        gate = body.index("if (keyNow !== KEY_REGISTERED)")
+        self.assertLess(gate, body.index("listClips") if "listClips" in body else len(body))
+        self.assertIn("등록을 기다리는 중이에요. 정상이에요.", body[gate:gate + 400])
+        self.assertIn("await checkToken()", body[gate:gate + 400])
+
+    def test_iphone_steps_cover_in_app_browsers_and_old_icons(self):
+        page = open(os.path.join(DOCS, "index.html"), encoding="utf-8").read()
+        box = page[page.index('<div id="iosTabBox"'):]
+        box = box[:box.index("</div>")]
+        for words in ("Safari로 열기", "홈 화면에 추가", "웹 앱으로 열기"):
+            self.assertIn(words, box)
+
 
 if __name__ == "__main__":
     unittest.main()
