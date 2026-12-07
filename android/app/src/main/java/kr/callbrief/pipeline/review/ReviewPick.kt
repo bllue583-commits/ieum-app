@@ -131,20 +131,6 @@ internal object ReviewPick {
         else -> null
     }
 
-    /** v5.2's day rule, kept until the queue of v5.3 bundle 4 replaces it (same behaviour: at most three flagged lines a call). */
-    fun day(calls:List<Call>,sent:Set<String>,total:Int,randomCount:Int,random:java.util.Random):List<Item> {
-        val out=ArrayList<Item>()
-        val wholePool=calls.filter { wholeEligible(it) }.map { Item(Kind.WHOLE,it,-1,null) }.filter { it.key !in sent }.toMutableList()
-        repeat(randomCount.coerceAtMost(total)) { if(wholePool.isNotEmpty()) out+=wholePool.removeAt(random.nextInt(wholePool.size)) }
-        val taken=out.map { it.call.key }.toSet()
-        for(c in calls.sortedByDescending { it.atMs }) {
-            if(out.size>=total) break
-            if(c.key in taken) continue
-            for(i in flagged(c).take(3)) { if(out.size>=total) break;if(i.key !in sent) out+=i }
-        }
-        return out
-    }
-
     /** "heard" names of the analysis' corrected mark (JSON text: [{"heard","written"}]). */
     fun heard(corrected:String?):List<String> = runCatching { val a=JSONArray(corrected ?: return emptyList())
         (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("heard")?.trim()?.takeIf { s -> s.length>=2 } } }.getOrDefault(emptyList())

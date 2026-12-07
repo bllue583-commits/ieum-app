@@ -1,0 +1,180 @@
+package kr.callbrief.pipeline.review
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+
+/** v5.3 bundle 4 (design v5.3 3 A7/A1 and 10): the sample's own record. Pure functions over one JSON object, so the host
+ * tests pin the rules; [ReviewFiles] keeps it in an app-only file (never the settings, which are sealed and rewritten whole,
+ * and never the call store: the format-2 watch forbids new tables, roadmap 9 rule 8). Hashes and numbers only.
+ *
+ * Shape: `{v, items:[{h, c, kind: whole|flag, r: reason code, line, pi, st, why?, day, atMs, tq, tEnd?}], thrown:{c: ms},
+ * pop:{day, eligible:[c], thrown, late, …}, pop1: yesterday's pop, tot:{…}, pubSig}`.
+ *  - **items** is the ledger (`status/review-ledger.json` in the mailbox) and, through the items still `queued`, the queue.
+ *    `st`: queued → thinned | sent → answered | expired (why: textGone, age, noAnswer) | clipFail (why: a code).
+ *  - **thrown** is the "coins thrown" mark per call hash: a call gets its coins once, whatever happens to its result later.
+ *  - **pop** counts the day (KST): `eligible` = the calls that entered the population today (the check: `thrown` must equal
+ *    it; more means a call got its coins twice), `late` = calls first seen too old to throw on (they would expire at once).
+ * Item hash `h` = [Review.hash] of the item key, `c` = of the call key (SHA-256, first 24 hex). */
+internal object ReviewLedger {
+    const val PATH="status/review-ledger.json"
+    const val SCHEMA="ieum.review.ledger.v1"
+    /** A call first seen older than this is not thrown on: its words go 3 days after the result when the store is 60 % full,
+     * so an item drawn from it would expire at once (design 3 A7-누구: "늦게 도착한 옛 묶음에는 던지지 않는다"). */
+    const val THROW_MAX_AGE_MS=3*86_400_000L
+    /** Items whose story is over stay this long (the mailbox's git history keeps every older version). */
+    const val KEEP_DONE_MS=45*86_400_000L
+    /** Thrown marks outlive the calls the sweep can see ([Review.KEEP_MS], 7 days). */
+    const val THROWN_KEEP_MS=9*86_400_000L
+    const val WHOLE="whole"
+    const val FLAG="flag"
+    val SKIPS=listOf("skipUnplugged","skipCall","skipBusy")
+    private val COUNTS=listOf("selected","thinned","sent","answered","expired","clipFail")
+    private val KST:ZoneId=ZoneId.of("Asia/Seoul")
+
+    fun hash(key:String)=java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
+    /** The KST day as a number (20261207): the ledger and the heartbeat carry numbers. */
+    fun dayOf(ms:Long):Int = Instant.ofEpochMilli(ms).atZone(KST).toLocalDate().let { it.year*10000+it.monthValue*100+it.dayOfMonth }
+
+    fun parse(text:String?):JSONObject = runCatching { JSONObject(text ?: "") }.getOrNull()?.takeIf { it.optInt("v")==1 } ?: fresh()
+    fun fresh():JSONObject = JSONObject().put("v",1).put("items",JSONArray()).put("thrown",JSONObject()).put("tot",JSONObject())
+    fun items(s:JSONObject):List<JSONObject> = s.optJSONArray("items")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
+    fun queued(s:JSONObject)=items(s).filter { it.optString("st")=="queued" }
+    private fun setItems(s:JSONObject,l:List<JSONObject>) { s.put("items",JSONArray(l)) }
+    private fun thrown(s:JSONObject)=s.optJSONObject("thrown") ?: JSONObject().also { s.put("thrown",it) }
+    private fun inc(o:JSONObject,k:String,n:Int=1) { if(n!=0) o.put(k,o.optInt(k,0)+n) }
+
+    /** Today's counts (a new day moves the old ones to `pop1`). */
+    fun pop(s:JSONObject,now:Long):JSONObject {
+        val d=dayOf(now)
+        val p=s.optJSONObject("pop")
+        if(p!=null && p.optInt("day")==d) return p
+        if(p!=null) { p.put("eligibleN",p.optJSONArray("eligible")?.length() ?: 0);p.remove("eligible");s.put("pop1",p) }
+        return JSONObject().put("day",d).put("eligible",JSONArray()).also { s.put("pop",it) }
+    }
+    private fun tot(s:JSONObject)=s.optJSONObject("tot") ?: JSONObject().also { s.put("tot",it) }
+    /** One count, for the day and in total, under the item's kind. */
+    private fun count(s:JSONObject,now:Long,kind:String,what:String,n:Int=1) {
+        if(n==0) return
+        inc(pop(s,now),what,n)
+        val t=tot(s);val k=t.optJSONObject(kind) ?: JSONObject().also { t.put(kind,it) };inc(k,what,n)
+    }
+    private fun end(s:JSONObject,now:Long,e:JSONObject,st:String,why:String?=null) {
+        e.put("st",st).put("tEnd",now);if(why!=null) e.put("why",why) else e.remove("why")
+        count(s,now,e.optString("kind"),st)
+    }
+
+    /** The hourly sweep's coins. [calls]: the population right now ([Review.calls]: analyzed work calls of the last 7 days with
+     * their recording and their words); each call not thrown on yet gets [ReviewPick.coins] once, if it is not older than
+     * [THROW_MAX_AGE_MS] (else it is marked and counted `late`). Returns the items drawn. */
+    fun throwCoins(s:JSONObject,calls:List<ReviewPick.Call>,now:Long,w:Double,q:Double,random:java.util.Random):List<ReviewPick.Item> {
+        val marks=thrown(s);val p=pop(s,now);val today=dayOf(now)
+        val elig=p.optJSONArray("eligible") ?: JSONArray().also { p.put("eligible",it) }
+        val seen=(0 until elig.length()).map { elig.optString(it) }.toMutableSet()
+        val out=ArrayList<ReviewPick.Item>()
+        val list=items(s).toMutableList()
+        for(c in calls) {
+            val ch=hash(c.key)
+            if(marks.has(ch)) {
+                continue // its coins were thrown before (and counted in that day's population)
+            }
+            if(now-c.atMs>THROW_MAX_AGE_MS) { marks.put(ch,-now);inc(p,"late");inc(tot(s),"late");continue }
+            if(ch !in seen) { seen+=ch;elig.put(ch) }
+            val drawn=ReviewPick.coins(c,w,q,random)
+            marks.put(ch,now);inc(p,"thrown");inc(tot(s),"thrown")
+            for(i in drawn) {
+                val kind=if(i.random) WHOLE else FLAG
+                list+=JSONObject().put("h",hash(i.key)).put("c",ch).put("kind",kind).put("r",i.kind.code).put("line",i.line).put("pi",i.pi)
+                    .put("st","queued").put("day",today).put("atMs",c.atMs).put("tq",now)
+                count(s,now,kind,"selected")
+            }
+            out+=drawn
+        }
+        setItems(s,list)
+        return out
+    }
+
+    /** Waiting items that can no longer be sent: `expired` with the reason ([ReviewPick.expiry]). [available]: call hashes
+     * that may be sent now. Returns how many. */
+    fun expire(s:JSONObject,available:Set<String>,now:Long,keepMs:Long=Review.KEEP_MS):Int {
+        var n=0
+        for(e in queued(s)) {
+            val why=ReviewPick.expiry(e.optLong("atMs"),now,e.optString("c") in available,keepMs) ?: continue
+            end(s,now,e,"expired",why);n++
+        }
+        return n
+    }
+
+    /** Before a run sends: [ReviewPick.thin] on the queue against [left], the day's share still unsent. The kept items' pi is
+     * multiplied by their share; the others are `thinned`. Returns the queue to send, whole calls first, then newest. */
+    fun thin(s:JSONObject,left:Int,now:Long,random:java.util.Random):List<JSONObject> {
+        val q=queued(s)
+        val t=ReviewPick.thin(q,{ it.optString("kind")==WHOLE },left,random)
+        for((e,share) in t.keep) if(share!=1.0) e.put("pi",e.optDouble("pi")*share)
+        for(e in t.dropped) end(s,now,e,"thinned")
+        return t.keep.map { it.first }.sortedWith(compareBy<JSONObject> { if(it.optString("kind")==WHOLE) 0 else 1 }.thenByDescending { it.optLong("atMs") })
+    }
+
+    private fun byH(s:JSONObject,h:String)=items(s).lastOrNull { it.optString("h")==h }
+    fun sent(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="queued" }?.let { end(s,now,it,"sent") } }
+    fun clipFail(s:JSONObject,h:String,now:Long,code:String) { byH(s,h)?.takeIf { it.optString("st")=="queued" }?.let { end(s,now,it,"clipFail",code) } }
+    fun answered(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="sent" }?.let { end(s,now,it,"answered") } }
+    /** A sent clip taken down unanswered ([Review.KEEP_MS] after it went up). */
+    fun noAnswer(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="sent" }?.let { end(s,now,it,"expired","noAnswer") } }
+    /** Why a run stopped before its queue was empty (one of [SKIPS]). */
+    fun skip(s:JSONObject,now:Long,why:String) { require(why in SKIPS);inc(pop(s,now),why);inc(tot(s),why) }
+
+    /** Old marks and finished items go; queued ones stay until they are sent or expire. */
+    fun prune(s:JSONObject,now:Long) {
+        setItems(s,items(s).filter { it.optString("st")=="queued" || now-it.optLong("tEnd",it.optLong("tq",now))<KEEP_DONE_MS })
+        val m=thrown(s)
+        for(k in m.keys().asSequence().toList()) if(now-Math.abs(m.optLong(k))>=THROWN_KEEP_MS) m.remove(k)
+    }
+
+    /** `status/review-ledger.json`: every item drawn, with its pi and what became of it. Hashes, codes and numbers only. */
+    fun published(s:JSONObject,now:Long):JSONObject = JSONObject().put("schema",SCHEMA).put("atMs",now)
+        .put("note","뽑힌 확인 요청마다 뽑힐 확률(pi)과 상태. 해시와 숫자만.")
+        .put("items",JSONArray().apply { for(e in items(s)) put(JSONObject().put("h",e.optString("h")).put("c",e.optString("c")).put("kind",e.optString("kind"))
+            .put("r",e.optString("r")).put("pi",e.optDouble("pi")).put("st",e.optString("st")).put("why",e.optString("why").takeIf { e.has("why") } ?: JSONObject.NULL)
+            .put("day",e.optInt("day"))) })
+    /** The published text's signature without the time: the sweep uploads only when it changed. */
+    fun signature(s:JSONObject):String = hash(published(s,0).toString())
+
+    /** The heartbeat's part: `metaV`, `pop` (today) and `pop1` (yesterday) without the hash list, `k` the totals by kind,
+     * `thrown`, `late`, the stop reasons, and `queued`. Numbers only. */
+    fun heartbeat(s:JSONObject?):JSONObject {
+        val o=JSONObject().put("metaV",Review.META_V)
+        s ?: return o
+        fun day(p:JSONObject?)=p?.let { JSONObject().put("day",it.optInt("day")).put("eligible",it.optJSONArray("eligible")?.length() ?: it.optInt("eligibleN",0))
+            .apply { for(k in listOf("thrown","late")+COUNTS+SKIPS) put(k,it.optInt(k,0)) } }
+        s.optJSONObject("pop")?.let { o.put("pop",day(it)) }
+        s.optJSONObject("pop1")?.let { o.put("pop1",day(it)) }
+        val t=s.optJSONObject("tot") ?: JSONObject()
+        o.put("k",JSONObject().apply { for(kind in listOf(WHOLE,FLAG)) put(kind,JSONObject().apply { val k=t.optJSONObject(kind);for(c in COUNTS) put(c,k?.optInt(c,0) ?: 0) }) })
+        o.put("thrown",t.optInt("thrown",0)).put("late",t.optInt("late",0))
+        for(k in SKIPS) o.put(k,t.optInt(k,0))
+        o.put("queued",queued(s).size)
+        return o
+    }
+}
+
+/** The app-only file of [ReviewLedger] (no backup). One lock for the process: the hourly sweep and [ReviewWork] both edit it.
+ * Written to a temporary file and renamed, so a crash leaves the old or the new state, never half of one. */
+internal object ReviewFiles {
+    const val NAME="review-ledger.json"
+    private val LOCK=Any()
+    fun file(dir:File)=File(dir,NAME)
+    fun read(dir:File):JSONObject? = synchronized(LOCK) { file(dir).takeIf { it.isFile }?.let { ReviewLedger.parse(runCatching { it.readText() }.getOrNull()) } }
+    fun <T> edit(dir:File,f:(JSONObject)->T):T = synchronized(LOCK) {
+        val target=file(dir)
+        val s=ReviewLedger.parse(if(target.isFile) runCatching { target.readText() }.getOrNull() else null)
+        val out=f(s)
+        dir.mkdirs()
+        val tmp=File(dir,"$NAME.tmp")
+        tmp.writeText(s.toString())
+        if(!tmp.renameTo(target)) { target.delete();if(!tmp.renameTo(target)) throw java.io.IOException("REVIEW_LEDGER_WRITE") }
+        out
+    }
+}

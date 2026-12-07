@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import unittest
 
 import config_check as cc
@@ -101,6 +102,17 @@ class ConfigCheckTest(unittest.TestCase):
                     {"on": True, "randomShare": 1.5}, {"on": True, "randomShare": True}, {"on": True, "every": 3}):
             self.assertTrue(cc.problems({"review": bad}), bad)
         self.assertTrue(cc.problems({"review": True}))
+        # v5.3: the coins take only the phone's sets (the same lists as ReviewPick.kt, read from the source).
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "android", "app", "src", "main", "java", "kr",
+                                "callbrief", "pipeline", "review", "ReviewPick.kt"), encoding="utf-8").read()
+        for name, mine in (("FLAG_Q", cc.FLAG_Q), ("WHOLE_W", cc.WHOLE_W)):
+            m = re.search(r"val %s=listOf\(([^)]*)\)" % name, src)
+            self.assertEqual(tuple(float(x) for x in m.group(1).split(",")), mine, name)
+        self.assertEqual(cc.problems({"review": {"on": True, "flagQ": 0.2, "wholeW": 0.05}}), [])
+        self.assertEqual(cc.problems({"review": {"on": True, "flagQ": 0.5, "wholeW": 0.2}}), [])
+        for bad in ({"on": True, "flagQ": 0.25}, {"on": True, "wholeW": 0.5}, {"on": True, "flagQ": "0.2"},
+                    {"on": True, "wholeW": True}, {"on": True, "flagQ": None}):
+            self.assertTrue(cc.problems({"review": bad}), bad)
 
     def test_the_db_format(self):
         for ok in (1, 2):

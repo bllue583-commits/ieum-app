@@ -127,27 +127,24 @@ class ReviewPickTest {
         assertEquals(null,ReviewPick.expiry(0,3*day,true,7*day))
     }
 
-    @Test fun drawsWholeShortCallsFirstThenFlags() {
-        val calls=listOf(call("long",3,ms=600_000,tasks=listOf(task("견적서는 금요일까지",owner="unknown"))),
-            call("short1",2,ms=90_000,tasks=listOf(task("철근 D13 이 톤",tentative=true))),call("short2",1,ms=120_000))
-        val day=ReviewPick.day(calls,emptySet(),total=3,randomCount=1,random=java.util.Random(7))
-        assertEquals(1,day.count { it.random })
-        val whole=day.first { it.random }
-        assertTrue(whole.call.key in setOf("short1","short2"))
-        // The call drawn whole is not asked again line by line.
-        assertFalse(day.any { !it.random && it.call.key==whole.call.key })
-        assertTrue(day.any { it.call.key=="long" && it.kind==ReviewPick.Kind.OWNER })
-        // Sent items are not asked twice; nothing left gives nothing.
-        val again=ReviewPick.day(calls,day.map { it.key }.toSet()+setOf("short1#whole","short2#whole","short1#1"),3,1,java.util.Random(7))
-        assertTrue(again.none { it.key in day.map { d -> d.key } })
-    }
-
-    @Test fun randomShareIsAtLeastOneWhileOn() {
-        assertEquals(1,ReviewConfig(on=true,perDay=6,randomShare=0.2).randomPerDay)
-        assertEquals(2,ReviewConfig(on=true,perDay=10,randomShare=0.2).randomPerDay)
-        assertEquals(0,ReviewConfig(on=false).randomPerDay)
+    /** v5.3 (roadmap 9 rule 4): no file or no block keeps the switch as it is; the new keys take only their sets' values. */
+    @Test fun configKeepsWhatTheFileDoesNotSay() {
         assertEquals(ReviewConfig(),ReviewConfig.parse(JSONObject().put("on","true")).copy(present=false))
         assertTrue(ReviewConfig.parse(JSONObject().put("on",true).put("perDay",99)).let { it.on && it.perDay==20 })
+        val on=ReviewConfig(on=true,present=true,flagQ=0.3,wholeW=0.1)
+        assertEquals(on,ReviewConfig.parse(JSONObject().put("on",true),on))
+        assertEquals(on.copy(flagQ=0.5),ReviewConfig.parse(JSONObject().put("on",true).put("flagQ",0.5).put("wholeW",0.07),on))
+        assertEquals(on,ReviewConfig.parse(JSONObject().put("on",true).put("flagQ","0.5").put("wholeW",true),on))
+        assertEquals(ReviewPick.DEFAULT_Q to ReviewPick.DEFAULT_W,ReviewConfig().let { it.flagQ to it.wholeW })
+        assertEquals(on,ReviewConfig.parse(on.toJson()))
+        val app=RuntimeEnvironment.getApplication() as Context
+        val settings=SecureSettings(app)
+        settings.update { it.put(ReviewConfig.KEY,on.toJson().toString()) }
+        for(text in listOf(null,"{oops","{}","""{"bench":{"on":false}}""")) { ReviewConfig.apply(settings,text);assertEquals(on,ReviewConfig.stored(settings.snapshot())) }
+        ReviewConfig.apply(settings,"""{"review":{"on":true,"flagQ":0.05}}""")
+        assertEquals(on.copy(flagQ=0.05),ReviewConfig.stored(settings.snapshot()))
+        ReviewConfig.apply(settings,"""{"review":{"on":false}}""")
+        assertFalse(ReviewConfig.stored(settings.snapshot()).on)
     }
 
     @Test fun answersBecomeEffects() {
@@ -216,7 +213,8 @@ class ReviewPickTest {
         val applied=ArrayList<Review.Effect>()
         val key=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public
         var queued=0
-        Review.onHeartbeat(app,null,now,hub={ hub },queue={ queued++ },apply={ applied+=it;true },key={ key })
+        Review.onHeartbeat(app,null,now,hub={ hub },queue={ queued++ },apply={ applied+=it;true },key={ key },population={ emptyList() },
+            dir=java.nio.file.Files.createTempDirectory("rv").toFile())
         assertEquals(listOf("w9"),applied.map { it.itemId })
         assertTrue(hub.files.isEmpty())
         assertFalse(hub.branch) // nothing waits: the branch goes

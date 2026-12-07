@@ -36,23 +36,31 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** 확인 요청 switch, from the mailbox's app/config.json `review` block (ops/inbox-config.json → inbox-config workflow).
- * Off unless `on` is the JSON value true. Nothing is sent without a reviewer key built into the app ([Review.reviewerKey]). */
-internal data class ReviewConfig(val on:Boolean=false,val perDay:Int=DEFAULT_PER_DAY,val randomShare:Double=DEFAULT_RANDOM_SHARE,val present:Boolean=false) {
-    /** Whole random calls a day: the user's choice (12/4) "확인 필요 구간 + 무작위 20%", at least one while on. */
-    val randomPerDay get()=if(!on) 0 else Math.round(perDay*randomShare).toInt().coerceIn(1,perDay)
-    fun toJson():JSONObject=JSONObject().put("on",on).put("perDay",perDay).put("randomShare",randomShare).put("present",present)
+ * Off unless `on` is the JSON value true. Nothing is sent without a reviewer key built into the app ([Review.reviewerKey]).
+ *
+ * v5.3 (design 10, roadmap 9 rule 4): a missing file or a missing `review` block changes **nothing** (it used to mean off).
+ * New keys `flagQ` (each flagged line's coin) and `wholeW` (a short call's whole coin) take only the values in
+ * [ReviewPick.FLAG_Q] and [ReviewPick.WHOLE_W]; missing or anything else keeps the current value. `randomShare` is not read
+ * any more (the whole calls are a coin now, not a share of the day). */
+internal data class ReviewConfig(val on:Boolean=false,val perDay:Int=DEFAULT_PER_DAY,val present:Boolean=false,
+                                 val flagQ:Double=ReviewPick.DEFAULT_Q,val wholeW:Double=ReviewPick.DEFAULT_W) {
+    fun toJson():JSONObject=JSONObject().put("on",on).put("perDay",perDay).put("present",present).put("flagQ",flagQ).put("wholeW",wholeW)
     companion object {
         const val KEY="reviewConfig"
         const val DEFAULT_PER_DAY=6
-        const val DEFAULT_RANDOM_SHARE=0.2
-        fun parse(o:JSONObject?):ReviewConfig { o ?: return ReviewConfig()
-            return ReviewConfig(o.opt("on")==true,o.optInt("perDay",DEFAULT_PER_DAY).coerceIn(1,20),
-                o.optDouble("randomShare",DEFAULT_RANDOM_SHARE).takeIf { it.isFinite() }?.coerceIn(0.0,1.0) ?: DEFAULT_RANDOM_SHARE,o.optBoolean("present",true)) }
+        private fun inSet(o:JSONObject,k:String,set:List<Double>,keep:Double):Double =
+            (o.opt(k) as? Number)?.toDouble()?.let { v -> set.firstOrNull { Math.abs(it-v)<1e-9 } } ?: keep
+        /** [prev]: the value kept where the block says nothing valid about a new key. */
+        fun parse(o:JSONObject?,prev:ReviewConfig=ReviewConfig()):ReviewConfig { o ?: return ReviewConfig()
+            return ReviewConfig(o.opt("on")==true,o.optInt("perDay",DEFAULT_PER_DAY).coerceIn(1,20),o.optBoolean("present",true),
+                inSet(o,"flagQ",ReviewPick.FLAG_Q,prev.flagQ),inSet(o,"wholeW",ReviewPick.WHOLE_W,prev.wholeW)) }
         fun stored(s:JSONObject)=runCatching { parse(JSONObject(s.optString(KEY))) }.getOrDefault(ReviewConfig())
-        /** From the config file's text (the heartbeat's read): writes only on a change. */
+        /** From the config file's text (the heartbeat's read): writes only on a change; no file or no block: as it is. */
         fun apply(settings:SecureSettings,text:String?) {
-            val cfg=parse(runCatching { JSONObject(text ?: "") }.getOrNull()?.optJSONObject("review"))
-            if(stored(settings.snapshot())!=cfg) settings.update { it.put(KEY,cfg.toJson().toString()) }
+            val block=runCatching { JSONObject(text ?: return) }.getOrNull()?.optJSONObject("review") ?: return
+            val old=stored(settings.snapshot())
+            val cfg=parse(block,old)
+            if(old!=cfg) settings.update { it.put(KEY,cfg.toJson().toString()) }
         }
     }
 }
@@ -115,15 +123,13 @@ internal object Review {
     const val KEEP_MS=7*86_400_000L
     const val CLIP_PAD_MS=1_500L
     const val CLIP_MAX_MS=30_000L
-    const val SENT_KEEP=500
     const val STATUS_PATH="status/review.json"
     private val KST:ZoneId=ZoneId.of("Asia/Seoul")
     private val CODE=Regex("[A-Za-z0-9_]{1,60}")
     fun code(e:Throwable)=e.message?.takeIf { CODE.matches(it) } ?: e.javaClass.simpleName.take(60)
     fun parse(text:String?):JSONObject = runCatching { JSONObject(text ?: "") }.getOrNull() ?: JSONObject()
     fun live(s:JSONObject):List<JSONObject> = s.optJSONArray("live")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
-    fun sent(s:JSONObject):Set<String> = s.optJSONArray("sent")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
-    fun hash(key:String)=java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
+    fun hash(key:String)=ReviewLedger.hash(key)
     private fun add(s:JSONObject,k:String,n:Long=1) { if(n!=0L) s.put(k,s.optLong(k,0)+n) }
     fun day(now:Long)=Instant.ofEpochMilli(now).atZone(KST).toLocalDate().toString()
 
@@ -153,7 +159,10 @@ internal object Review {
     /** One sweep. [hub] null: nothing (no token, emulator). Never throws. */
     fun onHeartbeat(app:Context,store:CallInboxStore?,now:Long=System.currentTimeMillis(),hub:()->ReviewHub? ={ GitHubReviewHub.make() },
                     queue:(Context)->Unit={ ReviewWork.enqueue(it) },apply:(Effect)->Boolean={ e -> applyEffect(app,e) },
-                    key:()->java.security.PublicKey? ={ reviewerKey() }) { runCatching {
+                    key:()->java.security.PublicKey? ={ reviewerKey() },
+                    /** v5.3: the population for the coins ([calls]) and the ledger's folder ([ReviewFiles]). */
+                    population:()->List<ReviewPick.Call> ={ calls(app,now).map { it.second } },dir:java.io.File=app.noBackupFilesDir,
+                    random:java.util.Random=SecureRandom()) { runCatching {
         val settings=SecureSettings(app)
         val snap=settings.snapshot()
         val cfg=ReviewConfig.stored(snap)
@@ -187,13 +196,15 @@ internal object Review {
             }
             h.delete("answers/$name",sha)
             clips["$id.bin"]?.let { h.delete("clips/$id.bin",it) }
-            if(id in byId) { answered++;done+=id }
+            if(id in byId) { answered++;done+=id
+                byId[id]?.optString("h")?.takeIf { it.isNotEmpty() }?.let { hh -> runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.answered(s,hh,now) } } } }
         }
         // Then the old and the unknown: a clip older than KEEP_MS, or one the phone has no record of (after an hour).
         for((name,sha) in clips) {
             val id=name.removeSuffix(".bin");if(id in done) continue
             val e=byId[id]
-            if(e==null || now-e.optLong("atMs",now)>=KEEP_MS) { h.delete("clips/$name",sha);done+=id;if(e!=null) expired++ }
+            if(e==null || now-e.optLong("atMs",now)>=KEEP_MS) { h.delete("clips/$name",sha);done+=id;if(e!=null) expired++
+                e?.optString("h")?.takeIf { it.isNotEmpty() }?.let { hh -> runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.noAnswer(s,hh,now) } } } }
         }
         val onServer=clips.keys.map { it.removeSuffix(".bin") }.toSet()
         val keep=live(s).filter { it.optString("id") !in done && (it.optString("id") in onServer || now-it.optLong("atMs",now)<3_600_000L) }
@@ -203,13 +214,34 @@ internal object Review {
             val ids=keep.map { e -> e.optString("id") }.toSet()
             c.put("live",JSONArray(live(c).filter { e -> e.optString("id") in ids || now-e.optLong("atMs",now)<3_600_000L }))
             add(c,"answered",answered.toLong());add(c,"applied",applied.toLong());add(c,"expired",expired.toLong());c.remove("lastCode")
+            c.remove("sent") // v5.2's sent-item list: the ledger's states replace it
             it.put(KEY,c.toString()) }
         val pending=keep.size
         val oldest=keep.minOfOrNull { it.optLong("atMs",now) }
         store?.let { runCatching { it.replace(STATUS_PATH,JSONObject().put("on",true).put("pending",pending)
             .put("oldestH",oldest?.let { o -> (now-o)/3_600_000L } ?: JSONObject.NULL).put("atMs",now).toString()) } }
+        // v5.3 bundle 4: the coins, every hour (not only on the charger), so a call is thrown on while its words are there.
+        val swept=runCatching { sweepLedger(store,now,cfg,population,dir,random) }
         queue(app)
+        swept.getOrThrow() // a failure shows as lastCode, after the clips were queued
     }.onFailure { e -> runCatching { SecureSettings(app).update { val c=parse(it.optString(KEY));c.put("lastCode",code(e));it.put(KEY,c.toString()) } } } }
+
+    /** The hourly part of the sample (design v5.3 10, bundle 4): waiting items that can no longer be sent expire with their
+     * reason, each call of the population not thrown on yet gets its coins once ([ReviewLedger.throwCoins]), old records go,
+     * and `status/review-ledger.json` goes up when it changed. Coins are thrown here, after the result was applied (the
+     * population holds analyzed calls only), never where a result file arrives (a file that failed is processed again). */
+    fun sweepLedger(store:CallInboxStore?,now:Long,cfg:ReviewConfig,population:()->List<ReviewPick.Call>,dir:java.io.File,random:java.util.Random) {
+        val list=population()
+        val avail=list.map { hash(it.key) }.toSet()
+        val pub=ReviewFiles.edit(dir) { s ->
+            ReviewLedger.expire(s,avail,now)
+            ReviewLedger.throwCoins(s,list,now,cfg.wholeW,cfg.flagQ,random)
+            ReviewLedger.prune(s,now)
+            val sig=ReviewLedger.signature(s)
+            if(s.optString("pubSig")==sig) null else ReviewLedger.published(s,now).toString() to sig
+        }
+        if(pub!=null && store!=null) { store.replace(ReviewLedger.PATH,pub.first);ReviewFiles.edit(dir) { it.put("pubSig",pub.second) } }
+    }
 
     fun applyEffect(app:Context,e:Effect):Boolean = runCatching { kr.callbrief.IeumApplication.store(app).reviewMark(e.itemId,e.wrong,e.note) }.getOrDefault(false)
 
@@ -277,18 +309,27 @@ internal object Review {
         return b.array()
     }
 
-    /** The heartbeat's `review{on,keyed,sent,answered,applied,expired,live,lastCode}`; null while never on. Counts only. */
-    fun heartbeat(snapshot:JSONObject):JSONObject? = runCatching {
+    /** The heartbeat's `review{on,keyed,sent,answered,applied,expired,live,lastCode}`; null while never on. Counts only.
+     * v5.3 bundle 4: plus the sample's record ([ReviewLedger.heartbeat]: `metaV`, `pop`/`pop1` with `eligible` and `thrown`,
+     * `k` by kind, stop reasons, `queued`), from the app-only file [ledger]. */
+    fun heartbeat(snapshot:JSONObject,ledger:JSONObject?=null):JSONObject? = runCatching {
         val s=parse(snapshot.optString(KEY));val cfg=ReviewConfig.stored(snapshot)
         if(!cfg.on && s.length()==0) return@runCatching null
-        JSONObject().put("on",cfg.on).put("keyed",kr.callbrief.BuildConfig.IEUM_REVIEW_KEY.isNotBlank()).put("sent",s.optLong("sent_total",0))
+        val o=JSONObject().put("on",cfg.on).put("keyed",kr.callbrief.BuildConfig.IEUM_REVIEW_KEY.isNotBlank()).put("sent",s.optLong("sent_total",0))
             .put("random",s.optLong("random_total",0)).put("answered",s.optLong("answered",0)).put("applied",s.optLong("applied",0))
             .put("expired",s.optLong("expired",0)).put("live",live(s).size).put("failed",s.optLong("failed",0))
             .put("lastCode",s.optString("lastCode").takeIf { s.has("lastCode") && CODE.matches(it) } ?: JSONObject.NULL)
+            .put("flagQ",cfg.flagQ).put("wholeW",cfg.wholeW)
+        val l=ReviewLedger.heartbeat(ledger)
+        for(k in l.keys().asSequence().toList()) o.put(k,l.get(k))
+        o
     }.getOrNull()
 }
 
-/** Makes today's clips, on the charger and Wi-Fi only (like the samples), never during a call or a transcription run. */
+/** Sends the waiting items ([ReviewLedger]'s queue), on the charger and Wi-Fi only (like the samples), never during a call or a
+ * transcription run. v5.3: it no longer chooses anything. The coins were thrown by the hourly sweep; here the queue is only
+ * expired, thinned against the day's share left ([ReviewLedger.thin]) and sent. What cannot be sent now stays queued for the
+ * next run (that is the only thing carried to another day); why the run stopped is counted. */
 class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params) {
     override fun doWork():Result {
         val app=applicationContext
@@ -299,53 +340,67 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
         val hub=GitHubReviewHub.make() ?: return Result.success()
         val now=System.currentTimeMillis()
         val today=Review.day(now)
+        val dir=app.noBackupFilesDir
         val s0=Review.parse(settings.snapshot().optString(Review.KEY))
         val doneToday=if(s0.optString("day")==today) s0.optInt("dayCount",0) else 0
         val left=cfg.perDay-doneToday
         if(left<=0) return Result.success()
-        val randomLeft=(cfg.randomPerDay-(if(s0.optString("day")==today) s0.optInt("dayRandom",0) else 0)).coerceAtLeast(0)
         val pairs=runCatching { Review.calls(app,now) }.getOrElse { return Result.retry() }
-        val byKey=pairs.associate { it.second.key to it.first }
-        val sentKeys=Review.sent(s0)
-        val items=ReviewPick.day(pairs.map { it.second },pairs.flatMap { (_,c) -> listOf("${c.key}#whole")+c.lines.indices.map { "${c.key}#$it" } }
-            .filter { Review.hash(it) in sentKeys }.toSet(),left,randomLeft.coerceAtMost(left),SecureRandom())
+        val byHash=pairs.associateBy { Review.hash(it.second.key) }
+        val queue=ReviewFiles.edit(dir) { s -> ReviewLedger.expire(s,byHash.keys,now);ReviewLedger.thin(s,left,now,SecureRandom()) }
         val store=kr.callbrief.IeumApplication.store(app)
-        for(item in items) {
+        for(e in queue) {
             if(isStopped) break
             val b=BatterySnapshot.read(app)
-            if(!b.isPlugged || b.inCall || Bench.transcriptionBusy(app)) break
+            val stop=when { !b.isPlugged -> "skipUnplugged";b.inCall -> "skipCall";Bench.transcriptionBusy(app) -> "skipBusy";else -> null }
+            if(stop!=null) { runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.skip(s,System.currentTimeMillis(),stop) } };break }
             if(!ReviewConfig.stored(settings.snapshot()).on) break
-            val bench=byKey[item.call.key] ?: continue
+            val h=e.optString("h");val pi=e.optDouble("pi")
+            val (bench,call)=byHash[e.optString("c")] ?: continue // expired just above
+            val item=if(e.optString("kind")==ReviewLedger.WHOLE) ReviewPick.Item(ReviewPick.Kind.WHOLE,call,-1,null,pi)
+                else ReviewPick.flagged(call).firstOrNull { it.line==e.optInt("line",-1) }?.copy(pi=pi)
+            // The clip: a failure here is the item's own (no times, no piece, unreadable audio) and is not tried again.
+            val made=runCatching {
+                val one=item ?: error("REVIEW_LINE_GONE")
+                val (wav,from,to)=clip(app,bench,one)
+                val window=if(one.line<0) 0 to one.call.lines.size else (one.line-2).coerceAtLeast(0) to (one.line+3).coerceAtMost(one.call.lines.size)
+                Triple(one,wav,Triple(window,from,to))
+            }
+            if(made.isFailure) {
+                val code=Review.code(made.exceptionOrNull()!!)
+                runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.clipFail(s,h,System.currentTimeMillis(),code) } }
+                settings.update { o -> val c=Review.parse(o.optString(Review.KEY));c.put("failed",c.optLong("failed",0)+1).put("lastCode",code);o.put(Review.KEY,c.toString()) }
+                continue
+            }
+            val (it0,wav,where)=made.getOrThrow();val (window,from,to)=where
+            val id=Review.randomId()
+            val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
+            val meta=Review.meta(id,it0,who,window.first,window.second,from,to,pi)
+            val at=System.currentTimeMillis()
             try {
-                val id=Review.randomId()
-                val who=runCatching { store.record(item.call.key)?.displayName }.getOrNull() ?: "상대"
-                val (wav,from,to)=clip(app,bench,item)
-                val window=if(item.line<0) 0 to item.call.lines.size else (item.line-2).coerceAtLeast(0) to (item.line+3).coerceAtMost(item.call.lines.size)
-                val meta=Review.meta(id,item,who,window.first,window.second,from,to)
-                val at=System.currentTimeMillis()
                 // Known before it is on the server (review M2): a sweep in between neither deletes it as unknown nor drops the branch.
                 settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
                     val live=c.optJSONArray("live") ?: JSONArray().also { a -> c.put("live",a) }
-                    live.put(JSONObject().put("id",id).put("atMs",at).put("kind",item.kind.code));o.put(Review.KEY,c.toString()) }
+                    live.put(JSONObject().put("id",id).put("atMs",at).put("kind",it0.kind.code).put("h",h));o.put(Review.KEY,c.toString()) }
                 try {
                     hub.ensureBranch()
                     hub.putBytes("clips/$id.bin",ReviewCrypto.seal(key,ReviewCrypto.pack(meta.toString(),wav)))
-                } catch(e:Exception) {
+                } catch(x:Exception) {
                     settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
-                        c.put("live",JSONArray(Review.live(c).filter { x -> x.optString("id")!=id }));o.put(Review.KEY,c.toString()) }
-                    throw e
+                        c.put("live",JSONArray(Review.live(c).filter { l -> l.optString("id")!=id }));o.put(Review.KEY,c.toString()) }
+                    throw x
                 }
+                runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.sent(s,h,at) } }
                 settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
                     if(c.optString("day")!=today) { c.put("day",today).put("dayCount",0).put("dayRandom",0) }
-                    c.put("dayCount",c.optInt("dayCount",0)+1);if(item.random) c.put("dayRandom",c.optInt("dayRandom",0)+1)
-                    c.put("sent_total",c.optLong("sent_total",0)+1);if(item.random) c.put("random_total",c.optLong("random_total",0)+1)
-                    val sent=Review.sent(c).toList().filter { it!=Review.hash(item.key) }+Review.hash(item.key)
-                    c.put("sent",JSONArray(sent.takeLast(Review.SENT_KEEP)));c.remove("lastCode")
+                    c.put("dayCount",c.optInt("dayCount",0)+1);if(it0.random) c.put("dayRandom",c.optInt("dayRandom",0)+1)
+                    c.put("sent_total",c.optLong("sent_total",0)+1);if(it0.random) c.put("random_total",c.optLong("random_total",0)+1)
+                    c.remove("lastCode")
                     o.put(Review.KEY,c.toString()) }
-            } catch(e:Exception) {
-                settings.update { o -> val c=Review.parse(o.optString(Review.KEY));c.put("failed",c.optLong("failed",0)+1).put("lastCode",Review.code(e))
-                    // A clip that cannot be made is not tried again.
-                    val sent=Review.sent(c).toList()+Review.hash(item.key);c.put("sent",JSONArray(sent.takeLast(Review.SENT_KEEP)));o.put(Review.KEY,c.toString()) }
+            } catch(x:Exception) {
+                // The upload failed (network, server): the item stays queued for the next run; this run stops.
+                settings.update { o -> val c=Review.parse(o.optString(Review.KEY));c.put("failed",c.optLong("failed",0)+1).put("lastCode",Review.code(x));o.put(Review.KEY,c.toString()) }
+                break
             }
         }
         return Result.success()
