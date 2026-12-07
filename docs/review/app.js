@@ -185,7 +185,9 @@ function check() {
   if (!current) return;
   const { ui } = current;
   const all = [...ui.lines.filter(Boolean), ...(ui.task ? [ui.task.state] : []), ...ui.tasks.map(t => t.state)];
-  $("send").disabled = all.some(s => !s.status);
+  const left = all.filter(s => !s.status).length;
+  $("send").disabled = left > 0;
+  $("left").textContent = left ? `판정할 것 ${left}개 남았어요` : "모두 골랐어요";
 }
 
 function answerOf() {
@@ -374,8 +376,11 @@ $("makeKey").onclick = async () => {
   const pair = await newKeyPair();
   await saveKeys(pair);
   keys = pair;
+  $("justMade").hidden = false;
   await askPersist();
-  start();
+  await start();
+  show("setup"); // a new key is not registered yet: stay where its public key and the notes are
+  $("head").textContent = "새 키를 만들었어요. 아래 공개 키를 Claude에게 주세요.";
 };
 $("copyPub").onclick = () => navigator.clipboard?.writeText($("pub").textContent).then(() => { $("copyPub").textContent = "복사됨"; });
 $("saveToken").onclick = () => { setToken($("token").value.trim()); $("token").value = ""; start(); };
