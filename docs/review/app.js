@@ -24,7 +24,8 @@ async function idb(mode, f) {
     t.oncomplete = () => ok(req?.result); t.onerror = () => no(t.error); });
 }
 const loadKeys = () => idb("readonly", s => s.get("pair")).catch(() => null);
-const saveKeys = pair => idb("readwrite", s => s.put(pair, "pair"));
+// add, not put: a key this browser already has is never overwritten (the request fails instead).
+const saveKeys = pair => idb("readwrite", s => s.add(pair, "pair"));
 // When this browser's key was made (12/7; keys made before have none). The key itself is only ever read as "pair".
 const loadCreated = () => idb("readonly", s => s.get("created")).catch(() => null);
 const saveCreated = ms => idb("readwrite", s => s.put(ms, "created"));
@@ -33,6 +34,18 @@ const saveCreated = ms => idb("readwrite", s => s.put(ms, "created"));
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const STANDALONE = navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
 const IOS_TAB = IOS && !STANDALONE;
+const IOS_APP = IOS && STANDALONE;
+// In the iPhone home-screen app the words say "this app", not "this browser" (12/7 review of the iPhone flow).
+const W = t => IOS_APP ? t.replaceAll("이 브라우저", "이 앱") : t;
+function appWords() {
+  if (!IOS_APP) return;
+  const walk = document.createTreeWalker($("setup"), NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) if (n.nodeValue.includes("이 브라우저")) n.nodeValue = W(n.nodeValue);
+  $("keyLine").textContent = W($("keyLine").textContent);
+  $("makeKey").textContent = "이 아이폰에 키 만들기";
+  $("otherPlace").hidden = true;
+  $("keepNote").textContent = "개인 키는 이 앱 안에만 있고 꺼낼 수 없어요.";
+}
 const getToken = () => { try { return localStorage.getItem("ieum-review-token") || ""; } catch { return ""; } };
 const setToken = t => { try { t ? localStorage.setItem("ieum-review-token", t) : localStorage.removeItem("ieum-review-token"); } catch {} };
 
@@ -241,7 +254,7 @@ async function next() {
       const { meta, wav } = unpack(await openSealed(keys.privateKey, buf));
       return render({ ...f, meta, wav });
     } catch (e) {
-      $("head").textContent = `열 수 없는 녹음이 있어요(${f.name}). 이 브라우저의 키로 잠긴 것이 아니거나 손상됐어요.`;
+      $("head").textContent = `열 수 없는 녹음이 있어요(${f.name}). ${W("이 브라우저")}의 키로 잠긴 것이 아니거나 손상됐어요.`;
     }
   }
   // What is true (docs/routines/tidy.md): the 05:05 tidy report's first line ends with the waiting count and this page's link.
@@ -252,8 +265,8 @@ async function next() {
 // ---- the key: where this browser's key stands against the one the app is built with (registered.js)
 const short = p => p ? p.slice(0, 8) : "";
 const STATE_TEXT = {
-  [KEY_REGISTERED]: "이 브라우저의 키가 앱에 등록된 키예요. 확인 요청을 열 수 있어요.",
-  [KEY_UNREGISTERED]: "이 브라우저의 키는 아직 앱에 등록되지 않았어요. 공개 키를 Claude에게 주고 새 빌드가 폰에 깔리면 그 뒤 요청부터 열려요.",
+  [KEY_REGISTERED]: "이 브라우저의 키가 폰의 이음 앱에 등록된 키예요. 확인 요청을 열 수 있어요.",
+  [KEY_UNREGISTERED]: "이 브라우저의 키는 아직 폰의 이음 앱에 등록되지 않았어요. 공개 키를 Claude에게 주고 새 빌드가 폰에 깔리면 그 뒤 요청부터 열려요.",
   [KEY_OLD]: "이 브라우저의 키는 옛 키예요. 앱은 지금 다른 키로 보내요. 그 키가 있는 브라우저에서 여세요.",
 };
 let keyNow = KEY_NONE;
@@ -263,7 +276,7 @@ async function showKey() {
   if (!keys) {
     keyNow = KEY_NONE;
     $("noKeyBox").hidden = false; $("pubBox").hidden = true; $("confirmBox").hidden = true;
-    $("keyLine").textContent = `이 브라우저에는 키가 없어요 (앱에 등록된 키: ${short(REGISTERED.current)}).`;
+    $("keyLine").textContent = `이 브라우저에는 키가 없어요 (폰의 이음 앱에 등록된 키: ${short(REGISTERED.current)}).`;
     $("keyLine").hidden = false;
     return;
   }
@@ -274,7 +287,8 @@ async function showKey() {
   $("pub").textContent = pub; $("pubText").value = pub;
   const created = await loadCreated();
   $("keyFacts").textContent = `이 브라우저의 키: ${short(print)} · 만든 날: ${created ? new Date(created + 9 * 3600e3).toISOString().slice(0, 10) : "모름(12/7 이전에 만든 키)"}`;
-  $("appWarn").hidden = !(IOS && STANDALONE);
+  $("appWarn").hidden = !IOS_APP;
+  if (IOS) $("pubText").removeAttribute("readonly"); // iOS may not select inside a read-only box
   $("keyStateText").textContent = `${STATE_TEXT[keyNow]} (이 브라우저: ${short(print)}, 앱: ${short(REGISTERED.current)})`;
   $("keyLine").textContent = keyNow === KEY_REGISTERED ? "" : STATE_TEXT[keyNow];
   $("keyLine").hidden = keyNow === KEY_REGISTERED;
@@ -282,42 +296,57 @@ async function showKey() {
 
 // Ask the browser to keep this site's data (the key) when it clears storage under pressure. It cannot stop a "clear site
 // data when the browser closes" setting or a manual clear; the page says so when the answer is no.
-// Asked once more right after a key is made; the answer shows in the one line ([persistLine]).
-async function askPersist() { await persistLine(); }
-
-// One line, always (12/7): what the browser said about keeping this site's data.
-async function persistLine() {
+// One line about keeping the key (12/7): persist() is asked only when a key is made; a visit only reads persisted().
+// In the iPhone home-screen app a "no" is not a danger sign: that storage is outside Safari's automatic clearing.
+async function persistLine(ask) {
   const l = $("persistLine");
+  let ok = null;
   try {
-    if (navigator.storage?.persist && !(await navigator.storage.persisted?.())) await navigator.storage.persist();
-    const ok = await navigator.storage?.persisted?.();
-    l.textContent = ok === true ? "데이터 보관: 브라우저가 이 사이트의 데이터(키)를 보관하기로 했어요."
-      : ok === false ? "데이터 보관: 약속받지 못했어요. 사이트 데이터를 지우면 키도 지워져요." : "데이터 보관: 이 브라우저는 알려 주지 않아요.";
-    l.className = ok === true ? "note okmsg" : "note err";
-  } catch { l.textContent = "데이터 보관: 확인하지 못했어요."; l.className = "note err"; }
-  l.hidden = false;
+    if (ask && navigator.storage?.persist) await navigator.storage.persist();
+    if (navigator.storage?.persisted) ok = await navigator.storage.persisted();
+  } catch { ok = null; }
+  if (ok === true) { l.textContent = "데이터 보관: 브라우저가 이 사이트의 데이터(키)를 보관하기로 했어요."; l.className = "note okmsg"; }
+  else if (IOS_APP) { l.textContent = "데이터 보관: 홈 화면 앱의 데이터는 Safari가 자동으로 지우지 않아요. 아이콘을 지우면 키도 지워져요."; l.className = "note"; }
+  else if (ok === false) { l.textContent = "데이터 보관: 약속받지 못했어요. 브라우저를 닫을 때 사이트 데이터를 지우는 설정이면 키가 사라져요."; l.className = "note err"; }
+  else { l.textContent = "데이터 보관: 이 브라우저는 알려 주지 않아요."; l.className = "note"; }
+  l.hidden = !keys && !ask;
 }
-async function showPersisted() {
-  // Only looks (no new request on every visit): a key kept without the promise gets the same warning.
+
+// A light call (the mailbox repository's own record) to tell whether the token works, without opening any clip.
+async function checkToken() {
+  const l = $("tokenLine"); l.hidden = false;
   try {
-    if (!keys || !navigator.storage?.persisted || await navigator.storage.persisted()) return;
-    $("keyLine").textContent = [$("keyLine").textContent, "키 보관이 약속되지 않았어요(설정 화면 참고)."].filter(Boolean).join(" ");
-    $("keyLine").hidden = false;
-  } catch {}
+    const r = await fetch(`${API}/repos/${REPO}`, { headers: { Authorization: `Bearer ${getToken()}`, "X-GitHub-Api-Version": "2022-11-28", Accept: "application/vnd.github+json" } });
+    if (r.ok) { l.textContent = "토큰 확인됨: 우편함에 닿아요."; l.className = "note okmsg"; return true; }
+    l.textContent = r.status === 401 ? "토큰이 맞지 않아요(만료됐거나 잘못 붙여 넣었어요)." : r.status === 404 || r.status === 403
+      ? "토큰으로 우편함 저장소를 볼 수 없어요(저장소 선택과 Contents 권한을 확인하세요)." : `토큰을 확인하지 못했어요(GitHub ${r.status}).`;
+  } catch (e) { l.textContent = `토큰을 확인하지 못했어요(${e.message}).`; }
+  l.className = "note err"; return false;
 }
 
 async function start() {
   // An iPhone's Safari tab: no key, no token here, only the way to the home-screen app (its storage is separate).
   $("iosTabBox").hidden = !IOS_TAB; $("keyArea").hidden = IOS_TAB; $("tokenBox").hidden = IOS_TAB;
-  if (IOS_TAB) { $("head").textContent = "홈 화면에 추가한 앱에서 여세요."; $("keyLine").hidden = true; show("setup"); return; }
+  if (IOS_TAB) {
+    $("head").textContent = "홈 화면에 추가한 앱에서 여세요."; $("keyLine").hidden = true;
+    $("tabTokenNote").hidden = $("forgetTabToken").hidden = !getToken();
+    show("setup"); return;
+  }
   keys = await loadKeys();
   await showKey();
-  showPersisted();
-  persistLine();
+  appWords();
+  persistLine(false);
   if (!keys || !getToken()) {
     // Told apart (12/7): a key without a token is a different fix from a lost key.
-    $("head").textContent = keys ? "키는 있어요. 우편함 토큰만 넣으세요." : "이 브라우저에는 확인용 키가 없어요.";
+    $("head").textContent = keys ? "키는 있어요. 우편함 토큰만 넣으세요." : W("이 브라우저에는 확인용 키가 없어요.");
     show("setup"); return;
+  }
+  // A key the app does not send to yet (just made, or an old one): opening clips would only fail on clips sealed to
+  // another key and look broken. Waiting is the normal state for a day or two; only the token is checked.
+  if (keyNow !== KEY_REGISTERED) {
+    $("head").textContent = keyNow === KEY_OLD ? W(STATE_TEXT[KEY_OLD])
+      : "등록을 기다리는 중이에요. 정상이에요. 새 앱이 폰에 깔리면 그 뒤 요청부터 와요.";
+    $("keyLine").hidden = true; show("setup"); await checkToken(); return;
   }
   $("head").textContent = "확인 요청을 불러오는 중…";
   try {
@@ -337,14 +366,14 @@ $("lostKey").onclick = () => { $("confirmBox").hidden = false; };
 $("cancelKey").onclick = () => { $("confirmBox").hidden = true; };
 $("makeKey").onclick = async () => {
   if (IOS_TAB) return; // a key made in a Safari tab would live where Safari may clear it, apart from the home-screen app
-  if (await loadKeys()) { $("head").textContent = "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return; }
+  if (await loadKeys()) { $("head").textContent = IOS_APP ? "이미 키가 있어요. 새로 만들려면 홈 화면 아이콘을 지우고 다시 추가하세요." : "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return; }
   const pair = await newKeyPair();
   await saveKeys(pair);
   await saveCreated(Date.now());
   keys = pair;
   $("justMade").hidden = false;
-  if (IOS) $("justMade").innerHTML = "<b>키를 만들었어요.</b> 확인 요청은 홈 화면의 이 앱에서만 열려요. Safari나 다른 앱에서는 열리지 않아요.";
-  await askPersist();
+  if (IOS_APP) $("justMade").innerHTML = "<b>키를 만들었어요.</b> 확인 요청은 홈 화면의 이 앱에서만 열려요. Safari나 다른 앱에서는 열리지 않아요.";
+  await persistLine(true);
   await start();
   show("setup"); // a new key is not registered yet: stay where its public key and the notes are
   $("head").textContent = "새 키를 만들었어요. 아래 공개 키를 Claude에게 주세요.";
@@ -361,7 +390,13 @@ $("copyPub").onclick = async () => {
     $("copyNote").textContent = "자동 복사가 막혔어요. 선택된 글을 길게 눌러 복사하세요."; $("copyNote").hidden = false;
   }
 };
-$("saveToken").onclick = () => { setToken($("token").value.trim()); $("token").value = ""; start(); };
+$("saveToken").onclick = async () => {
+  const t = $("token").value.trim(); if (!t) return;
+  setToken(t); $("token").value = "";
+  $("tokenLine").textContent = "토큰 저장됨."; $("tokenLine").className = "note okmsg"; $("tokenLine").hidden = false;
+  await start();
+};
+$("forgetTabToken").onclick = () => { setToken(""); $("tabTokenNote").hidden = $("forgetTabToken").hidden = true; $("head").textContent = "이 Safari 탭의 토큰을 지웠어요."; };
 $("forgetToken").onclick = () => { setToken(""); $("head").textContent = "토큰을 지웠어요."; };
 $("openSetup").onclick = () => show("setup");
 $("send").onclick = send;

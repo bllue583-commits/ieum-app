@@ -59,6 +59,7 @@ audio{width:100%;margin:6px 0 4px}
    and the send button with what is left to judge stays at the bottom. */
 .playerBar{position:sticky;top:0;z-index:2;background:var(--card);padding:6px 0 2px;margin:0 -2px}
 .sendBar{position:sticky;bottom:0;z-index:2;background:var(--card);padding:8px 0 calc(8px + env(safe-area-inset-bottom));margin-top:12px;border-top:1px solid var(--line)}
+.pick{user-select:all;-webkit-user-select:all}
 .sendBar .left{font-size:15px;color:var(--sub);margin:0 0 6px;text-align:center}
 </style>
 </head>
@@ -74,15 +75,19 @@ audio{width:100%;margin:6px 0 4px}
   <div id="iosTabBox" hidden>
     <p class="sub"><b>아이폰에서는 홈 화면에 추가한 앱에서만 키를 만들고 답해요.</b> Safari 탭에 둔 키는 Safari가 지울 수 있고, 홈 화면 앱과 Safari는 저장소가 서로 달라요.</p>
     <ol class="sub">
-      <li>아래쪽의 <b>공유</b> 단추를 누르세요.</li>
-      <li><b>홈 화면에 추가</b>를 고르세요.</li>
+      <li>카카오톡 같은 앱 안에서 열렸다면 먼저 <b>⋯</b> → <b>Safari로 열기</b>를 누르세요.</li>
+      <li>이미 홈 화면에 <b>이음 확인</b> 아이콘이 있으면 새로 추가하지 말고 그 아이콘으로 여세요.</li>
+      <li>Safari 아래쪽의 <b>공유</b> 단추를 누르세요. 공유 단추가 안 보이면 오른쪽 아래 <b>⋯</b> → <b>공유</b>.</li>
+      <li><b>홈 화면에 추가</b>를 고르세요. <b>웹 앱으로 열기</b>가 보이면 켠 채로 추가하세요.</li>
       <li>홈 화면에 생긴 <b>이음 확인</b> 아이콘으로 여세요. 키 만들기와 토큰 넣기는 거기서 해요.</li>
     </ol>
+    <p class="note" id="tabTokenNote" hidden>이 Safari 탭에 예전에 넣은 우편함 토큰이 남아 있어요. 홈 화면 앱에는 따로 넣어야 하니 여기서는 지워도 돼요.</p>
+    <button id="forgetTabToken" hidden>이 Safari 탭의 토큰 지우기</button>
   </div>
   <div id="keyArea">
   <div id="noKeyBox" hidden>
-    <p class="sub"><b>이 브라우저에는 확인용 키가 없어요.</b> 앱에 등록된 키는 <b id="regPrint"></b>로 시작해요.</p>
-    <p class="sub">다른 컴퓨터나 다른 브라우저에서 키를 만들었다면 그곳에서 이 페이지를 여세요. 그 키로만 확인 요청이 열려요.</p>
+    <p class="sub"><b>이 브라우저에는 확인용 키가 없어요.</b> 폰의 이음 앱에 등록된 키는 <b id="regPrint"></b>로 시작해요.</p>
+    <p class="sub" id="otherPlace">다른 컴퓨터나 다른 브라우저에서 키를 만들었다면 그곳에서 이 페이지를 여세요. 그 키로만 확인 요청이 열려요.</p>
     <p class="sub"><b>이 기기에서 답하려고 옮기는 중이거나 키를 잃었다면:</b> 아래에서 새 키를 만들고, 나온 공개 키를 Claude에게 주세요. 그 키를 넣은 새 빌드가 폰에 깔린 뒤부터 확인 요청이 이 기기로 와요.</p>
     <button id="lostKey">새 키 만들기 (기기를 옮기거나 키를 잃었을 때)</button>
     <div id="confirmBox" hidden>
@@ -110,9 +115,10 @@ audio{width:100%;margin:6px 0 4px}
     <p class="note">GitHub에서 우편함 저장소 하나만, Contents 읽기·쓰기 권한의 토큰(fine-grained)을 만들어 붙여 넣으세요.</p>
     <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
     <div class="row" style="margin-top:8px"><button id="saveToken">저장</button><button id="forgetToken">이 기기에서 지우기</button></div>
+    <p class="note" id="tokenLine" hidden></p>
     <p class="note">토큰은 이 브라우저(이 사이트 저장소)에만 저장돼요. 공용 컴퓨터에서는 쓰지 마세요.</p>
   </div>
-  <p class="note">개인 키는 이 브라우저 안에만 있고 꺼낼 수 없어요. 브라우저의 사이트 데이터를 지우면 키도 지워져요.</p>
+  <p class="note" id="keepNote">개인 키는 이 브라우저 안에만 있고 꺼낼 수 없어요. 브라우저의 사이트 데이터를 지우면 키도 지워져요.</p>
 </section>
 
 <section id="work" hidden>
