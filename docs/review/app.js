@@ -1,5 +1,6 @@
 // 확인 요청 page logic. See index.html for what this page may touch (GitHub API only) and crypto.js for the clip format.
-import { newKeyPair, publicKeyB64, openSealed, unpack } from "./crypto.js";
+import { newKeyPair, publicKeyB64, openSealed, unpack, fingerprint, keyState, KEY_NONE, KEY_REGISTERED, KEY_UNREGISTERED, KEY_OLD } from "./crypto.js";
+import { REGISTERED } from "./registered.js";
 import { outcomeOf, aggregate } from "./score.js";
 
 const REPO = "bllue583-commits/ieum-inbox";
@@ -233,14 +234,68 @@ async function next() {
       $("head").textContent = `열 수 없는 녹음이 있어요(${f.name}). 이 브라우저의 키로 잠긴 것이 아니거나 손상됐어요.`;
     }
   }
-  $("doneNote").textContent = "새 확인 요청이 오면 우편함에 알림이 올라와요.";
+  // What is true (docs/routines/tidy.md): the 05:05 tidy report's first line ends with the waiting count and this page's link.
+  $("doneNote").textContent = "새 확인 요청이 있으면 새벽 정리 보고 첫 줄 끝에 “확인 요청 n건”과 이 페이지 주소가 붙어요.";
   show("done");
+}
+
+// ---- the key: where this browser's key stands against the one the app is built with (registered.js)
+const short = p => p ? p.slice(0, 8) : "";
+const STATE_TEXT = {
+  [KEY_REGISTERED]: "이 브라우저의 키가 앱에 등록된 키예요. 확인 요청을 열 수 있어요.",
+  [KEY_UNREGISTERED]: "이 브라우저의 키는 아직 앱에 등록되지 않았어요. 공개 키를 Claude에게 주고 새 빌드가 폰에 깔리면 그 뒤 요청부터 열려요.",
+  [KEY_OLD]: "이 브라우저의 키는 옛 키예요. 앱은 지금 다른 키로 보내요. 그 키가 있는 브라우저에서 여세요.",
+};
+let keyNow = KEY_NONE;
+
+async function showKey() {
+  $("regPrint").textContent = short(REGISTERED.current);
+  if (!keys) {
+    keyNow = KEY_NONE;
+    $("noKeyBox").hidden = false; $("pubBox").hidden = true; $("confirmBox").hidden = true;
+    $("keyLine").textContent = `이 브라우저에는 키가 없어요 (앱에 등록된 키: ${short(REGISTERED.current)}).`;
+    $("keyLine").hidden = false;
+    return;
+  }
+  const pub = await publicKeyB64(keys.publicKey);
+  const print = await fingerprint(pub);
+  keyNow = keyState(print, REGISTERED);
+  $("noKeyBox").hidden = true; $("pubBox").hidden = false;
+  $("pub").textContent = pub;
+  $("keyStateText").textContent = `${STATE_TEXT[keyNow]} (이 브라우저: ${short(print)}, 앱: ${short(REGISTERED.current)})`;
+  $("keyLine").textContent = keyNow === KEY_REGISTERED ? "" : STATE_TEXT[keyNow];
+  $("keyLine").hidden = keyNow === KEY_REGISTERED;
+}
+
+// Ask the browser to keep this site's data (the key) when it clears storage under pressure. It cannot stop a "clear site
+// data when the browser closes" setting or a manual clear; the page says so when the answer is no.
+async function askPersist() {
+  const note = $("persistNote");
+  try {
+    const ok = navigator.storage?.persist ? await navigator.storage.persist() : false;
+    note.textContent = ok ? "브라우저가 이 사이트의 데이터(키)를 지우지 않고 보관하기로 했어요."
+      : "브라우저가 이 사이트의 데이터를 계속 보관하겠다고 약속하지 않았어요. 브라우저를 닫을 때 사이트 데이터를 지우는 설정이면 키가 사라져요. 그 설정을 끄거나 이 사이트를 예외로 두세요.";
+    note.className = ok ? "note okmsg" : "note err";
+  } catch { note.textContent = "브라우저에 데이터 보관을 요청하지 못했어요."; note.className = "note err"; }
+  note.hidden = false;
+}
+async function showPersisted() {
+  // Only looks (no new request on every visit): a key kept without the promise gets the same warning.
+  try {
+    if (!keys || !navigator.storage?.persisted || await navigator.storage.persisted()) return;
+    const note = $("persistNote");
+    note.textContent = "브라우저가 이 사이트의 데이터(키)를 계속 보관하겠다고 약속하지 않았어요. 브라우저를 닫을 때 사이트 데이터를 지우는 설정이면 키가 사라져요.";
+    note.className = "note err"; note.hidden = false;
+    $("keyLine").textContent = [$("keyLine").textContent, "키 보관이 약속되지 않았어요(설정 화면 참고)."].filter(Boolean).join(" ");
+    $("keyLine").hidden = false;
+  } catch {}
 }
 
 async function start() {
   keys = await loadKeys();
-  if (keys) { $("pub").textContent = await publicKeyB64(keys.publicKey); $("pubBox").hidden = false; $("keyBox").hidden = true; }
-  if (!keys || !getToken()) { $("head").textContent = "처음 설정이 필요해요."; show("setup"); return; }
+  await showKey();
+  showPersisted();
+  if (!keys || !getToken()) { $("head").textContent = keys ? "우편함 토큰이 필요해요." : "이 브라우저에는 확인용 키가 없어요."; show("setup"); return; }
   $("head").textContent = "확인 요청을 불러오는 중…";
   try {
     queue = await listClips();
@@ -253,14 +308,18 @@ async function start() {
   }
 }
 
+// A new key orphans every clip sealed to the old one: only after "키를 잃었어요" and a second confirm, and never over a key
+// this browser already has.
+$("lostKey").onclick = () => { $("confirmBox").hidden = false; };
+$("cancelKey").onclick = () => { $("confirmBox").hidden = true; };
 $("makeKey").onclick = async () => {
-  if (await loadKeys() && !confirmReplace()) return;
+  if (await loadKeys()) { $("head").textContent = "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return; }
   const pair = await newKeyPair();
   await saveKeys(pair);
+  keys = pair;
+  await askPersist();
   start();
 };
-// A second key would orphan every clip sealed to the first: only from the setup button, and the page says so.
-function confirmReplace() { $("head").textContent = "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return false; }
 $("copyPub").onclick = () => navigator.clipboard?.writeText($("pub").textContent).then(() => { $("copyPub").textContent = "복사됨"; });
 $("saveToken").onclick = () => { setToken($("token").value.trim()); $("token").value = ""; start(); };
 $("forgetToken").onclick = () => { setToken(""); $("head").textContent = "토큰을 지웠어요."; };

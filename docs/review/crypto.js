@@ -15,6 +15,22 @@ export async function publicKeyB64(publicKey) {
   return btoa(s);
 }
 
+/** SHA-256 (hex) of a public key given as base64 SPKI: the fingerprint the page compares with the app's ([REGISTERED]). */
+export async function fingerprint(spkiB64) {
+  const bytes = Uint8Array.from(atob(spkiB64), c => c.charCodeAt(0));
+  return [...new Uint8Array(await subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Where a fingerprint stands against the app's registered key: 1 registered, 2 not registered yet (a new build is
+ * needed), 3 an old key the app no longer uses. 0 is kept for "no key in this browser". */
+export const KEY_NONE = 0, KEY_REGISTERED = 1, KEY_UNREGISTERED = 2, KEY_OLD = 3;
+export function keyState(print, registered) {
+  if (!print) return KEY_NONE;
+  if (print === registered.current) return KEY_REGISTERED;
+  if ((registered.old || []).includes(print)) return KEY_OLD;
+  return KEY_UNREGISTERED;
+}
+
 export async function openSealed(privateKey, buffer) {
   const blob = new Uint8Array(buffer);
   for (let i = 0; i < 6; i++) if (blob[i] !== MAGIC[i]) throw new Error("REVIEW_MAGIC");
