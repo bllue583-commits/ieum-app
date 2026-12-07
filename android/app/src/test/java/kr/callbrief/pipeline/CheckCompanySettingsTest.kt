@@ -35,7 +35,10 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
     private fun texts(a:android.app.Activity)=views(a.window.decorView).filterIsInstance<TextView>()
     private fun tag(a:android.app.Activity,t:String)=a.window.decorView.findViewWithTag<View>(t)
     private fun tagged(a:android.app.Activity,prefix:String)=views(a.window.decorView).filter { (it.tag as? String)?.startsWith(prefix)==true }
-    private fun settle(check:()->Boolean) { repeat(400) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle") }
+    // A wall-clock deadline, not a count of tries: the saves and the page load run on the IO thread, and on a busy CI
+    // runner 400 tries of 10 ms (4 s) ran out twice (12/7) while the code under test was unchanged.
+    private fun settle(check:()->Boolean) { val end=System.nanoTime()+15_000_000_000L
+        while(System.nanoTime()<end) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle in 15 s") }
     private val app get()=RuntimeEnvironment.getApplication()
     private fun title(a:MainActivity)=(tag(a,"page_title") as? TextView)?.text?.toString()
     private fun sheet():Dialog=ShadowDialog.getLatestDialog().also { assertTrue(it.isShowing) }
