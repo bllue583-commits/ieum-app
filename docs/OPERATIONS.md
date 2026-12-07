@@ -321,6 +321,7 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 ### 확인 요청 (DESIGN_V8 10절 — 관리자가 듣고 고친다)
 
 - 켜기: `ops/review-key.pub`(관리자 브라우저의 공개 키)가 빌드에 들어간 뒤 `ops/inbox-config.json`의 `review.on`을 true로. 끄면 폰이 우편함의 녹음·답과 `review` 브랜치를 모두 지운다.
+- 키(12/7, v5.2부터): 관리자 아이폰의 홈 화면 앱(Safari → 홈 화면에 추가한 `이음 확인` 아이콘)에서 만든 키, 지문 `5124efc8`. Safari 탭과 저장소가 따로이고 7일 삭제 규칙 밖이다. 아이콘을 지우면 키도 지워진다. 12/5의 PC 브라우저 키(`3c60ce94`)는 `docs/review/registered.js`의 `old`로 옮겼다. 키를 바꿀 때는 `ops/review-key.pub`과 `registered.js`를 같은 커밋에서 바꾼다(`tools/review/test_review_key_print.py`).
 - 페이지: `https://bllue583-commits.github.io/ieum-app/review/`. 개인 키는 그 브라우저에만 있다. 브라우저 데이터를 지우면 새 키 → 새 빌드가 필요하다(기다리던 녹음은 7일 뒤 폰이 지운다).
 - 하트비트 `review{on,keyed,sent,random,answered,applied,expired,live,failed,lastCode}`와 `status/review.json{on,pending,oldestH}`는 숫자만이다. 루틴과 Claude는 `review` 브랜치를 열지 않는다.
 - 점수: `review/outcomes.json`(숫자만) → `status/gold-transcript.json`, `status/gold-commit.json`(무작위 통화만).
