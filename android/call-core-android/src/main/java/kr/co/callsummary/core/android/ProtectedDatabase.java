@@ -235,14 +235,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                     else{
                         int tries=proofTries(readTag(running),build);
                         if(tries>=PROOF_TRIES){leanOk=false;st.errors++;android.util.Log.w(TAG,"lean proof failed "+tries+" times in this build; format 1");}
-                        else{
-                            long t0=System.nanoTime();
-                            writeTagOrThrow(running,build+":"+(tries+1));
-                            boolean same=roundTrips(lean);
-                            st.proofMs=(System.nanoTime()-t0)/1_000_000L;
-                            if(same){writeTag(proved,build);running.delete();leanOk=true;st.proved++;}
-                            else{writeTag(running,build+":"+MISMATCH);leanMismatch=true;leanOk=false;st.mismatches++;android.util.Log.w(TAG,"lean round trip differs; format 1");}
-                        }
+                        else leanOk=proveLean(lean,st,build,tries,proved,running);
                     }
                 }
                 if(Boolean.TRUE.equals(leanOk)){st.last=2;st.plainBytes=lean.length;byte[] r=lean;lean=null;return r;}
@@ -255,6 +248,18 @@ public final class ProtectedDatabase implements AutoCloseable {
             }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
             return formatOne(st);
         }
+        /** The round trip of [lean] for [build], after [tries] earlier tries: the marker "<build>:<tries+1>" first; same: the
+         * proved tag, the marker removed, [LeanStats#proved]; different: "<build>:mismatch", [LeanStats#mismatches]. Throws
+         * what the marker write or the round trip throws (the marker then stays). */
+        boolean proveLean(byte[] lean,LeanStats st,String build,int tries,File proved,File running)throws IOException{
+            long t0=System.nanoTime();
+            writeTagOrThrow(running,build+":"+(tries+1));
+            boolean same=roundTrips(lean);
+            st.proofMs=(System.nanoTime()-t0)/1_000_000L;
+            if(same){writeTag(proved,build);running.delete();st.proved++;}
+            else{writeTag(running,build+":"+MISMATCH);leanMismatch=true;st.mismatches++;android.util.Log.w(TAG,"lean round trip differs; format 1");}
+            return same;
+        }
         /** A round trip of this build did not match in this process (the marker keeps it for the next process). */
         boolean leanMismatch;
         /** Format 1. v5.2 P6 (design v5.2 10절): over the 16 MiB byte line in format 1, a store this process read as format 2 or
@@ -265,10 +270,31 @@ public final class ProtectedDatabase implements AutoCloseable {
         byte[] formatOne(LeanStats st){byte[] p;
             try{p=snapshot(db);}catch(CoreException e){
                 if(e.getCause()!=OVER_BYTES||(st.opened!=2&&st.last!=2)||leanMismatched())throw e;
-                CAPACITY_KIND.remove();p=snapshotLean(db);st.forced++;st.last=2;st.plainBytes=p.length;
+                CAPACITY_KIND.remove();p=forcedLean(st,e);st.forced++;st.last=2;st.plainBytes=p.length;
                 android.util.Log.w(TAG,"format 1 over the line; format 2 written");return p;
             }
             st.last=1;st.plainBytes=p.length;return p;}
+        /** P6's format 2, proved for this build first (the same marker rules as [writeSnapshot]): this build's proved tag: as is;
+         * else fewer than [PROOF_TRIES] tries: the round trip, and a mismatch refuses; a build whose proof died twice writes
+         * without one (better than every write stopped). Format 2 over the line too: that refusal. Any other failure: counted
+         * as [LeanStats#errors] and the format-1 refusal [over] again, counted as a refusal of the whole store as it was. */
+        byte[] forcedLean(LeanStats st,CoreException over){
+            byte[] lean=null;
+            try{
+                lean=snapshotLean(db);
+                String build=leanBuild;File proved=new File(path.getPath()+".lean-proved"),running=new File(path.getPath()+".lean-proof");
+                boolean same=true;
+                if(!build.equals(readTag(proved))){int tries=proofTries(readTag(running),build);if(tries<PROOF_TRIES)same=proveLean(lean,st,build,tries,proved,running);}
+                if(same){byte[] r=lean;lean=null;return r;}
+                leanOk=false;
+            }catch(CoreException x){
+                if(CAPACITY_CODE.equals(x.code))throw x;
+                st.errors++;
+            }catch(Throwable x){
+                st.errors++;android.util.Log.w(TAG,"forced lean failed: "+x.getClass().getSimpleName());
+            }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
+            CAPACITY_KIND.set(CAPACITY_TOTAL);throw over;
+        }
         /** This build's round trip did not match (here or in an earlier process of the build); no build known: treated so. */
         boolean leanMismatched(){String build=leanBuild;return leanMismatch||build.isEmpty()||(build+":"+MISMATCH).equals(readTag(new File(path.getPath()+".lean-proof")));}
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
@@ -372,10 +398,18 @@ public final class ProtectedDatabase implements AutoCloseable {
      * streamed). Empty (the default): every write is format 1. Restore reads both, always. [buildTag] names the build that
      * proved the lean round trip for a store (a small side file, no content), so the proof runs once per build and store. */
     private static volatile Set<String> leanStores=Collections.emptySet();
-    private static volatile String leanBuild="";
+    /** Package-visible for a test of the empty build (no build known: a write over the line is refused). */
+    static volatile String leanBuild="";
     public static void leanWrites(Set<String> names,String buildTag){
         if(names==null||buildTag==null||!buildTag.matches("[A-Za-z0-9_.-]{1,40}"))throw error("TEXT_STORE_FORMAT_INVALID");
         for(String n:names)name(n);leanStores=Collections.unmodifiableSet(new HashSet<>(names));leanBuild=buildTag;
+    }
+    /** v5.2 M1: names this build only ([leanWrites]'s stores are left as they are), for a process whose settings cannot be read:
+     * P6 then knows the build. Null or empty: nothing. */
+    public static void buildTag(String buildTag){
+        if(buildTag==null||buildTag.isEmpty())return;
+        if(!buildTag.matches("[A-Za-z0-9_.-]{1,40}"))throw error("TEXT_STORE_FORMAT_INVALID");
+        leanBuild=buildTag;
     }
     /** Measurement only, per store name: format of the last sealed write in this process (0 before any), lean proofs passed,
      * lean proofs that did not match, lean proofs or lean snapshots that failed (an error, or a proof left half way by a
@@ -449,10 +483,14 @@ public final class ProtectedDatabase implements AutoCloseable {
      * type of every value, so equal bytes mean equal schema, rows, rowids, types and values (the review 12/5 lowered the
      * peak: no format-1 snapshot is made). Throws what restore or the snapshot throws. */
     static boolean roundTrips(byte[] lean){
+        String fake=roundTripForTest;if(fake!=null){if(fake.isEmpty())return false;throw error(fake);}
         SQLiteDatabase copy=null;byte[] again=null;
         try{copy=restoreCopy(lean);again=snapshotLean(copy);return Arrays.equals(again,lean);}
         finally{if(again!=null)Arrays.fill(again,(byte)0);if(copy!=null)copy.close();}
     }
+    /** Tests only (nothing in the app sets it): null, the default, is the real round trip; "" makes it differ; any other text
+     * is thrown as that error code. */
+    static volatile String roundTripForTest;
     /** [plain] (format 1 or 2) restored into a fresh memory database the caller closes. For the proof and the fixture test. */
     static SQLiteDatabase restoreCopy(byte[] plain){
         SQLiteDatabase copy=SQLiteDatabase.create(null);

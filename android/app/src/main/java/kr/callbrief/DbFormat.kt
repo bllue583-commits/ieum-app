@@ -27,10 +27,15 @@ internal object DbFormat {
     /** Puts the stored format in force for the next write. */
     fun load(s:JSONObject?) {
         val lean=valid(s?.opt(KEY))==2
-        ProtectedDatabase.leanWrites(if(lean) setOf(GeneralLocalStore.DATABASE) else emptySet(),"v"+BuildConfig.VERSION_CODE)
+        ProtectedDatabase.leanWrites(if(lean) setOf(GeneralLocalStore.DATABASE) else emptySet(),build())
     }
-    /** Called where the store opens: the stored format before the first write. Never throws. */
-    fun loadFrom(context:Context) { runCatching { load(SecureSettings(context.applicationContext ?: context).snapshot()) } }
+    private fun build()="v"+BuildConfig.VERSION_CODE
+    /** Called where the store opens: the stored format before the first write. Never throws. The build is named first, so a
+     * process whose settings cannot be read still knows it (P6 needs it; v5.2 M1). */
+    fun loadFrom(context:Context) {
+        runCatching { ProtectedDatabase.buildTag(build()) }
+        runCatching { load(SecureSettings(context.applicationContext ?: context).snapshot()) }
+    }
 
     /** This process's counts already added to [STATS]. */
     private var reportedProved=0;private var reportedMismatches=0;private var reportedErrors=0;private var reportedForced=0
