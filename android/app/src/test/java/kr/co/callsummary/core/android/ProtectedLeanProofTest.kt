@@ -83,27 +83,44 @@ class ProtectedLeanProofTest : ProtectedTextHostTestBase() {
         marker.writeText("f3:2");lean(false,"f3")
         port().use { insert(it,40_004) }
         assertEquals(2,st.last);assertEquals(forced+3,st.forced);assertEquals(m+1,st.mismatches);assertEquals(proved+1,st.proved);assertEquals("f3:2",marker.readText())
+        assertEquals("written without a proof: forced and errors both",e+1,st.errors)
         ProtectedDatabase.roundTripForTest=null
         assertEquals(before.size+3,port().use { dump(it) }.size)
     }
 
-    /** M2: a forced write that fails other than for size is counted as an error and refused as the full store it is (counted
-     * as before); a proof that failed twice so writes without one; a size refusal inside is that refusal. */
+    /** M2: a forced write whose proof throws (an Exception) is refused as the full store it is (counted as before), counted as
+     * an error and kept as "<build>:mismatch": the next write of that build is refused without a proof; another build proves
+     * afresh. A size refusal inside is that refusal. */
     @Test fun aForcedWriteThatFailsOtherwiseIsCountedAndRefusedAsFull()=io{
         lean(true,"g0");port().use { insert(it,1);overTheLine(it) };assertEquals(2,st.last)
-        val before=port().use { dump(it) };val forced=st.forced;val e=st.errors;val full=full()
+        val before=port().use { dump(it) };val forced=st.forced;val e=st.errors;val m=st.mismatches;val full=full()
         val row=ProtectedDatabase.capacityFailures(ProtectedDatabase.CAPACITY_ROW,name)
         ProtectedDatabase.roundTripForTest="TEXT_STORE_SNAPSHOT_FAILED";lean(false,"g1")
         port().use { p -> refused { insert(p,50_000) } }
-        assertEquals(e+1,st.errors);assertEquals(full+1,full());assertEquals("g1:1",marker.readText());assertEquals(forced,st.forced)
+        assertEquals(e+1,st.errors);assertEquals(full+1,full());assertEquals("g1:mismatch",marker.readText());assertEquals(forced,st.forced)
+        assertEquals("not a proved mismatch",m,st.mismatches)
         port().use { p -> refused { insert(p,50_001) } }
-        assertEquals(e+2,st.errors);assertEquals(full+2,full());assertEquals("g1:2",marker.readText())
-        port().use { insert(it,50_002) };assertEquals(forced+1,st.forced);assertEquals(e+2,st.errors);assertEquals(2,st.last)
+        assertEquals("no proof again",e+1,st.errors);assertEquals(full+2,full());assertEquals("g1:mismatch",marker.readText());assertEquals(forced,st.forced)
         ProtectedDatabase.roundTripForTest=ProtectedDatabase.CAPACITY_CODE;lean(false,"g2")
-        port().use { p -> refused { insert(p,50_003) } };assertEquals(e+2,st.errors);assertEquals(full+3,full())
+        port().use { p -> refused { insert(p,50_002) } };assertEquals(e+1,st.errors);assertEquals(full+3,full())
         assertEquals(row,ProtectedDatabase.capacityFailures(ProtectedDatabase.CAPACITY_ROW,name))
-        ProtectedDatabase.roundTripForTest=null
+        ProtectedDatabase.roundTripForTest=null;val proved=st.proved;lean(false,"g3")
+        port().use { insert(it,50_003) }
+        assertEquals(proved+1,st.proved);assertEquals("g3",provedTag.readText());assertEquals(forced+1,st.forced);assertEquals(2,st.last)
         assertEquals(before.size+1,port().use { dump(it) }.size)
+    }
+
+    /** M-a: on the normal path, a proof that throws sends that write to format 1; over the line the forced write in the same
+     * write does not prove again ("<build>:1" goes straight to "<build>:mismatch", one error) and is refused. */
+    @Test fun aProofThatThrowsOnTheNormalPathIsNotTriedAgainInTheSameWrite()=io{
+        lean(true,"k0");port().use { insert(it,1);overTheLine(it) };assertEquals(2,st.last)
+        val before=port().use { dump(it) };val forced=st.forced;val e=st.errors;val m=st.mismatches;val full=full()
+        ProtectedDatabase.roundTripForTest="TEXT_STORE_SNAPSHOT_FAILED";lean(true,"k1")
+        port().use { p -> refused { insert(p,60_000) } }
+        assertEquals("one proof, one error",e+1,st.errors);assertEquals("k1:mismatch",marker.readText());assertEquals(m,st.mismatches)
+        assertEquals(forced,st.forced);assertEquals(full+1,full());assertEquals("k0",provedTag.readText())
+        ProtectedDatabase.roundTripForTest=null
+        assertEquals(before,port().use { dump(it) })
     }
 
     /** M1: a process whose settings cannot be read still names its build where the call store opens, so a store read as
