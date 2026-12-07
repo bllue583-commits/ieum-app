@@ -34,14 +34,97 @@ class ReviewPickTest {
         assertEquals(-1,ReviewPick.lineOf(emptyList(),"아무거나"))
     }
 
-    @Test fun flagsTheUnsureOnesStrongestFirstAtMostThree() {
+    @Test fun flagsEveryUnsureLineStrongestFirst() {
         val c=call("a",1,tasks=listOf(task("견적서는 금요일까지",owner="unknown",id="w2"),task("철근 D13 이 톤",tentative=true),task("네 들어가세요")),
             heard=listOf("단단 이엔씨"),times=NumberGuard.Times(lines.indices.map { it*5000L },lines.indices.map { it*5000L+4000 },mapOf(0 to listOf("1"))))
         val f=ReviewPick.flagged(c)
-        assertEquals(listOf(ReviewPick.Kind.OWNER,ReviewPick.Kind.NUMBER,ReviewPick.Kind.NAME),f.map { it.kind })
-        assertEquals(listOf(2,1,3),f.map { it.line })
+        // v5.3: no cut to three (the fourth, line 0's unsure number, used to be dropped and its probability was undefined).
+        assertEquals(listOf(ReviewPick.Kind.OWNER,ReviewPick.Kind.NUMBER,ReviewPick.Kind.NAME,ReviewPick.Kind.HEARD),f.map { it.kind })
+        assertEquals(listOf(2,1,3,0),f.map { it.line })
         // A sure item with an exact quote is not asked.
         assertTrue(ReviewPick.flagged(call("b",1,tasks=listOf(task("네 들어가세요")))).isEmpty())
+    }
+
+    // ---- v5.3 bundle 2: coins, pi, thinning, expiry ------------------------------------------------------------------------
+    private val unsure=NumberGuard.Times(lines.indices.map { it*5000L },lines.indices.map { it*5000L+4000 },mapOf(0 to listOf("1")))
+    private fun shortFlagged()=call("s",1,ms=90_000,tasks=listOf(task("견적서는 금요일까지",owner="unknown",id="w2"),task("철근 D13 이 톤",tentative=true)))
+    private fun longFlagged()=call("l",2,ms=600_000,tasks=listOf(task("견적서는 금요일까지",owner="unknown",id="w2")),heard=listOf("단단 이엔씨"),times=unsure)
+
+    @Test fun piIsWrittenAtTheDraw() {
+        val r=java.util.Random(1)
+        // Drawn whole: one item, pi = w, and its flagged lines get no coin of their own.
+        assertEquals(listOf(ReviewPick.Kind.WHOLE to 1.0),ReviewPick.coins(shortFlagged(),1.0,1.0,r).map { it.kind to it.pi })
+        // Not drawn whole on a call that could have been: every flagged line, pi = q(1-w).
+        val s=ReviewPick.coins(shortFlagged(),0.0,1.0,r)
+        assertEquals(listOf(2,1),s.map { it.line });assertTrue(s.all { it.pi==1.0 })
+        assertTrue(ReviewPick.coins(shortFlagged(),0.25,1.0,java.util.Random(3)).let { it.isEmpty() || it.first().kind==ReviewPick.Kind.WHOLE || it.all { i -> i.pi==0.75 } })
+        // A long call can never be drawn whole: pi = q, whatever w.
+        val l=ReviewPick.coins(longFlagged(),1.0,1.0,r)
+        assertEquals(3,l.size);assertTrue(l.all { it.pi==1.0 && it.kind!=ReviewPick.Kind.WHOLE })
+        assertTrue(ReviewPick.coins(longFlagged(),0.5,0.0,r).isEmpty())
+        // A short call with no words is not drawn whole.
+        assertFalse(ReviewPick.wholeEligible(ReviewPick.Call("e",1,60_000,listOf(""," "),null,emptyList(),emptyList())))
+        assertFalse(ReviewPick.wholeEligible(call("x",1,ms=10_000)));assertTrue(ReviewPick.wholeEligible(call("y",1,ms=180_000)))
+    }
+
+    @Test fun aFixedSeedGivesTheSameDraw() {
+        fun draw(seed:Long)=listOf(shortFlagged(),longFlagged(),call("n",3,ms=120_000)).flatMap { ReviewPick.coins(it,0.3,0.5,java.util.Random(seed+it.atMs)) }
+            .map { Triple(it.key,it.kind,it.pi) }
+        assertEquals(draw(42),draw(42))
+        val t1=ReviewPick.thin((1..9).toList(),{ it<=2 },4,java.util.Random(9));val t2=ReviewPick.thin((1..9).toList(),{ it<=2 },4,java.util.Random(9))
+        assertEquals(t1,t2)
+    }
+
+    /** Monte Carlo: over many days, how often each item is drawn equals the pi written on it (Poisson sample), and after
+     * thinning, 1{kept}/pi averages 1 for every item (the Horvitz-Thompson condition the answers are weighted by). */
+    @Test fun drawnFrequencyMatchesPi() {
+        val calls=listOf(shortFlagged(),longFlagged(),call("n",3,ms=120_000),call("m",4,ms=150_000,tasks=listOf(task("철근 D13 이 톤",guard=listOf("number")))))
+        val w=0.05;val q=0.2;val n=40_000
+        val drawn=HashMap<String,Int>();val pis=HashMap<String,Double>()
+        val ht=HashMap<String,Double>();val ht2=HashMap<String,Double>()
+        val r=java.util.Random(20261207)
+        repeat(n) {
+            val items=calls.flatMap { ReviewPick.coins(it,w,q,r) }
+            for(i in items) { drawn.merge(i.key,1) { a,b -> a+b };pis.putIfAbsent(i.key,i.pi)?.let { p -> assertEquals(p,i.pi,1e-12) } }
+            val t=ReviewPick.thin(items,{ it.random },2,r)
+            for((i,share) in t.keep) { val v=1.0/(i.pi*share);ht.merge(i.key,v) { a,b -> a+b };ht2.merge(i.key,v*v) { a,b -> a+b } }
+        }
+        // Every possible item showed up, with the pi the design gives.
+        assertEquals(mapOf("s#whole" to w,"n#whole" to w,"m#whole" to w,"s#2" to q*(1-w),"s#1" to q*(1-w),"m#1" to q*(1-w),"l#2" to q,"l#3" to q,"l#0" to q),pis)
+        for((k,p) in pis) {
+            val f=drawn.getValue(k).toDouble()/n
+            assertEquals("drawn share of $k",p,f,4*Math.sqrt(p*(1-p)/n))
+            val mean=ht.getValue(k)/n;val sd=Math.sqrt(ht2.getValue(k)/n-mean*mean)
+            // Thinning with whole calls first leaves a flagged line no chance on a day when two whole calls are drawn
+            // (w² ≈ 0.003 here): that is the only bias, and it is below the tolerance.
+            assertEquals("1{kept}/pi of $k",1.0,mean,5*sd/Math.sqrt(n.toDouble())+0.01)
+        }
+    }
+
+    @Test fun thinningKeepsWholeCallsFirstAndAtRandom() {
+        val r=java.util.Random(5)
+        // Room for all: nothing changes.
+        assertEquals(ReviewPick.Thinned((1..3).map { it to 1.0 },emptyList()),ReviewPick.thin((1..3).toList(),{ false },3,r))
+        assertEquals(ReviewPick.Thinned((1..3).map { it to 1.0 },emptyList()),ReviewPick.thin((1..3).toList(),{ false },0,r))
+        // 2 whole + 6 flagged, room 4: both whole kept (× 1), 2 of 6 flagged (× 1/3).
+        val t=ReviewPick.thin((1..8).toList(),{ it<=2 },4,r)
+        assertEquals(listOf(1,2),t.keep.filter { it.second==1.0 }.map { it.first })
+        assertEquals(2,t.keep.count { it.first>2 && Math.abs(it.second-1.0/3)<1e-12 });assertEquals(4,t.dropped.size)
+        // 3 whole, room 2: 2 of 3 whole (× 2/3), every flagged line goes.
+        val u=ReviewPick.thin((1..5).toList(),{ it<=3 },2,r)
+        assertEquals(2,u.keep.size);assertTrue(u.keep.all { it.first<=3 && Math.abs(it.second-2.0/3)<1e-12 })
+        assertEquals(setOf(4,5),u.dropped.filter { it>3 }.toSet())
+        // Uniform: each of 6 flagged lines kept about a third of the time.
+        val kept=IntArray(7)
+        repeat(30_000) { ReviewPick.thin((1..6).toList(),{ false },2,r).keep.forEach { kept[it.first]++ } }
+        for(i in 1..6) assertEquals(1.0/3,kept[i]/30_000.0,0.02)
+    }
+
+    @Test fun waitingItemsExpireWithAReason() {
+        val day=86_400_000L
+        assertEquals("age",ReviewPick.expiry(0,7*day,true,7*day))
+        assertEquals("textGone",ReviewPick.expiry(0,3*day,false,7*day))
+        assertEquals(null,ReviewPick.expiry(0,3*day,true,7*day))
     }
 
     @Test fun drawsWholeShortCallsFirstThenFlags() {
