@@ -3,7 +3,12 @@
 
 The phone reads app/config.json once per heartbeat (docs/OPERATIONS.md, "엔진 측정대와 측정 표본"). A typo there
 silently means "off", so the copy step refuses anything the phone would not understand.
-Usage: config_check.py <file>   (exit 0 and one summary line when fine, exit 1 with the reasons otherwise)
+Usage: config_check.py <file> [--previous <file>]   (exit 0 and one summary line when fine, exit 1 with the reasons otherwise)
+
+--previous (roadmap N8, rule 6): the file the phone reads now (the mailbox's app/config.json) or the base branch's copy. A
+block in STICKY that it has must still be there: ops/inbox-config.json is one line, two branches editing it collide, and a
+merge that drops the db/review/update block would silently send the phone back to its default (format 1, review off).
+Dropping one of these blocks on purpose is a hand edit of the mailbox file, never a push.
 """
 import json
 import re
@@ -156,17 +161,50 @@ def summary(cfg):
     return "bench=%s samples=%s budgetMin=%d budgetPct=%d webMax=%d site=%s" % ("on" if b.get("on") is True else "off", "on" if s.get("on") is True else "off", budget, pct, web, where)
 
 
+STICKY = ("db", "review", "update")
+
+
+def dropped(cfg, prev):
+    """Blocks in STICKY that prev has and cfg lacks (cfg already passed problems(), so it is an object)."""
+    if not isinstance(prev, dict):
+        return []
+    return [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
+            for k in STICKY if k in prev and k not in cfg]
+
+
+def _load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def main(argv):
-    if len(argv) != 2:
+    args = argv[1:]
+    prev_path = None
+    if "--previous" in args:
+        i = args.index("--previous")
+        if i + 1 >= len(args):
+            print(__doc__)
+            return 2
+        prev_path = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 1:
         print(__doc__)
         return 2
     try:
-        with open(argv[1], encoding="utf-8") as f:
-            cfg = json.load(f)
+        cfg = _load(args[0])
     except (OSError, ValueError) as e:
-        print(f"cannot read {argv[1]}: {e}")
+        print(f"cannot read {args[0]}: {e}")
         return 1
     bad = problems(cfg)
+    if not bad and prev_path:
+        try:
+            prev = _load(prev_path)
+        except FileNotFoundError:
+            prev = None  # no previous file (first copy, 404): nothing to keep
+        except (OSError, ValueError) as e:
+            print(f"cannot read the previous file {prev_path}: {e}")
+            return 1
+        bad = dropped(cfg, prev)
     for p in bad:
         print(p)
     if bad:

@@ -25,7 +25,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check the file
-        run: python3 tools/inbox/config_check.py ops/inbox-config.json
+        env:
+          GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
+        run: |
+          # Roadmap N8: compare with what the phone reads now, so a merge cannot drop the db/review/update block. Only a
+          # 404 (no file yet) skips the comparison; any other failure stops the copy.
+          prev="$RUNNER_TEMP/previous.json"
+          [ -n "$GH_TOKEN" ] || { echo "::error title=inbox-config::IEUM_INBOX_TOKEN secret is not set"; exit 1; }
+          if gh api "repos/$INBOX/contents/app/config.json" --jq .content > "$RUNNER_TEMP/prev.b64" 2> "$RUNNER_TEMP/prev.err"; then
+            base64 -d "$RUNNER_TEMP/prev.b64" > "$prev"
+            python3 tools/inbox/config_check.py ops/inbox-config.json --previous "$prev"
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/prev.err"; then
+            echo "no app/config.json in the mailbox yet: nothing to keep"
+            python3 tools/inbox/config_check.py ops/inbox-config.json
+          else
+            cat "$RUNNER_TEMP/prev.err"; echo "::error title=inbox-config::could not read the mailbox's app/config.json"; exit 1
+          fi
       - name: Copy to the mailbox
         env:
           GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
