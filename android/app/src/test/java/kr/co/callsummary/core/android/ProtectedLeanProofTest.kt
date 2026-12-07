@@ -142,4 +142,24 @@ class ProtectedLeanProofTest : ProtectedTextHostTestBase() {
             GeneralLocalStore.openPort(context).use { p -> assertEquals(10,(p.query("SELECT count(*) AS n FROM m1_probe").single()["n"] as Number).toInt()) }
         } finally { prefs.edit().remove("state").commit();gs.last=saved[0];gs.opened=saved[1];gs.forced=saved[2] }
     }
+
+    /** 12/8 review: under the line too, a proof that throws an Exception is kept as "<build>:mismatch", not as one more try.
+     * Before, a marker left by a process that died in its proof ("<build>:1") plus one throwing proof made "<build>:2", and a
+     * later write over the line in the same open store (read as format 2) was written in format 2 without any proof. */
+    @Test fun aProofThatThrowsUnderTheLineIsAMismatchNotATry()=io{
+        lean(true,"n0");port().use { insert(it,1) };assertEquals(2,st.last)
+        marker.writeText("n1:1")
+        ProtectedDatabase.roundTripForTest="TEXT_STORE_SNAPSHOT_FAILED";lean(true,"n1")
+        val e=st.errors;val m=st.mismatches;val forced=st.forced;val proved=st.proved
+        port().use { p ->
+            assertEquals(2,st.opened)
+            insert(p,2)
+            assertEquals("that write is format 1",1,st.last);assertEquals(e+1,st.errors);assertEquals(m,st.mismatches)
+            assertEquals("n1:mismatch",marker.readText())
+            ProtectedDatabase.roundTripForTest=null
+            refused { overTheLine(p) }
+        }
+        assertEquals(forced,st.forced);assertEquals(proved,st.proved);assertEquals("n1:mismatch",marker.readText());assertEquals("n0",provedTag.readText())
+        assertEquals("the refused rows are not there",listOf(1,2),port().use { dump(it) }.map { (it["id"] as Number).toInt() })
+    }
 }
