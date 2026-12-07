@@ -25,6 +25,14 @@ async function idb(mode, f) {
 }
 const loadKeys = () => idb("readonly", s => s.get("pair")).catch(() => null);
 const saveKeys = pair => idb("readwrite", s => s.put(pair, "pair"));
+// When this browser's key was made (12/7; keys made before have none). The key itself is only ever read as "pair".
+const loadCreated = () => idb("readonly", s => s.get("created")).catch(() => null);
+const saveCreated = ms => idb("readwrite", s => s.put(ms, "created"));
+
+// ---- where the page runs (12/7: the reviewer answers on an iPhone, from the home-screen app only)
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const STANDALONE = navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+const IOS_TAB = IOS && !STANDALONE;
 const getToken = () => { try { return localStorage.getItem("ieum-review-token") || ""; } catch { return ""; } };
 const setToken = t => { try { t ? localStorage.setItem("ieum-review-token", t) : localStorage.removeItem("ieum-review-token"); } catch {} };
 
@@ -263,7 +271,10 @@ async function showKey() {
   const print = await fingerprint(pub);
   keyNow = keyState(print, REGISTERED);
   $("noKeyBox").hidden = true; $("pubBox").hidden = false;
-  $("pub").textContent = pub;
+  $("pub").textContent = pub; $("pubText").value = pub;
+  const created = await loadCreated();
+  $("keyFacts").textContent = `이 브라우저의 키: ${short(print)} · 만든 날: ${created ? new Date(created + 9 * 3600e3).toISOString().slice(0, 10) : "모름(12/7 이전에 만든 키)"}`;
+  $("appWarn").hidden = !(IOS && STANDALONE);
   $("keyStateText").textContent = `${STATE_TEXT[keyNow]} (이 브라우저: ${short(print)}, 앱: ${short(REGISTERED.current)})`;
   $("keyLine").textContent = keyNow === KEY_REGISTERED ? "" : STATE_TEXT[keyNow];
   $("keyLine").hidden = keyNow === KEY_REGISTERED;
@@ -271,33 +282,43 @@ async function showKey() {
 
 // Ask the browser to keep this site's data (the key) when it clears storage under pressure. It cannot stop a "clear site
 // data when the browser closes" setting or a manual clear; the page says so when the answer is no.
-async function askPersist() {
-  const note = $("persistNote");
+// Asked once more right after a key is made; the answer shows in the one line ([persistLine]).
+async function askPersist() { await persistLine(); }
+
+// One line, always (12/7): what the browser said about keeping this site's data.
+async function persistLine() {
+  const l = $("persistLine");
   try {
-    const ok = navigator.storage?.persist ? await navigator.storage.persist() : false;
-    note.textContent = ok ? "브라우저가 이 사이트의 데이터(키)를 지우지 않고 보관하기로 했어요."
-      : "브라우저가 이 사이트의 데이터를 계속 보관하겠다고 약속하지 않았어요. 브라우저를 닫을 때 사이트 데이터를 지우는 설정이면 키가 사라져요. 그 설정을 끄거나 이 사이트를 예외로 두세요.";
-    note.className = ok ? "note okmsg" : "note err";
-  } catch { note.textContent = "브라우저에 데이터 보관을 요청하지 못했어요."; note.className = "note err"; }
-  note.hidden = false;
+    if (navigator.storage?.persist && !(await navigator.storage.persisted?.())) await navigator.storage.persist();
+    const ok = await navigator.storage?.persisted?.();
+    l.textContent = ok === true ? "데이터 보관: 브라우저가 이 사이트의 데이터(키)를 보관하기로 했어요."
+      : ok === false ? "데이터 보관: 약속받지 못했어요. 사이트 데이터를 지우면 키도 지워져요." : "데이터 보관: 이 브라우저는 알려 주지 않아요.";
+    l.className = ok === true ? "note okmsg" : "note err";
+  } catch { l.textContent = "데이터 보관: 확인하지 못했어요."; l.className = "note err"; }
+  l.hidden = false;
 }
 async function showPersisted() {
   // Only looks (no new request on every visit): a key kept without the promise gets the same warning.
   try {
     if (!keys || !navigator.storage?.persisted || await navigator.storage.persisted()) return;
-    const note = $("persistNote");
-    note.textContent = "브라우저가 이 사이트의 데이터(키)를 계속 보관하겠다고 약속하지 않았어요. 브라우저를 닫을 때 사이트 데이터를 지우는 설정이면 키가 사라져요.";
-    note.className = "note err"; note.hidden = false;
     $("keyLine").textContent = [$("keyLine").textContent, "키 보관이 약속되지 않았어요(설정 화면 참고)."].filter(Boolean).join(" ");
     $("keyLine").hidden = false;
   } catch {}
 }
 
 async function start() {
+  // An iPhone's Safari tab: no key, no token here, only the way to the home-screen app (its storage is separate).
+  $("iosTabBox").hidden = !IOS_TAB; $("keyArea").hidden = IOS_TAB; $("tokenBox").hidden = IOS_TAB;
+  if (IOS_TAB) { $("head").textContent = "홈 화면에 추가한 앱에서 여세요."; $("keyLine").hidden = true; show("setup"); return; }
   keys = await loadKeys();
   await showKey();
   showPersisted();
-  if (!keys || !getToken()) { $("head").textContent = keys ? "우편함 토큰이 필요해요." : "이 브라우저에는 확인용 키가 없어요."; show("setup"); return; }
+  persistLine();
+  if (!keys || !getToken()) {
+    // Told apart (12/7): a key without a token is a different fix from a lost key.
+    $("head").textContent = keys ? "키는 있어요. 우편함 토큰만 넣으세요." : "이 브라우저에는 확인용 키가 없어요.";
+    show("setup"); return;
+  }
   $("head").textContent = "확인 요청을 불러오는 중…";
   try {
     queue = await listClips();
@@ -315,17 +336,31 @@ async function start() {
 $("lostKey").onclick = () => { $("confirmBox").hidden = false; };
 $("cancelKey").onclick = () => { $("confirmBox").hidden = true; };
 $("makeKey").onclick = async () => {
+  if (IOS_TAB) return; // a key made in a Safari tab would live where Safari may clear it, apart from the home-screen app
   if (await loadKeys()) { $("head").textContent = "이미 키가 있어요. 새로 만들려면 브라우저 데이터를 지운 뒤 다시 하세요."; return; }
   const pair = await newKeyPair();
   await saveKeys(pair);
+  await saveCreated(Date.now());
   keys = pair;
   $("justMade").hidden = false;
+  if (IOS) $("justMade").innerHTML = "<b>키를 만들었어요.</b> 확인 요청은 홈 화면의 이 앱에서만 열려요. Safari나 다른 앱에서는 열리지 않아요.";
   await askPersist();
   await start();
   show("setup"); // a new key is not registered yet: stay where its public key and the notes are
   $("head").textContent = "새 키를 만들었어요. 아래 공개 키를 Claude에게 주세요.";
 };
-$("copyPub").onclick = () => navigator.clipboard?.writeText($("pub").textContent).then(() => { $("copyPub").textContent = "복사됨"; });
+// Copy; where the clipboard is refused (some home-screen apps), the key goes in a box, selected, to copy by hand.
+$("copyPub").onclick = async () => {
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+    await navigator.clipboard.writeText($("pub").textContent);
+    $("copyPub").textContent = "복사됨";
+  } catch {
+    const t = $("pubText"); t.hidden = false; $("pub").hidden = true;
+    t.focus(); t.select(); t.setSelectionRange(0, t.value.length);
+    $("copyNote").textContent = "자동 복사가 막혔어요. 선택된 글을 길게 눌러 복사하세요."; $("copyNote").hidden = false;
+  }
+};
 $("saveToken").onclick = () => { setToken($("token").value.trim()); $("token").value = ""; start(); };
 $("forgetToken").onclick = () => { setToken(""); $("head").textContent = "토큰을 지웠어요."; };
 $("openSetup").onclick = () => show("setup");

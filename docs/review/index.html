@@ -8,8 +8,14 @@
 <!-- 확인 요청 (user 12/4): the reviewer's page. The phone seals each clip to this browser's key (ECDH P-256 + AES-GCM, see
      crypto.js); the private key is made here, cannot be exported, and stays in this browser. The page talks to the GitHub API
      only. No call content is in this file or anywhere on this site. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://api.github.com; media-src blob:; img-src data:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://api.github.com; media-src blob:; img-src 'self' data:; manifest-src 'self'; form-action 'none'; base-uri 'none'">
 <title>이음 확인 요청</title>
+<!-- 12/7: the reviewer answers on an iPhone, from the page added to the home screen (its own storage, outside Safari's 7-day
+     rule for sites). -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="이음 확인">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <style>
 :root{--bg:#f2f4f6;--card:#ffffff;--ink:#191f28;--sub:#6b7684;--line:#e5e8eb;--accent:#3268f0;--warn:#d98a00;--bad:#e5484d;--ok:#12a150;--pick:#e8efff}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#101215;--card:#1b1e23;--ink:#eceef1;--sub:#9aa4b0;--line:#2b3038;--accent:#6f96ff;--warn:#f0b030;--bad:#ff6b6f;--ok:#3dcc7a;--pick:#22304f}}
@@ -65,6 +71,15 @@ audio{width:100%;margin:6px 0 4px}
 
 <section id="setup" hidden>
   <h2>처음 설정</h2>
+  <div id="iosTabBox" hidden>
+    <p class="sub"><b>아이폰에서는 홈 화면에 추가한 앱에서만 키를 만들고 답해요.</b> Safari 탭에 둔 키는 Safari가 지울 수 있고, 홈 화면 앱과 Safari는 저장소가 서로 달라요.</p>
+    <ol class="sub">
+      <li>아래쪽의 <b>공유</b> 단추를 누르세요.</li>
+      <li><b>홈 화면에 추가</b>를 고르세요.</li>
+      <li>홈 화면에 생긴 <b>이음 확인</b> 아이콘으로 여세요. 키 만들기와 토큰 넣기는 거기서 해요.</li>
+    </ol>
+  </div>
+  <div id="keyArea">
   <div id="noKeyBox" hidden>
     <p class="sub"><b>이 브라우저에는 확인용 키가 없어요.</b> 앱에 등록된 키는 <b id="regPrint"></b>로 시작해요.</p>
     <p class="sub">다른 컴퓨터나 다른 브라우저에서 키를 만들었다면 그곳에서 이 페이지를 여세요. 그 키로만 확인 요청이 열려요.</p>
@@ -80,12 +95,17 @@ audio{width:100%;margin:6px 0 4px}
   <div id="pubBox" hidden>
     <p class="sub" id="keyStateText"></p>
     <p class="sub okmsg" id="justMade" hidden><b>키를 만들었어요.</b> 확인 요청은 이 기기의 이 브라우저(예: 이 폰의 Chrome)에서만 열려요. 이 페이지를 홈 화면에 추가하거나 북마크해 두세요.</p>
+    <p class="sub" id="keyFacts"></p>
     <p class="sub">이 브라우저의 공개 키 (새 키라면 Claude에게 주세요)</p>
     <span class="key" id="pub"></span>
+    <textarea id="pubText" class="key" readonly hidden rows="4"></textarea>
     <button id="copyPub">복사</button>
+    <p class="note" id="copyNote" hidden></p>
+    <p class="note err" id="appWarn" hidden>홈 화면의 이 아이콘을 지우거나 다른 앱(Safari·Chrome)에서 열면 키가 없습니다.</p>
   </div>
-  <p class="note" id="persistNote" hidden></p>
-  <div style="margin-top:14px">
+  </div>
+  <p class="note" id="persistLine" hidden></p>
+  <div style="margin-top:14px" id="tokenBox">
     <label class="sub" for="token">우편함 토큰</label>
     <p class="note">GitHub에서 우편함 저장소 하나만, Contents 읽기·쓰기 권한의 토큰(fine-grained)을 만들어 붙여 넣으세요.</p>
     <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
