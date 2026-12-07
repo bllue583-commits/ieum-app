@@ -31,7 +31,9 @@ internal object ReviewPick {
 
     enum class Kind(val code:String,val rank:Int) { OWNER("owner",0),NUMBER("number",1),NAME("name",2),QUOTE("quote",3),HEARD("heard",4),WHOLE("whole",9) }
 
-    data class Task(val itemId:String?,val title:String,val owner:String,val quote:String,val tentative:Boolean,val guard:List<String>,val quoteFuzzy:Boolean)
+    /** [due]: the date the analysis gave (as the app shows it), null when none; [applied]: the phone put it in the ledger. */
+    data class Task(val itemId:String?,val title:String,val owner:String,val quote:String,val tentative:Boolean,val guard:List<String>,val quoteFuzzy:Boolean,
+                    val due:String?=null,val applied:Boolean=false)
     data class Call(val key:String,val atMs:Long,val durationMs:Long,val lines:List<String>,val times:NumberGuard.Times?,
                     val tasks:List<Task>,val heardNames:List<String>)
     /** [pi]: the probability this item had of being drawn, written at the draw (and multiplied by [thin]'s share later). */

@@ -141,6 +141,8 @@ internal object Review {
                 "notPromise" -> out+=Effect(id,true,null)
                 "owner" -> out+=Effect(id,false,"관리자 확인: 맡는 쪽이 반대예요"+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.let { ", $it" } ?: ""))
                 "wrong","number" -> out+=Effect(id,false,"관리자 확인: "+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.take(80) ?: "내용이 달라요"))
+                // v5.3 (design 7): the page can judge a date now (meta v2 carries it).
+                "date" -> out+=Effect(id,false,"관리자 확인: "+(t.optString("text").trim().takeIf { it.isNotEmpty() }?.take(80) ?: "날짜가 달라요"))
             }
         }
         one(answer.optJSONObject("task"))
@@ -226,19 +228,38 @@ internal object Review {
             val times=NumberGuard.Times.parse(row.segmentsJson)?.takeIf { it.size==lines.size }
             val applied=rec.applied
             val tasks=rec.analysis?.tasks.orEmpty().filter { it.op=="create" || it.op=="update" }.map { t ->
-                val itemId=applied.firstOrNull { a -> a.applied && a.title==t.title }?.itemId ?: t.taskId
-                ReviewPick.Task(itemId,t.title,t.owner,t.quote,t.tentative,t.guard,t.quoteFuzzy) }
+                val a=applied.firstOrNull { a -> a.applied && a.title==t.title }
+                ReviewPick.Task(a?.itemId ?: t.taskId,t.title,t.owner,t.quote,t.tentative,t.guard,t.quoteFuzzy,t.due,a!=null) }
             b to ReviewPick.Call(b.key,row.startedMs,row.durationMs,lines,times,tasks,ReviewPick.heard(rec.analysis?.corrected))
         }
     }
 
-    /** The clip's plaintext JSON: what the reviewer needs to answer, nothing else. No phone number, no file name. */
-    fun meta(id:String,item:ReviewPick.Item,who:String,from:Int,to:Int,clipFromMs:Long,clipToMs:Long):JSONObject {
+    const val META_SCHEMA="ieum.review.v2"
+    const val META_V=2
+    /** The clip's plaintext JSON: what the reviewer needs to answer, nothing else. No phone number, no file name.
+     *
+     * v2 (design v5.3 A2 and 10, bundle 3): what an answer must carry so it can be counted again later under any definition.
+     *  - the item: `h` (its hash, the ledger's key), `c` (the call's hash), `pi` (its inclusion probability at the draw, times
+     *    the thinning share), `sample` (whole / flag), `retest` (false: the second sealed copy is v5.9's; the page counts a
+     *    retest answer for agreement only);
+     *  - each check item: `due` (the app's date, null when none: the page judges dates from it), `flag{tentative, guard,
+     *    fuzzy}` (what the phone marked), `applied` (the phone put it in the ledger), `line` (the line of [lines] its quote
+     *    points at, −1 when not in this clip);
+     *  - `lineN`: for each line, whether it has a number or amount ([ReviewPick.hasNumber]). Per-line `p` and `fb` (v5.4) are
+     *    not written yet.
+     * `lines` stays a list of strings, so the page of either version reads a clip of either version. */
+    fun meta(id:String,item:ReviewPick.Item,who:String,from:Int,to:Int,clipFromMs:Long,clipToMs:Long,pi:Double=item.pi):JSONObject {
         val c=item.call
         fun task(t:ReviewPick.Task)=JSONObject().put("itemId",t.itemId ?: JSONObject.NULL).put("title",t.title).put("owner",t.owner).put("quote",t.quote)
-        return JSONObject().put("schema","ieum.review.v1").put("app",kr.callbrief.BuildConfig.VERSION_NAME).put("id",id).put("kind",item.kind.code)
+            .put("due",t.due?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("flag",JSONObject().put("tentative",t.tentative).put("guard",JSONArray(t.guard)).put("fuzzy",t.quoteFuzzy))
+            .put("applied",t.applied)
+            .put("line",ReviewPick.lineOf(c.lines,t.quote).let { l -> if(l in from until to) l-from else -1 })
+        return JSONObject().put("schema",META_SCHEMA).put("app",kr.callbrief.BuildConfig.VERSION_NAME).put("id",id).put("kind",item.kind.code)
+            .put("h",hash(item.key)).put("c",hash(c.key)).put("pi",pi).put("sample",if(item.random) "whole" else "flag").put("retest",false)
             .put("call",JSONObject().put("at",WHEN.format(Instant.ofEpochMilli(c.atMs).atZone(KST))).put("durationS",c.durationMs/1000).put("who",who))
             .put("lines",JSONArray().apply { for(i in from until to) put(c.lines[i]) })
+            .put("lineN",JSONArray().apply { for(i in from until to) put(ReviewPick.hasNumber(c.lines[i])) })
             .put("focus",if(item.line<0) -1 else item.line-from)
             .put("clip",JSONObject().put("rate",PipelineAudioMath.TARGET_RATE).put("fromMs",clipFromMs).put("toMs",clipToMs).put("silenceRemoved",item.line>=0))
             .apply { item.task?.let { put("task",task(it)) } }

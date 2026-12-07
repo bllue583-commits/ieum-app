@@ -161,6 +161,35 @@ class ReviewPickTest {
         assertEquals("관리자 확인: 2톤이 아니라 12톤",e[2].note)
     }
 
+    /** v5.3 bundle 3: the sealed meta is v2: the item's hash, call hash, pi and sample kind; each check item's due, flags,
+     * applied and line; a number mark per line. Lines stay strings (either page reads either clip). */
+    @Test fun metaV2CarriesWhatAnAnswerIsCountedBy() {
+        val t1=ReviewPick.Task("w1","철근 2톤 납품","me","철근 D13 이 톤",true,listOf("number"),false,"2026-12-10",true)
+        val t2=ReviewPick.Task(null,"견적서","them","견적서는 금요일까지",false,emptyList(),true)
+        val c=call("k",1_800_000_000_000L,ms=90_000,tasks=listOf(t1,t2))
+        val whole=ReviewPick.Item(ReviewPick.Kind.WHOLE,c,-1,null,0.05)
+        val m=Review.meta("c_x",whole,"상대",0,lines.size,0,90_000)
+        assertEquals("ieum.review.v2",m.getString("schema"));assertEquals(Review.META_V,2)
+        assertEquals(Review.hash("k#whole"),m.getString("h"));assertEquals(Review.hash("k"),m.getString("c"))
+        assertEquals(0.05,m.getDouble("pi"),0.0);assertEquals("whole",m.getString("sample"));assertFalse(m.getBoolean("retest"))
+        assertEquals(lines.size,m.getJSONArray("lines").length());assertEquals(lines[0],m.getJSONArray("lines").getString(0))
+        assertEquals(listOf(false,true,false,false,false),(0 until lines.size).map { m.getJSONArray("lineN").getBoolean(it) })
+        val a=m.getJSONArray("tasks").getJSONObject(0);val b=m.getJSONArray("tasks").getJSONObject(1)
+        assertEquals("2026-12-10",a.getString("due"));assertTrue(b.isNull("due"))
+        assertTrue(a.getJSONObject("flag").getBoolean("tentative"));assertEquals("number",a.getJSONObject("flag").getJSONArray("guard").getString(0))
+        assertTrue(b.getJSONObject("flag").getBoolean("fuzzy"))
+        assertTrue(a.getBoolean("applied"));assertFalse(b.getBoolean("applied"))
+        assertEquals(1,a.getInt("line"));assertEquals(2,b.getInt("line"))
+        // A flagged line: the window's lines, the line relative to it; a quote outside the window is -1. pi as thinned.
+        val flag=ReviewPick.Item(ReviewPick.Kind.NUMBER,c,1,t1,0.19)
+        val f=Review.meta("c_y",flag,"상대",0,3,0,5_000,pi=0.19*0.5)
+        assertEquals("flag",f.getString("sample"));assertEquals(0.095,f.getDouble("pi"),1e-12);assertEquals(1,f.getInt("focus"))
+        assertEquals(1,f.getJSONObject("task").getInt("line"))
+        assertEquals(-1,Review.meta("c_z",ReviewPick.Item(ReviewPick.Kind.QUOTE,c,2,t2),"상대",3,5,0,1).getJSONObject("task").getInt("line"))
+        // The answer can say the date is wrong.
+        assertEquals("관리자 확인: 날짜가 달라요",Review.effects(JSONObject().put("task",JSONObject().put("itemId","w1").put("status","date"))).single().note)
+    }
+
     private class FakeHub(var branch:Boolean=true):ReviewHub {
         val files=LinkedHashMap<String,String>()
         override fun ensureBranch() { branch=true }
