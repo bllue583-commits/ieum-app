@@ -11,7 +11,8 @@ import org.json.JSONObject
  * every build reads both. */
 internal object DbFormat {
     const val KEY="dbFormat"
-    /** Totals over processes (P4): proofs passed, proofs that did not match, errors, and the once-a-day format-1 size. */
+    /** Totals over processes (P4): proofs passed, proofs that did not match, errors, writes forced to format 2 over the line
+     * (P6), and the once-a-day format-1 size with the format-2 size of the same moment (P7). */
     const val STATS="dbFormatStats"
     const val DAY_MS=86_400_000L
     fun valid(v:Any?):Int?=(v as? Number)?.takeIf { it.toDouble()==it.toInt().toDouble() }?.toInt()?.takeIf { it==1 || it==2 }
@@ -32,16 +33,17 @@ internal object DbFormat {
     fun loadFrom(context:Context) { runCatching { load(SecureSettings(context.applicationContext ?: context).snapshot()) } }
 
     /** This process's counts already added to [STATS]. */
-    private var reportedProved=0;private var reportedMismatches=0;private var reportedErrors=0
+    private var reportedProved=0;private var reportedMismatches=0;private var reportedErrors=0;private var reportedForced=0
     @Volatile private var beat:JSONObject?=null
     @Volatile private var want:Int?=null
 
     /** Before each heartbeat (P4): adds this process's new counts to the totals in settings and, once a day while the store
-     * writes format 2, counts what format 1 would take now (nothing is written). Never throws. */
+     * writes format 2, counts what format 1 would take now (nothing is written) next to the format-2 bytes of that moment (P7:
+     * the last seal's, or the open's; not known yet in this process: not counted, tried at the next heartbeat). Never throws. */
     fun note(context:Context,now:Long=System.currentTimeMillis(),oneBytes:(String)->Long=ProtectedDatabase::formatOneBytes) { runCatching {
         val st=ProtectedDatabase.leanStats(GeneralLocalStore.DATABASE)
         val settings=SecureSettings(context.applicationContext ?: context)
-        val proved=st.proved;val mismatches=st.mismatches;val errors=st.errors
+        val proved=st.proved;val mismatches=st.mismatches;val errors=st.errors;val forced=st.forced
         val snap=settings.snapshot();want=valid(snap.opt(KEY))
         val old=snap.optJSONObject(STATS) ?: JSONObject()
         val totals=JSONObject(old.toString())
@@ -49,28 +51,31 @@ internal object DbFormat {
             totals.put("proved",old.optLong("proved")+(proved-reportedProved))
             totals.put("mismatches",old.optLong("mismatches")+(mismatches-reportedMismatches))
             totals.put("errors",old.optLong("errors")+(errors-reportedErrors))
+            totals.put("forced",old.optLong("forced")+(forced-reportedForced))
         }
         val lean=st.last==2 || (st.last==0 && st.opened==2)
-        if(lean && now-old.optLong("oneAtMs",0L)>=DAY_MS) {
+        val leanBytes=st.plainBytes
+        if(lean && leanBytes>0 && now-old.optLong("oneAtMs",0L)>=DAY_MS) {
             // -1: the store is not open in this process (try next heartbeat); -2: failed (counted as tried, not again today);
             // over 16 MiB comes back as 16 MiB + 1.
             val n=oneBytes(GeneralLocalStore.DATABASE)
-            if(n>=0) totals.put("oneBytes",n)
+            if(n>=0) { totals.put("oneBytes",n);totals.put("oneLeanBytes",leanBytes) }
             if(n!=-1L) totals.put("oneAtMs",now)
         }
         if(totals.toString()!=old.toString()) settings.update { it.put(STATS,totals) }
-        synchronized(this) { reportedProved=proved;reportedMismatches=mismatches;reportedErrors=errors }
+        synchronized(this) { reportedProved=proved;reportedMismatches=mismatches;reportedErrors=errors;reportedForced=forced }
         beat=totals
     } }
 
     /** Heartbeat `dbFormat`: the format asked for, this process's last write and open format, the last seal's plain bytes, the
-     * totals over processes ([note]) and the last proof's milliseconds. */
+     * totals over processes ([note]), the last proof's milliseconds and the day's format-1 / format-2 pair (P7). */
     fun heartbeat():JSONObject { val st=ProtectedDatabase.leanStats(GeneralLocalStore.DATABASE);val t=beat
         return JSONObject().put("want",want ?: JSONObject.NULL).put("last",st.last).put("opened",st.opened).put("plainBytes",st.plainBytes)
             .put("proved",t?.optLong("proved") ?: st.proved.toLong()).put("mismatches",t?.optLong("mismatches") ?: st.mismatches.toLong())
-            .put("errors",t?.optLong("errors") ?: st.errors.toLong()).put("proofMs",st.proofMs)
+            .put("errors",t?.optLong("errors") ?: st.errors.toLong()).put("forced",t?.optLong("forced") ?: st.forced.toLong()).put("proofMs",st.proofMs)
             .put("oneBytes",t?.takeIf { it.has("oneBytes") }?.optLong("oneBytes") ?: JSONObject.NULL)
+            .put("oneLeanBytes",t?.takeIf { it.has("oneLeanBytes") }?.optLong("oneLeanBytes") ?: JSONObject.NULL)
             .put("oneAtMs",t?.takeIf { it.has("oneAtMs") }?.optLong("oneAtMs") ?: JSONObject.NULL) }
 
-    internal fun resetForHost() { synchronized(this) { reportedProved=0;reportedMismatches=0;reportedErrors=0 };beat=null;want=null }
+    internal fun resetForHost() { synchronized(this) { reportedProved=0;reportedMismatches=0;reportedErrors=0;reportedForced=0 };beat=null;want=null }
 }

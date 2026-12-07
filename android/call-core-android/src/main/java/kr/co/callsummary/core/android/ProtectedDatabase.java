@@ -221,8 +221,8 @@ public final class ProtectedDatabase implements AutoCloseable {
          * Before the first lean write of a build, the lean bytes are restored into a fresh memory database and must come back
          * byte for byte. A marker file "<build>:<tries>" is written before the proof and removed when it ends; a process that
          * dies in it (out of memory, say) leaves the marker, and the next process of the same build tries once more; after
-         * [PROOF_TRIES] tries (or a proof that did not match) that build writes format 1. A marker of another build is
-         * replaced: a new build proves afresh. Any failure: format 1 (counted). */
+         * [PROOF_TRIES] tries (or a proof that did not match, marked "<build>:mismatch") that build writes format 1. A marker of
+         * another build is replaced: a new build proves afresh. Any failure: format 1 (counted), and see [formatOne] (P6). */
         byte[] writeSnapshot(){
             String store=storeName(path);LeanStats st=leanStats(store);
             if(!leanStores.contains(store)||Boolean.FALSE.equals(leanOk))return formatOne(st);
@@ -241,7 +241,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                             boolean same=roundTrips(lean);
                             st.proofMs=(System.nanoTime()-t0)/1_000_000L;
                             if(same){writeTag(proved,build);running.delete();leanOk=true;st.proved++;}
-                            else{writeTag(running,build+":"+PROOF_TRIES);leanOk=false;st.mismatches++;android.util.Log.w(TAG,"lean round trip differs; format 1");}
+                            else{writeTag(running,build+":"+MISMATCH);leanMismatch=true;leanOk=false;st.mismatches++;android.util.Log.w(TAG,"lean round trip differs; format 1");}
                         }
                     }
                 }
@@ -255,7 +255,22 @@ public final class ProtectedDatabase implements AutoCloseable {
             }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
             return formatOne(st);
         }
-        byte[] formatOne(LeanStats st){byte[] p=snapshot(db);st.last=1;st.plainBytes=p.length;return p;}
+        /** A round trip of this build did not match in this process (the marker keeps it for the next process). */
+        boolean leanMismatch;
+        /** Format 1. v5.2 P6 (design v5.2 10절): over the 16 MiB byte line in format 1, a store this process read as format 2 or
+         * last wrote as format 2 writes format 2 instead (counted as [LeanStats#forced]) unless this build's round trip did not
+         * match: past the line a fall-back to format 1 (explicit format 1, a proof that died twice, a lean error, no settings)
+         * must not stop every write. Format 2 over the line too: that refusal. Any other refusal, or a store never format 2 in
+         * this process: as before. */
+        byte[] formatOne(LeanStats st){byte[] p;
+            try{p=snapshot(db);}catch(CoreException e){
+                if(e.getCause()!=OVER_BYTES||(st.opened!=2&&st.last!=2)||leanMismatched())throw e;
+                CAPACITY_KIND.remove();p=snapshotLean(db);st.forced++;st.last=2;st.plainBytes=p.length;
+                android.util.Log.w(TAG,"format 1 over the line; format 2 written");return p;
+            }
+            st.last=1;st.plainBytes=p.length;return p;}
+        /** This build's round trip did not match (here or in an earlier process of the build); no build known: treated so. */
+        boolean leanMismatched(){String build=leanBuild;return leanMismatch||build.isEmpty()||(build+":"+MISMATCH).equals(readTag(new File(path.getPath()+".lean-proof")));}
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
         byte[] sealedBytes(File f){if(!f.isFile()||f.length()>MAX_PLAIN_BYTES+128)return null;
             try(InputStream in=new FileInputStream(f)){return readBounded(in,MAX_PLAIN_BYTES+128);}catch(Exception e){CAPACITY_KIND.remove();return null;}}
@@ -365,15 +380,20 @@ public final class ProtectedDatabase implements AutoCloseable {
     /** Measurement only, per store name: format of the last sealed write in this process (0 before any), lean proofs passed,
      * lean proofs that did not match, lean proofs or lean snapshots that failed (an error, or a proof left half way by a
      * process that died: the store then writes format 1 in this process), the last proof's milliseconds (-1: none), the format
-     * the store was read in when this process opened it (0: not opened) and the plain bytes of the last seal or open (-1: none). */
-    public static final class LeanStats{public volatile int last,opened,proved,mismatches,errors;public volatile long proofMs=-1,plainBytes=-1;}
+     * the store was read in when this process opened it (0: not opened), the plain bytes of the last seal or open (-1: none)
+     * and the writes made in format 2 because format 1 was over the 16 MiB line (P6). */
+    public static final class LeanStats{public volatile int last,opened,proved,mismatches,errors,forced;public volatile long proofMs=-1,plainBytes=-1;}
     private static final Map<String,LeanStats> LEAN=new java.util.concurrent.ConcurrentHashMap<>();
     public static LeanStats leanStats(String name){return LEAN.computeIfAbsent(name,k->new LeanStats());}
     /** Proof tries per build before that build writes format 1 (design v5.2 P1: the first try and one more). */
     static final int PROOF_TRIES=2;
-    /** Tries already made by [build] from a marker's text ("build:tries"); another build's marker or an unreadable one: 0. */
+    /** A marker's tail for a round trip that did not match (P6): read as all tries used, and kept apart from "died twice". */
+    static final String MISMATCH="mismatch";
+    /** Tries already made by [build] from a marker's text ("build:tries", "build:mismatch": all); another build's marker or an
+     * unreadable one: 0. */
     public static int proofTries(String marker,String build){
         int at=marker.lastIndexOf(':');if(at<=0||!marker.substring(0,at).equals(build))return 0;
+        if(marker.substring(at+1).equals(MISMATCH))return PROOF_TRIES;
         try{return Math.max(0,Integer.parseInt(marker.substring(at+1)));}catch(NumberFormatException e){return 0;}
     }
     /** v5.2 (design v5.2 P4): the plain bytes the open store [name] would seal in format 1 now, counted from a format-1
@@ -421,8 +441,10 @@ public final class ProtectedDatabase implements AutoCloseable {
             }
         }
         byte[] result=new JSONObject().put("format",1).put("objects",objects).put("tables",tables).toString().getBytes(StandardCharsets.UTF_8);
-        if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
+        if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);CAPACITY_KIND.set(CAPACITY_TOTAL);throw new CoreException(CAPACITY_CODE,OVER_BYTES);}return result;
     }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}}
+    /** The cause of a format-1 refusal for the 16 MiB byte line only (not the row lines), for P6. No stack, no content. */
+    private static final Throwable OVER_BYTES=new Throwable("TOTAL_BYTES",null,false,false){};
     /** True when [lean] restored into a fresh memory database gives the same lean bytes again. Format 2 carries the SQLite
      * type of every value, so equal bytes mean equal schema, rows, rowids, types and values (the review 12/5 lowered the
      * peak: no format-1 snapshot is made). Throws what restore or the snapshot throws. */
