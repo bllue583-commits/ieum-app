@@ -62,7 +62,15 @@ class BenchTest:ProtectedTextHostTestBase() {
         assertFalse(BenchConfigs.parse(null).first.on);assertFalse(BenchConfigs.parse("{oops").second.on);assertFalse(BenchConfigs.parse("{}").first.on)
         val (b,s)=BenchConfigs.parse("""{"bench":{"on":true,"candidates":["a","c","x","b"],"calls":99,"threads":{"c":3,"b":0}},"samples":{"on":true,"calls":12,"maxMinutes":40}}""")
         assertTrue(b.on);assertEquals(listOf("c","b","a"),b.candidates);assertEquals(BenchConfig.MAX_CALLS,b.calls);assertEquals(mapOf("c" to 3),b.threads)
-        assertTrue(s.on);assertEquals(12,s.calls);assertEquals(40,s.maxMinutes)
+        assertFalse(s.on);assertTrue(s.present);assertEquals(12,s.calls);assertEquals(40,s.maxMinutes)
+    }
+    /** v5.3 (design v5.3 6): the samples switch is ignored on both roads, the mailbox file and the stored settings. */
+    @Test fun samplesStayOffWhateverTheConfigSays() {
+        assertFalse(BenchConfigs.parse("""{"samples":{"on":true}}""").second.on)
+        assertFalse(SamplesConfig.parse(JSONObject().put("on",true)).on)
+        val stored=JSONObject().put(Bench.CONFIG_KEY,JSONObject().put("bench",JSONObject().put("on",false)).put("samples",JSONObject().put("on",true).put("present",true)).toString())
+        assertFalse(Bench.config(stored).second.on)
+        assertTrue(BenchConfigs.parse("""{"bench":{"on":true},"samples":{"on":true}}""").first.on) // the bench switch is untouched
     }
 
     private class Inbox(private val answer:()->String):CallInboxStore {
