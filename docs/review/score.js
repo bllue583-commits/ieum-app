@@ -213,9 +213,21 @@ export function evaluate(gold, pred) {
 //   numberMismatch; which number is wrong and the right one are only a free note, so one of the item's numbers is replaced
 //   by one that matches none: numberExact counts one number neither shares);
 //   wrong ("다른 게 틀려요": content) -> an empty text, which pairs with nothing; each missed line -> a promise of no known
-//   owner (pairs with nothing: one miss). The page has no due yet (meta v1), so dueExact stays null.
+//   owner (pairs with nothing: one miss).
+//   date (v5.3 bundle 6, meta v2 carries the app's due): the gold's due becomes one that matches none, so dueExact counts it
+//   wrong (also when the app gave no date and the person says there was one); not marked -> the app's date is taken as
+//   right. Before v5.3 the gold copied the app's due unjudged, so dueExact was always 1.0.
+// v5.3: a task may carry several marks (marks[]: number and date both wrong, say); each one applies. status alone (v1) is
+// read as one mark.
 const OTHER = { me: "them", them: "me" };
 export const UNKNOWN_NUMBER = "모름"; // normalizes to itself; numbers_in never yields it (no digit or Sino-Korean numeral)
+export const UNKNOWN_DUE = "모름"; // never a date the app writes (YYYY-MM-DD), so it equals no prediction's due
+/** The marks of one task judgment: marks[] (v5.3) or the single status (v1). */
+export function marksOf(j) {
+  if (!j) return [];
+  if (Array.isArray(j.marks) && j.marks.length) return j.marks;
+  return j.status ? [j.status] : [];
+}
 
 export function predOf(meta) {
   return (meta.tasks || []).map(t => ({ who: String(t.owner || "unknown").toLowerCase(), what: String(t.title || "").trim(),
@@ -228,13 +240,14 @@ export function goldOf(meta, answer) {
   const gold = [];
   (meta.tasks || []).forEach((t, i) => {
     const what = String(t.title || "").trim();
-    const st = judged[i]?.status;
-    if (!what || !st || st === "notPromise") return;
+    const marks = marksOf(judged[i]);
+    if (!what || !marks.length || marks.includes("notPromise")) return;
     const p = predOf({ tasks: [t] })[0];
     const g = { who: p.who === "me" || p.who === "them" ? p.who : null, what: p.what, numbers: p.numbers, due: p.due };
-    if (st === "owner") g.who = OTHER[p.who] ?? null;
-    else if (st === "number") g.numbers = [...p.numbers.slice(1), UNKNOWN_NUMBER];
-    else if (st === "wrong") g.what = "";
+    if (marks.includes("owner")) g.who = OTHER[p.who] ?? null;
+    if (marks.includes("number")) g.numbers = [...p.numbers.slice(1), UNKNOWN_NUMBER];
+    if (marks.includes("date")) g.due = UNKNOWN_DUE;
+    if (marks.includes("wrong")) g.what = "";
     gold.push(g);
   });
   for (const m of answer.missed || []) if ((m || "").trim()) gold.push({ who: null, what: m.trim(), numbers: numbersIn(m.trim()), due: null });
@@ -242,9 +255,16 @@ export function goldOf(meta, answer) {
 }
 
 /** The numbers one answer gives (no text). meta: the clip's JSON; answer: what the page writes to answers/<id>.json. */
+export const OUTCOME_V = 2;
 export function outcomeOf(meta, answer, atMs) {
   const random = meta.kind === "whole";
   const out = { id: meta.id, random, kind: random ? "whole" : "line", app: meta.app ?? null, durationS: meta.call?.durationS ?? 0, atMs };
+  // v2 (design v5.3 A5, bundle 6): what lets the answer be counted again later under any definition. Numbers, codes and
+  // hashes only. h/c/pi come from a v2 clip (null from a v1 clip); stage1 false: the person saw the app's answer first
+  // (no "write first" step yet), so these answers are kept apart from later ones that have it.
+  Object.assign(out, { v: OUTCOME_V, schema: meta.schema ?? "ieum.review.v1", h: meta.h ?? null, c: meta.c ?? null,
+    pi: typeof meta.pi === "number" ? meta.pi : null, sample: meta.sample ?? (random ? "whole" : "flag"), retest: meta.retest === true,
+    stage1: false });
   const lines = meta.lines || [];
   const marks = answer.lines || [];
   let refChars = 0, ed = 0, numTotal = 0, numHit = 0, unclear = 0, fixed = 0;
@@ -267,6 +287,21 @@ export function outcomeOf(meta, answer, atMs) {
   const un = random ? numbers(answer.unheard || "") : [];
   numTotal += un.length;
   out.text = { refChars, edits: ed, numTotal, numHit, fixed, unclear, unheard };
+  // Per line: its judgment, whether it has a number (the phone's mark, else the page's own rule), and whether the numbers
+  // the person heard are the line's (null when unclear or no number).
+  out.lines = lines.map((hyp, i) => {
+    const m = marks[i];
+    if (!m) return null;
+    const n = Array.isArray(meta.lineN) ? meta.lineN[i] === true : numbers(hyp).length > 0;
+    const ref = m.status === "fixed" ? (m.text || "") : hyp;
+    const rn = numbers(ref);
+    return { st: m.status, n, numOk: m.status === "unclear" || !rn.length ? null : bagHits(rn, numbers(hyp)) === rn.length };
+  });
+  // Per check item: the marks, what the phone had marked, applied or not, whether it has a number and a date, its line.
+  const judgedTasks = random ? (answer.tasks || []) : (answer.task ? [answer.task] : []);
+  const metaTasks = random ? (meta.tasks || []) : (meta.task ? [meta.task] : []);
+  out.tasks = metaTasks.map((t, i) => ({ marks: marksOf(judgedTasks[i]), flag: t.flag ?? null, applied: t.applied ?? null,
+    num: numbersIn(String(t.title || "")).length > 0, hasDue: !!t.due, line: typeof t.line === "number" ? t.line : null }));
   if (random) {
     const names = (answer.names || []).map(norm).filter(n => n.length >= 2);
     const joined = hypAll.join("");
@@ -274,8 +309,8 @@ export function outcomeOf(meta, answer, atMs) {
     // Raw counts of the registered scorer on this call (no text): aggregate sums them over calls, as promise_eval does.
     out.commit = { eval: EVAL_VERSION, ...countCall(goldOf(meta, answer), predOf(meta)) };
   } else {
-    const st = answer.task?.status;
-    out.flagHit = fixed > 0 || unclear > 0 || (!!st && st !== "ok");
+    const tm = marksOf(answer.task);
+    out.flagHit = fixed > 0 || unclear > 0 || (tm.length > 0 && !(tm.length === 1 && tm[0] === "ok"));
   }
   return out;
 }
@@ -283,8 +318,9 @@ export function outcomeOf(meta, answer, atMs) {
 /** status/gold-transcript.json and status/gold-commit.json (keys of tools/inbox/score.py item_gold) from the outcomes;
  * null for a file with nothing to show yet. flags: precision of the flagged lines (for the page, not the scorecard). */
 export function aggregate(outcomes, nowMs) {
-  const whole = outcomes.filter(o => o.random);
-  const lines = outcomes.filter(o => !o.random);
+  // A retest answer (the same item asked again, v5.9) measures the reviewer's agreement only: never twice in the numbers.
+  const whole = outcomes.filter(o => o.random && !o.retest);
+  const lines = outcomes.filter(o => !o.random && !o.retest);
   const sum = (arr, f) => arr.reduce((a, o) => a + (f(o) || 0), 0);
   let transcript = null, commit = null;
   const refChars = sum(whole, o => o.text?.refChars);

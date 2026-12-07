@@ -66,6 +66,11 @@ ANSWERS = [
      "answer": ANS(["number", "ok"])},
     {"meta": WHOLE("c_5", [T("철근 2톤 납품"), T("견적서 보내기", "them")]), "answer": ANS(["owner", "owner"])},
     {"meta": WHOLE("c_6", [T("아무 일")]), "answer": ANS(["notPromise"])},
+    # v5.3 bundle 6: dates are judged (meta v2 carries the app's due), and one item may carry several marks.
+    {"meta": WHOLE("c_7", [T("자재 반입", due="2026-12-11"), T("계약서 3부 보내기", "them", due="2026-12-12"), T("현장 확인"),
+                           T("도면 회신", due="2026-12-14")]),
+     "answer": {"lines": [{"status": "ok"}], "tasks": [{"status": "date", "marks": ["date"]}, {"status": "number", "marks": ["number", "date"]},
+                                                       {"status": "date", "marks": ["date"]}, {"status": "ok", "marks": ["ok"]}], "missed": []}},
 ]
 
 STAMP = {"source", "tool", "atMs", "olderAnswers"}
@@ -107,8 +112,11 @@ class ReviewParityTest(unittest.TestCase):
         got = {k: v for k, v in self.js["commit"].items() if k not in STAMP}
         self.assertEqual(got, want)
         # The fixed set exercises every path: hits, owner mix-ups, number mismatches, misses, unknown owners, dates.
-        self.assertEqual((want["tp"], want["fp"], want["fn"], want["numberMismatch"], want["unknownOwner"]), (3, 9, 10, 2, 1))
-        self.assertIsNotNone(want["numberExact"]); self.assertEqual(want["dueExact"], 1.0)
+        # c_7 adds 3 hits and 1 number mismatch (a date mark alone does not unpair, as in promise_eval).
+        self.assertEqual((want["tp"], want["fp"], want["fn"], want["numberMismatch"], want["unknownOwner"]), (6, 10, 11, 3, 1))
+        # Dates: c_4's two (unjudged, taken as right) and c_7's four, three of them marked wrong (one where the app gave
+        # none). Before v5.3 the page copied the app's date into the gold and this was always 1.0.
+        self.assertIsNotNone(want["numberExact"]); self.assertEqual(want["dueExact"], 0.5)
 
 
 if __name__ == "__main__":
