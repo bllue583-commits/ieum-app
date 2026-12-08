@@ -139,7 +139,8 @@ class ReviewLedgerTest {
         assertEquals(2,ReviewLedger.published(s,now+15*day).getJSONArray("items").length())
         val many=ReviewLedger.fresh()
         ReviewLedger.throwCoins(many,(0 until 250).map { long("m$it",now) },now,0.0,1.0,java.util.Random(1))
-        assertEquals(ReviewLedger.PUBLISH_MAX,ReviewLedger.published(many,now).getJSONArray("items").length())
+        // All open: every one is published (G2), the cap is for closed ones.
+        assertEquals(750,ReviewLedger.published(many,now).getJSONArray("items").length())
     }
 
     @Test fun theFileSurvivesAndAnUnreadableOneStartsFresh() {
@@ -285,4 +286,47 @@ class ReviewLedgerTest {
         assertTrue(ReviewLedger.items(s).all { it.getString("why")=="off" })
         assertEquals(1,ReviewLedger.heartbeat(s).getJSONObject("k").getJSONObject("flag").getInt("sent"))
     }
+
+    /** M1 (12/8 second review): a send run's start. Recovered uploads use the day's room; with none left nothing is sent
+     * (thinning keeps everything at a share of 0, so it is never asked). The count is today's, tEnd the upload's (G1). */
+    @Test fun aRecoveredUploadTakesItsRoomAndNothingMoreGoes() {
+        val s=ReviewLedger.fresh()
+        ReviewLedger.throwCoins(s,listOf(long("b",now-day),long("c",now-day)),now-day,0.0,1.0,java.util.Random(1))
+        val today=now+3_600_000
+        ReviewLedger.throwCoins(s,listOf(short("t",today)),today,0.0,0.0,java.util.Random(1)) // today's population: one throw
+        val hs=ReviewLedger.queued(s).map { it.getString("h") }
+        assertEquals(6,hs.size)
+        val avail=setOf(ReviewLedger.hash("b"),ReviewLedger.hash("c"))
+        // Two clips are up already; the day's room is 2: both recovered, nothing else goes, nothing is thinned.
+        val (back,q)=ReviewLedger.prepare(s,mapOf(hs[0] to now-day+60_000,hs[1] to now-day+60_000),avail,2,today,java.util.Random(4))
+        assertEquals(listOf("flag","flag"),back);assertTrue(q.isEmpty())
+        assertEquals(4,ReviewLedger.queued(s).size);assertEquals(0,st(s).count { it=="thinned" })
+        val e=ReviewLedger.items(s).first { it.getString("h")==hs[0] }
+        assertEquals("sent",e.getString("st"));assertEquals(now-day+60_000,e.getLong("tEnd"))
+        // G1: counted today; today's population (eligible, thrown) is still there.
+        val pop=ReviewLedger.heartbeat(s).getJSONObject("pop")
+        assertEquals(ReviewLedger.dayOf(today),pop.getInt("day"));assertEquals(2,pop.getInt("sent"));assertEquals(1,pop.getInt("thrown"))
+        // Room 3 with one recovered: two go, the rest thinned.
+        val (back2,q2)=ReviewLedger.prepare(s,mapOf(hs[2] to today),avail,3,today,java.util.Random(4))
+        assertEquals(1,back2.size);assertEquals(2,q2.size);assertEquals(1,st(s).count { it=="thinned" })
+        // An earlier time never moves the day back.
+        ReviewLedger.pop(s,now-2*day);assertEquals(ReviewLedger.dayOf(today),ReviewLedger.heartbeat(s).getJSONObject("pop").getInt("day"))
+    }
+
+    /** G2: the cap never cuts an open item; G3: turning off clears the seed; G4: the published file says seeded and resets. */
+    @Test fun openItemsAlwaysPublishAndOffClearsTheSeed() {
+        val s=ReviewLedger.fresh().put("seeded",now)
+        ReviewLedger.throwCoins(s,(0 until 250).map { long("m$it",now) },now,0.0,1.0,java.util.Random(1))
+        val all=ReviewLedger.items(s)
+        all.drop(10).forEach { ReviewLedger.sent(s,it.getString("h"),now);ReviewLedger.answered(s,it.getString("h"),now) }
+        val p=ReviewLedger.published(s,now)
+        val hs=(0 until p.getJSONArray("items").length()).map { p.getJSONArray("items").getJSONObject(it).getString("h") }.toSet()
+        assertEquals(ReviewLedger.PUBLISH_MAX,hs.size)
+        assertTrue(all.take(10).all { it.getString("h") in hs }) // the oldest ten, still queued, are in
+        assertEquals(now,p.getLong("seeded"));assertEquals(0,p.getInt("ledgerReset"))
+        ReviewLedger.off(s,now)
+        assertFalse(s.has("seeded"))
+        assertEquals(0L,ReviewLedger.published(s,now).getLong("seeded"))
+    }
 }
+

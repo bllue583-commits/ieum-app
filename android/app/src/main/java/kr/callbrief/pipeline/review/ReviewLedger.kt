@@ -61,7 +61,8 @@ internal object ReviewLedger {
     fun pop(s:JSONObject,now:Long):JSONObject {
         val d=dayOf(now)
         val p=s.optJSONObject("pop")
-        if(p!=null && p.optInt("day")==d) return p
+        // Never back to an earlier day (12/8 review G1): a count stamped with an older time goes to today.
+        if(p!=null && p.optInt("day")>=d) return p
         if(p!=null) { p.put("eligibleN",p.optJSONArray("eligible")?.length() ?: 0);p.remove("eligible");s.put("pop1",p) }
         return JSONObject().put("day",d).put("eligible",JSONArray()).also { s.put("pop",it) }
     }
@@ -72,8 +73,8 @@ internal object ReviewLedger {
         inc(pop(s,now),what,n)
         val t=tot(s);val k=t.optJSONObject(kind) ?: JSONObject().also { t.put(kind,it) };inc(k,what,n)
     }
-    private fun end(s:JSONObject,now:Long,e:JSONObject,st:String,why:String?=null) {
-        e.put("st",st).put("tEnd",now);if(why!=null) e.put("why",why) else e.remove("why")
+    private fun end(s:JSONObject,now:Long,e:JSONObject,st:String,why:String?=null,tEnd:Long=now) {
+        e.put("st",st).put("tEnd",tEnd);if(why!=null) e.put("why",why) else e.remove("why")
         count(s,now,e.optString("kind"),st)
     }
 
@@ -136,8 +137,21 @@ internal object ReviewLedger {
         return t.keep.map { it.first }.sortedWith(compareBy<JSONObject> { if(it.optString("kind")==WHOLE) 0 else 1 }.thenByDescending { it.optLong("atMs") })
     }
 
+    /** One send run's start (B7, 12/8 review M1): items whose clip is already up ([up]: item hash → when it went up) are
+     * marked sent first, then the queue expires against [available] and is thinned against the room left, [left] minus
+     * those. No room: nothing to send (thinning keeps everything when its share is 0 or less, so that is never asked).
+     * Returns the kinds recovered and the queue to send. */
+    fun prepare(s:JSONObject,up:Map<String,Long>,available:Set<String>,left:Int,now:Long,random:java.util.Random):Pair<List<String>,List<JSONObject>> {
+        val back=queued(s).mapNotNull { e -> up[e.optString("h")]?.let { at -> sent(s,e.optString("h"),now,at);e.optString("kind") } }
+        expire(s,available,now)
+        val room=left-back.size
+        return back to (if(room<=0) emptyList() else thin(s,room,now,random))
+    }
+
     private fun byH(s:JSONObject,h:String)=items(s).lastOrNull { it.optString("h")==h }
-    fun sent(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="queued" }?.let { end(s,now,it,"sent") } }
+    /** [atMs]: when the clip went up, when known to be earlier than [now] (a recovered upload, B7): the item's tEnd; the
+     * count is today's (G1). */
+    fun sent(s:JSONObject,h:String,now:Long,atMs:Long=now) { byH(s,h)?.takeIf { it.optString("st")=="queued" }?.let { end(s,now,it,"sent",tEnd=atMs) } }
     fun clipFail(s:JSONObject,h:String,now:Long,code:String) { byH(s,h)?.takeIf { it.optString("st")=="queued" }?.let { end(s,now,it,"clipFail",code) } }
     fun answered(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="sent" }?.let { end(s,now,it,"answered") } }
     /** A sent clip taken down unanswered ([Review.KEEP_MS] after it went up). */
@@ -146,6 +160,8 @@ internal object ReviewLedger {
     fun off(s:JSONObject,now:Long):Int {
         var n=0
         for(e in items(s)) { val st=e.optString("st");if(st=="queued" || st=="sent") { end(s,now,e,"expired","off");n++ } }
+        // G3: turned on again, the calls of the time it was off are marked pre, not drawn (the frame: calls while on).
+        s.remove("seeded");s.remove("popStamp")
         return n
     }
     /** Why a run stopped before its queue was empty (one of [SKIPS]). */
@@ -161,12 +177,19 @@ internal object ReviewLedger {
     /** `status/review-ledger.json`: each item drawn in the last [PUBLISH_MS] or still open, with its chances (pi0 at the
      * draw, pi after thinning) and what became of it. Hashes, codes and numbers only. */
     fun published(s:JSONObject,now:Long):JSONObject = JSONObject().put("schema",SCHEMA).put("atMs",now)
+        // G4: an empty file after a reset tells itself apart from a normal empty one.
+        .put("seeded",s.optLong("seeded",0)).put("ledgerReset",s.optJSONObject("tot")?.optInt("ledgerReset",0) ?: 0)
         .put("note","뽑힌 확인 요청마다 뽑힐 확률(pi0 뽑힐 때, pi 솎은 뒤)과 상태. 최근 14일과 아직 열린 것. 해시와 숫자만.")
         .put("items",JSONArray().apply { for(e in publishable(s,now)) put(JSONObject().put("h",e.optString("h")).put("c",e.optString("c")).put("kind",e.optString("kind"))
             .put("r",e.optString("r")).put("pi0",e.optDouble("pi0",e.optDouble("pi"))).put("pi",e.optDouble("pi")).put("st",e.optString("st"))
             .put("why",e.optString("why").takeIf { e.has("why") } ?: JSONObject.NULL).put("day",e.optInt("day"))) })
-    private fun publishable(s:JSONObject,now:Long):List<JSONObject> = items(s).filter { e ->
-        e.optString("st").let { it=="queued" || it=="sent" } || now-e.optLong("tEnd",e.optLong("tq",now))<PUBLISH_MS }.takeLast(PUBLISH_MAX)
+    /** Every open item, then the newest closed ones of the window in the room left (G2: the cap never cuts an open one). */
+    private fun publishable(s:JSONObject,now:Long):List<JSONObject> {
+        val all=items(s)
+        val open=all.filter { e -> e.optString("st").let { it=="queued" || it=="sent" } }.toSet()
+        val closed=all.filter { e -> e !in open && now-e.optLong("tEnd",e.optLong("tq",now))<PUBLISH_MS }.takeLast((PUBLISH_MAX-open.size).coerceAtLeast(0)).toSet()
+        return all.filter { it in open || it in closed }
+    }
     /** The published text's signature without the time: the sweep uploads only when it changed. */
     fun signature(s:JSONObject,now:Long):String = hash(published(s,now).put("atMs",0).toString())
 

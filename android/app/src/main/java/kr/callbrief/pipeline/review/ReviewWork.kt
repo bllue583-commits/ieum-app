@@ -304,7 +304,7 @@ internal object Review {
      *  - `lineN`: for each line, whether it has a number or amount ([ReviewPick.hasNumber]). Per-line `p` and `fb` (v5.4) are
      *    not written yet.
      * `lines` stays a list of strings, so the page of either version reads a clip of either version. */
-    fun meta(id:String,item:ReviewPick.Item,who:String,from:Int,to:Int,clipFromMs:Long,clipToMs:Long,pi:Double=item.pi):JSONObject {
+    fun meta(id:String,item:ReviewPick.Item,who:String,from:Int,to:Int,clipFromMs:Long,clipToMs:Long,pi:Double=item.pi,pi0:Double=pi):JSONObject {
         val c=item.call
         fun task(t:ReviewPick.Task)=JSONObject().put("itemId",t.itemId ?: JSONObject.NULL).put("title",t.title).put("owner",t.owner).put("quote",t.quote)
             .put("due",t.due?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
@@ -312,7 +312,7 @@ internal object Review {
             .put("applied",t.applied)
             .put("line",ReviewPick.lineOf(c.lines,t.quote).let { l -> if(l in from until to) l-from else -1 })
         return JSONObject().put("schema",META_SCHEMA).put("app",kr.callbrief.BuildConfig.VERSION_NAME).put("id",id).put("kind",item.kind.code)
-            .put("h",hash(item.key)).put("c",hash(c.key)).put("pi",pi).put("sample",if(item.random) "whole" else "flag").put("retest",false)
+            .put("h",hash(item.key)).put("c",hash(c.key)).put("pi",pi).put("pi0",pi0).put("sample",if(item.random) "whole" else "flag").put("retest",false)
             .put("call",JSONObject().put("at",WHEN.format(Instant.ofEpochMilli(c.atMs).atZone(KST))).put("durationS",c.durationMs/1000).put("who",who))
             .put("lines",JSONArray().apply { for(i in from until to) put(c.lines[i]) })
             .put("lineN",JSONArray().apply { for(i in from until to) put(ReviewPick.hasNumber(c.lines[i])) })
@@ -374,12 +374,8 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
         // 12/8 review B7: an item whose clip is already up (the run died between the upload and the ledger) is marked sent
         // first, before expiry and thinning (which would drop it or multiply its pi again), and counted as sent.
         val up=runCatching { hub.list("clips").map { it.first.removeSuffix(".bin") }.toSet() }.getOrDefault(emptySet())
-        val liveUp=Review.live(s0).filter { it.optString("id") in up && it.optString("h").isNotEmpty() }.associateBy { it.optString("h") }
-        val (recovered,queue)=ReviewFiles.edit(dir) { s ->
-            val back=ReviewLedger.queued(s).mapNotNull { e -> liveUp[e.optString("h")]?.let { l -> ReviewLedger.sent(s,e.optString("h"),l.optLong("atMs",now));e.optString("kind") } }
-            ReviewLedger.expire(s,byHash.keys,now)
-            back to ReviewLedger.thin(s,(left-back.size).coerceAtLeast(0),now,SecureRandom())
-        }
+        val liveUp=Review.live(s0).filter { it.optString("id") in up && it.optString("h").isNotEmpty() }.associate { it.optString("h") to it.optLong("atMs",now) }
+        val (recovered,queue)=ReviewFiles.edit(dir) { s -> ReviewLedger.prepare(s,liveUp,byHash.keys,left,now,SecureRandom()) }
         if(recovered.isNotEmpty()) settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
             if(c.optString("day")!=today) { c.put("day",today).put("dayCount",0).put("dayRandom",0) }
             val whole=recovered.count { it==ReviewLedger.WHOLE }
@@ -413,7 +409,7 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
             val (it0,wav,where)=made.getOrThrow();val (window,from,to)=where
             val id=Review.randomId()
             val who=runCatching { store.record(call.key)?.displayName }.getOrNull() ?: "상대"
-            val meta=Review.meta(id,it0,who,window.first,window.second,from,to,pi)
+            val meta=Review.meta(id,it0,who,window.first,window.second,from,to,pi,e.optDouble("pi0",pi))
             val at=System.currentTimeMillis()
             try {
                 // Known before it is on the server (review M2): a sweep in between neither deletes it as unknown nor drops the branch.

@@ -1966,15 +1966,15 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             // A result that is not there or cannot be read counts as not known to be work: left out.
             r.str("analysis_json")?.let { j -> runCatching { JSONObject(j).optJSONObject("analysis")?.optBoolean("business",false) }.getOrNull() }==true
         }.map { r -> BenchRow(r.str("recording_id")!!,r.long("at_ms") ?: 0,r.long("duration_ms") ?: 0,r.str("transcript").orEmpty(),r.str("segments_json").orEmpty()) }
-    /** The ledger's people and company names (the bench's name hits; never sent). */
     /** 12/8 review B6 (v5.3): what decides the review's population, without reading any text: the analyzed work-call texts
      * since [sinceMs] (how many, the newest result) and how many personal numbers. Read only. */
     fun reviewStamp(sinceMs:Long):String {
         val r=rows("""SELECT COUNT(*) AS n,MAX(c.analyzed_ms) AS last,(SELECT COUNT(*) FROM personal_numbers) AS pn FROM call_records c
-            WHERE c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' AND c.state='ANALYZED' AND c.transcript!=''
-            AND COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER)""",sinceMs).firstOrNull()
+            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND c.state='ANALYZED'
+            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' AND c.transcript!=''""",sinceMs).firstOrNull()
         return "${r?.long("n") ?: 0}:${r?.long("last") ?: 0}:${r?.long("pn") ?: 0}"
     }
+    /** The ledger's people and company names (the bench's name hits; never sent). */
     fun benchNames():List<String> = rows("SELECT name FROM people UNION SELECT name FROM companies").mapNotNull { it.str("name")?.trim()?.takeIf { n -> n.isNotEmpty() } }
 
     // ---- v3.7 r17-3 (DESIGN_V7 3.3): measurement reads for the heartbeat. Read only, numbers out. ----------------------------

@@ -168,7 +168,7 @@ class ReviewPickTest {
         val m=Review.meta("c_x",whole,"상대",0,lines.size,0,90_000)
         assertEquals("ieum.review.v2",m.getString("schema"));assertEquals(Review.META_V,2)
         assertEquals(Review.hash("k#whole"),m.getString("h"));assertEquals(Review.hash("k"),m.getString("c"))
-        assertEquals(0.05,m.getDouble("pi"),0.0);assertEquals("whole",m.getString("sample"));assertFalse(m.getBoolean("retest"))
+        assertEquals(0.05,m.getDouble("pi"),0.0);assertEquals(0.05,m.getDouble("pi0"),0.0);assertEquals("whole",m.getString("sample"));assertFalse(m.getBoolean("retest"))
         assertEquals(lines.size,m.getJSONArray("lines").length());assertEquals(lines[0],m.getJSONArray("lines").getString(0))
         assertEquals(listOf(false,true,false,false,false),(0 until lines.size).map { m.getJSONArray("lineN").getBoolean(it) })
         val a=m.getJSONArray("tasks").getJSONObject(0);val b=m.getJSONArray("tasks").getJSONObject(1)
