@@ -221,21 +221,21 @@ public final class ProtectedDatabase implements AutoCloseable {
          * Before the first lean write of a build, the lean bytes are restored into a fresh memory database and must come back
          * byte for byte. A marker file "<build>:<tries>" is written before the proof and removed when it ends; a process that
          * dies in it (out of memory, say) leaves the marker, and the next process of the same build tries once more; after
-         * [PROOF_TRIES] tries (or a proof that did not match, marked "<build>:mismatch") that build writes format 1. A marker of
+         * [PROOF_TRIES] tries (or a proof that did not match or threw an Exception, marked "<build>:mismatch") that build writes format 1. A marker of
          * another build is replaced: a new build proves afresh. Any failure: format 1 (counted), and see [formatOne] (P6). */
         byte[] writeSnapshot(){
             leanThrew=0;String store=storeName(path);LeanStats st=leanStats(store);
             if(!leanStores.contains(store)||Boolean.FALSE.equals(leanOk))return formatOne(st);
-            byte[] lean=null;
+            byte[] lean=null;boolean proving=false;
+            String build=leanBuild;File proved=new File(path.getPath()+".lean-proved"),running=new File(path.getPath()+".lean-proof");
             try{
                 lean=snapshotLean(db);
                 if(leanOk==null){
-                    String build=leanBuild;File proved=new File(path.getPath()+".lean-proved"),running=new File(path.getPath()+".lean-proof");
                     if(build.equals(readTag(proved)))leanOk=true;
                     else{
                         int tries=proofTries(readTag(running),build);
                         if(tries>=PROOF_TRIES){leanOk=false;st.errors++;android.util.Log.w(TAG,"lean proof failed "+tries+" times in this build; format 1");}
-                        else leanOk=proveLean(lean,st,build,tries,proved,running);
+                        else{proving=true;leanOk=proveLean(lean,st,build,tries,proved,running);proving=false;}
                     }
                 }
                 if(Boolean.TRUE.equals(leanOk)){st.last=2;st.plainBytes=lean.length;byte[] r=lean;lean=null;return r;}
@@ -243,8 +243,13 @@ public final class ProtectedDatabase implements AutoCloseable {
                 // The lean bytes over a size line are over it in format 1 too (format 1 is larger): the same refusal.
                 if(CAPACITY_CODE.equals(e.code))throw e;
                 leanOk=false;st.errors++;CAPACITY_KIND.remove();leanThrew=1;
+                // 12/8 review: a proof that throws an Exception is kept as a mismatch here too, not as a try that died. Counted
+                // as a try, an earlier process that died in its proof plus this one would let [forcedLean] write format 2
+                // unproved later in this open store.
+                if(proving)unproven(build,running);
             }catch(Throwable e){
                 leanOk=false;st.errors++;CAPACITY_KIND.remove();leanThrew=e instanceof Exception?1:2;android.util.Log.w(TAG,"lean failed: "+e.getClass().getSimpleName()+"; format 1");
+                if(proving&&e instanceof Exception)unproven(build,running);
             }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
             return formatOne(st);
         }
@@ -306,9 +311,10 @@ public final class ProtectedDatabase implements AutoCloseable {
             }finally{if(lean!=null)Arrays.fill(lean,(byte)0);}
             CAPACITY_KIND.set(CAPACITY_TOTAL);throw over;
         }
-        /** A format 2 or a proof of [build] that threw an Exception: kept as "<build>:mismatch" (no forced write in this build). */
+        /** A format 2 or a proof of [build] that threw an Exception (in [forcedLean], or the proof in [writeSnapshot]): kept as
+         * "<build>:mismatch" (format 1, and no forced write, in this build). */
         void unproven(String build,File running){writeTag(running,build+":"+MISMATCH);leanMismatch=true;leanOk=false;
-            android.util.Log.w(TAG,"forced lean threw; refused in this build");}
+            android.util.Log.w(TAG,"lean proof or forced lean threw; kept as a mismatch in this build");}
         /** This build's round trip did not match (here or in an earlier process of the build); no build known: treated so. */
         boolean leanMismatched(){String build=leanBuild;return leanMismatch||build.isEmpty()||(build+":"+MISMATCH).equals(readTag(new File(path.getPath()+".lean-proof")));}
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
