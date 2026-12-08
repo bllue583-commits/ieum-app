@@ -1,5 +1,5 @@
 // Node check of docs/review/score.js, run by test_review_score.py. Made-up lines only.
-import { outcomeOf, aggregate, edits, numbers, norm, goldOf, marksOf } from "../../docs/review/score.js";
+import { outcomeOf, aggregate, edits, numbers, norm, goldOf, marksOf, wilson, answerRate } from "../../docs/review/score.js";
 import assert from "node:assert/strict";
 
 assert.equal(edits("철근", "철근"), 0);
@@ -33,7 +33,7 @@ const g = aggregate([o, lo], 9);
 assert.equal(g.transcript.transcriptMinutes, 2);
 assert.equal(g.commit.commitRecall, 0.3333); assert.equal(g.commit.commitPrecision, 0.3333);
 assert.equal(g.commit.numberExact, 0); assert.equal(g.commit.commitCalls, 1);
-assert.deepEqual(g.flags, { asked: 1, hit: 1 });
+assert.deepEqual(g.flags, { asked: 1, hit: 1, unsure: 0 });
 // A v1 clip (v5.2, no pi) is counted apart and never in the estimates (12/8 review A1).
 const v1o = outcomeOf({ ...whole, schema: undefined, pi: undefined }, ans, 5);
 assert.equal(v1o.schema, "ieum.review.v1"); assert.equal(v1o.pi, null);
@@ -87,8 +87,25 @@ assert.equal(v1o.v, 2); assert.equal(v1o.h, null); assert.equal(v1o.pi, null); a
 const rt = { ...p, retest: true };
 assert.equal(aggregate([rt], 9).commit, null); assert.equal(aggregate([rt], 9).transcript, null);
 assert.equal(aggregate([p, rt], 9).commit.commitCalls, 1); assert.equal(aggregate([p, rt], 9).transcript.calls, 1);
-assert.deepEqual(aggregate([{ ...lo, retest: true }], 9).flags, { asked: 0, hit: 0 });
+assert.deepEqual(aggregate([{ ...lo, retest: true }], 9).flags, { asked: 0, hit: 0, unsure: 0 });
 // A flagged line judged with marks.
 assert.equal(outcomeOf(line, { lines: [null, { status: "ok" }], task: { status: "date", marks: ["date"] } }, 7).flagHit, true);
 assert.equal(outcomeOf(line, { lines: [null, { status: "ok" }], task: { status: "ok", marks: ["ok"] } }, 7).flagHit, false);
 console.log("ok");
+
+// ---- A3 (12/8 review) ------------------------------------------------------------------------------------------------
+assert.deepEqual(wilson(0.8, 10), [0.4902, 0.9433]); assert.equal(wilson(null, 3), null); assert.equal(wilson(0.5, 0), null);
+// An unheard line's letters are kept apart; the worst case counts them wrong.
+assert.equal(o.text.unclearChars, 1); // "음"
+assert.ok(aggregate([o], 9).transcript.cerWorst > aggregate([o], 9).transcript.cer);
+// "판단할 수 없어요" keeps the call out of the commitment numbers, not the transcript ones; a flagged line judged so is no hit.
+const un = outcomeOf(whole, { ...ans, tasks: [{ status: "unsure", marks: ["unsure"] }, { status: "ok" }, { status: "ok" }] }, 8);
+assert.equal(un.unsure, 1);
+const ug = aggregate([un, o], 9);
+assert.equal(ug.commit.commitCalls, 1); assert.equal(ug.commit.unsureCalls, 1); assert.equal(ug.commit.olderAnswers, 0); assert.equal(ug.transcript.calls, 2);
+assert.equal(outcomeOf(line, { lines: [null, { status: "ok" }], task: { status: "unsure", marks: ["unsure"] } }, 7).flagHit, false);
+// Answered of those that went out, from the published ledger.
+assert.deepEqual(answerRate({ items: [{ st: "answered" }, { st: "sent" }, { st: "expired", why: "noAnswer" }, { st: "expired", why: "textGone" }, { st: "queued" }, { st: "thinned" }] }),
+  { out: 3, answered: 1, waiting: 1, rate: 0.3333 });
+assert.equal(answerRate(null).rate, null);
+

@@ -76,7 +76,7 @@ ANSWERS = [
                                                        {"status": "date", "marks": ["date"]}, {"status": "ok", "marks": ["ok"]}], "missed": []}},
 ]
 
-STAMP = {"source", "tool", "atMs", "olderAnswers", "olderMeta", "effN", "weights"}
+STAMP = {"source", "tool", "atMs", "olderAnswers", "olderMeta", "effN", "weights", "unsureCalls", "recallCI", "precisionCI", "numberExactCI"}
 
 # 12/8 review A2: chances that differ (whole calls drawn at 0.02..0.2, a thinned one, flagged lines at q(1-w)), a v1 clip
 # and a retest. The same outcomes go through score.js aggregate and tools/review/hajek.py.
@@ -98,6 +98,10 @@ WEIGHTED = [
      "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "ok"}], ["ok"])},
     {"meta": {**W2("w_6", 0.2, [T("철근 2톤 납품")]), "retest": True},  # a retest: never in the numbers
      "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "ok"}], ["wrong"])},
+    # A3: "판단할 수 없어요" on one item: the call stays in the transcript numbers, out of the commitment numbers.
+    {"meta": W2("w_7", 0.1, [T("견적서 보내기", "them"), T("자재 반입")]),
+     "answer": {"lines": [{"status": "ok"}, {"status": "ok"}, {"status": "unclear"}],
+                "tasks": [{"status": "unsure", "marks": ["unsure"]}, {"status": "ok", "marks": ["ok"]}], "missed": []}},
 ]
 
 
@@ -152,8 +156,17 @@ class ReviewParityTest(unittest.TestCase):
             js = {k: got[part][k] for k in want[part]}
             self.assertEqual(js, want[part], part)
         # The chances differ, so the estimate is not the plain ratio; the v1 clip and the retest stay out.
-        self.assertEqual((want["commit"]["commitCalls"], want["commit"]["olderMeta"], want["transcript"]["calls"]), (4, 1, 4))
-        self.assertLess(want["transcript"]["effN"], 4)
+        self.assertEqual((want["commit"]["commitCalls"], want["commit"]["olderMeta"], want["transcript"]["calls"]), (4, 1, 5))
+        self.assertEqual(want["commit"]["unsureCalls"], 1)
+        self.assertLess(want["transcript"]["effN"], 5)
+        # A3: the worst case counts the unheard letters as wrong; the intervals hold the estimates.
+        t = want["transcript"]
+        self.assertGreater(t["cerWorst"], t["cer"])
+        for key in ("cer", "numberAcc", "nameAcc"):
+            lo, hi = t[key + "CI"]
+            self.assertTrue(lo <= t[key] <= hi, key)
+        lo, hi = want["commit"]["recallCI"]
+        self.assertTrue(lo <= want["commit"]["commitRecall"] <= hi)
         plain = got["plain"]
         self.assertNotEqual(want["transcript"]["cer"], plain["cer"])
         self.assertNotEqual(want["commit"]["commitRecall"], plain["commitRecall"])
@@ -164,14 +177,17 @@ class ReviewParityTest(unittest.TestCase):
         hj = load('hajek_parity', HERE / 'hajek.py')
         outs = self.js["weighted"]["outcomes"]
         same = [{**o, "pi": 0.05} if o.get("pi") is not None else o for o in outs]
-        self.assertEqual(hj.weights([o for o in same if hj.estimable(o)]), [1.0] * 4)
+        self.assertEqual(hj.weights([o for o in same if hj.estimable(o)]), [1.0] * 5)
+        # Wilson's interval, a known value: 8 of 10 -> [0.4902, 0.9433].
+        self.assertEqual(hj.wilson(0.8, 10), [0.4902, 0.9433])
+        self.assertIsNone(hj.wilson(0.5, 0))
 
     def test_v1_answers_never_enter_the_estimates(self):
         hj = load('hajek_parity', HERE / 'hajek.py')
         v1 = [{**o, "schema": "ieum.review.v1", "pi": None} for o in self.js["weighted"]["outcomes"]]
         got = hj.aggregate(v1)
-        self.assertEqual((got["transcript"]["cer"], got["transcript"]["calls"], got["transcript"]["olderMeta"]), (None, 0, 5))
-        self.assertEqual((got["commit"]["commitCalls"], got["commit"]["olderMeta"]), (0, 5))
+        self.assertEqual((got["transcript"]["cer"], got["transcript"]["calls"], got["transcript"]["olderMeta"]), (None, 0, 6))
+        self.assertEqual((got["commit"]["commitCalls"], got["commit"]["olderMeta"]), (0, 6))
 
 
 if __name__ == "__main__":

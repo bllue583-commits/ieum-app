@@ -1,7 +1,7 @@
 // 확인 요청 page logic. See index.html for what this page may touch (GitHub API only) and crypto.js for the clip format.
 import { newKeyPair, publicKeyB64, openSealed, unpack, fingerprint, keyState, KEY_NONE, KEY_REGISTERED, KEY_UNREGISTERED, KEY_OLD } from "./crypto.js";
 import { REGISTERED } from "./registered.js";
-import { outcomeOf, aggregate } from "./score.js";
+import { outcomeOf, aggregate, answerRate } from "./score.js";
 
 const REPO = "bllue583-commits/ieum-inbox";
 const BRANCH = "review";
@@ -101,10 +101,13 @@ const OWNER = { me: "우리가 할 일", them: "상대가 할 일" };
 const LINE_CHOICES = [["ok", "맞아요"], ["fixed", "고쳐 적기"], ["unclear", "잘 안 들려요"]];
 // v5.3 (design A3, bundle 6): a date can be judged (meta v2 shows it), and the faults can be picked together (number and date
 // both wrong is not lost). "맞아요" and "약속이 아니에요" stand alone.
-const TASK_CHOICES = [["ok", "맞아요"], ["number", "숫자가 틀려요"], ["date", "날짜가 틀려요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "다른 게 틀려요"]];
-const ALONE = new Set(["ok", "notPromise"]);
+const TASK_CHOICES = [["ok", "맞아요"], ["number", "숫자가 틀려요"], ["date", "날짜가 틀려요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "다른 게 틀려요"],
+  ["unsure", "판단할 수 없어요"]];
+// A3 (12/8 review): "판단할 수 없어요" stands alone too; the phone does nothing with it, the numbers leave that call's
+// promises out.
+const ALONE = new Set(["ok", "notPromise", "unsure"]);
 // The one status older readers (the phone's Review.effects) act on: the strongest mark.
-const PRIMARY = ["notPromise", "owner", "number", "date", "wrong", "ok"];
+const PRIMARY = ["notPromise", "owner", "number", "date", "wrong", "ok", "unsure"];
 const primaryOf = marks => PRIMARY.find(m => marks.includes(m)) || null;
 
 function el(tag, attrs = {}, ...kids) {
@@ -266,13 +269,27 @@ async function writeScores(outcomes) {
   showScores(g);
 }
 
+// A3 (12/8 review): each number with its 95 % range (few calls: a wide range is the honest answer), the CER with every
+// unheard letter taken as wrong beside it, and how many of the requests sent got an answer (the phone's ledger).
+let rate = null;
 function showScores(g) {
   const row = $("statRow"); row.replaceChildren();
-  const pct = v => v == null ? "–" : `${Math.round(v * 1000) / 10}%`;
+  const pc = v => `${Math.round(v * 1000) / 10}`;
+  const pct = v => v == null ? "–" : `${pc(v)}%`;
+  const range = ci => ci ? ` · 범위 ${pc(ci[0])}~${pc(ci[1])}%` : "";
   const stat = (v, label) => row.append(el("div", { class: "stat" }, el("b", { text: v }), el("span", { text: label })));
-  if (g.transcript && g.transcript.calls) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
-  if (g.commit) { stat(pct(g.commit.commitRecall), "약속 재현율"); stat(pct(g.commit.commitPrecision), "약속 정밀도"); stat(`${g.commit.commitCalls}건`, "무작위 통화"); }
+  const t = g.transcript, c = g.commit;
+  if (t && t.calls) {
+    stat(pct(t.cer), "글자 오류율" + range(t.cerCI)); stat(pct(t.cerWorst), "안 들린 줄을 모두 틀림으로 보면");
+    stat(pct(t.numberAcc), "숫자" + range(t.numberAccCI)); stat(pct(t.nameAcc), "이름·업체" + range(t.nameAccCI));
+    stat(`${t.transcriptMinutes}분`, "들은 분량");
+  }
+  if (c && c.commitCalls) {
+    stat(pct(c.commitRecall), "약속 재현율" + range(c.recallCI)); stat(pct(c.commitPrecision), "약속 정밀도" + range(c.precisionCI));
+    stat(`${c.commitCalls}건`, "무작위 통화" + (c.unsureCalls ? ` · 판단 불가 ${c.unsureCalls}건 뺌` : ""));
+  }
   if (g.flags.asked) stat(`${g.flags.hit}/${g.flags.asked}`, "표시된 줄 중 실제 문제");
+  if (rate && rate.out) stat(`${rate.answered}/${rate.out}`, `보낸 요청 중 답한 것${rate.waiting ? ` · 기다리는 중 ${rate.waiting}` : ""}`);
   $("scores").hidden = !row.children.length;
 }
 
@@ -409,7 +426,8 @@ async function start() {
       // keyState: 0 no key in this browser, 1 the app's registered key, 2 not registered yet, 3 an old key (crypto.js).
       o.keyState = keyNow; });
     $("head").textContent = queue.length ? `확인할 것 ${queue.length}건` : "확인할 것이 없어요";
-    readJson(OUTCOMES).then(({ data }) => data && showScores(aggregate(data.outcomes || [], Date.now()))).catch(() => {});
+    readJson("status/review-ledger.json").then(({ data }) => { rate = answerRate(data); }).catch(() => {})
+      .then(() => readJson(OUTCOMES)).then(({ data }) => showScores(aggregate((data && data.outcomes) || [], Date.now()))).catch(() => {});
     await next();
   } catch (e) {
     $("head").textContent = `우편함을 열지 못했어요 (${e.message}). 토큰을 확인해 주세요.`;
