@@ -199,12 +199,13 @@ internal object ReviewFiles {
     private fun load(dir:File,move:Boolean):JSONObject? {
         val target=file(dir)
         if(!target.isFile) return null
-        val text=runCatching { target.readText() }.getOrNull()
+        // A read that failed (not a text that failed to parse) is not a broken file: it throws, and nothing is reset.
+        val text=target.readText()
         ReviewLedger.parseOrNull(text)?.let { return it }
         if(move) { val bad=File(dir,"$NAME.bad");bad.delete();if(!target.renameTo(bad)) target.delete() }
-        return ReviewLedger.reset(text?.let { t -> runCatching { JSONObject(t) }.getOrNull() })
+        return ReviewLedger.reset(runCatching { JSONObject(text) }.getOrNull())
     }
-    fun read(dir:File):JSONObject? = synchronized(LOCK) { load(dir,move=false) }
+    fun read(dir:File):JSONObject? = synchronized(LOCK) { runCatching { load(dir,move=false) }.getOrNull() }
     fun <T> edit(dir:File,f:(JSONObject)->T):T = synchronized(LOCK) {
         val target=file(dir)
         val s=load(dir,move=true) ?: ReviewLedger.fresh()

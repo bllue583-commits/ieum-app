@@ -270,7 +270,7 @@ function showScores(g) {
   const row = $("statRow"); row.replaceChildren();
   const pct = v => v == null ? "–" : `${Math.round(v * 1000) / 10}%`;
   const stat = (v, label) => row.append(el("div", { class: "stat" }, el("b", { text: v }), el("span", { text: label })));
-  if (g.transcript) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
+  if (g.transcript && g.transcript.calls) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
   if (g.commit) { stat(pct(g.commit.commitRecall), "약속 재현율"); stat(pct(g.commit.commitPrecision), "약속 정밀도"); stat(`${g.commit.commitCalls}건`, "무작위 통화"); }
   if (g.flags.asked) stat(`${g.flags.hit}/${g.flags.asked}`, "표시된 줄 중 실제 문제");
   $("scores").hidden = !row.children.length;

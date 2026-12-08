@@ -175,7 +175,12 @@ internal object Review {
             // Off: everything goes, then the branch. Only after it is seen gone does the phone stop asking.
             if(s.optBoolean("cleared",false)) return@runCatching
             // 12/8 review B3: what was waiting or out ends as expired (off), never left as sent for 45 days.
-            if(ReviewFiles.file(dir).isFile) runCatching { ReviewFiles.edit(dir) { l -> ReviewLedger.off(l,now) } }
+            // The published ledger follows once (it is not swept while off).
+            if(ReviewFiles.file(dir).isFile) runCatching {
+                val pub=ReviewFiles.edit(dir) { l -> ReviewLedger.off(l,now);val sig=ReviewLedger.signature(l,now)
+                    if(l.optString("pubSig")==sig) null else ReviewLedger.published(l,now).toString() to sig }
+                if(pub!=null && store!=null) { store.replace(ReviewLedger.PATH,pub.first);ReviewFiles.edit(dir) { it.put("pubSig",pub.second) } }
+            }
             for(dir in listOf("clips","answers")) for((n,sha) in h.list(dir)) h.delete("$dir/$n",sha)
             h.deleteBranch()
             val gone=!h.branchExists()
@@ -366,11 +371,22 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
         if(left<=0) return Result.success()
         val pairs=runCatching { Review.calls(app,now) }.getOrElse { return Result.retry() }
         val byHash=pairs.associateBy { Review.hash(it.second.key) }
-        val queue=ReviewFiles.edit(dir) { s -> ReviewLedger.expire(s,byHash.keys,now);ReviewLedger.thin(s,left,now,SecureRandom()) }
-        val store=kr.callbrief.IeumApplication.store(app)
-        // 12/8 review B7: an item whose clip is already up (the run died between the upload and the ledger) is marked sent,
-        // not sent twice.
+        // 12/8 review B7: an item whose clip is already up (the run died between the upload and the ledger) is marked sent
+        // first, before expiry and thinning (which would drop it or multiply its pi again), and counted as sent.
         val up=runCatching { hub.list("clips").map { it.first.removeSuffix(".bin") }.toSet() }.getOrDefault(emptySet())
+        val liveUp=Review.live(s0).filter { it.optString("id") in up && it.optString("h").isNotEmpty() }.associateBy { it.optString("h") }
+        val (recovered,queue)=ReviewFiles.edit(dir) { s ->
+            val back=ReviewLedger.queued(s).mapNotNull { e -> liveUp[e.optString("h")]?.let { l -> ReviewLedger.sent(s,e.optString("h"),l.optLong("atMs",now));e.optString("kind") } }
+            ReviewLedger.expire(s,byHash.keys,now)
+            back to ReviewLedger.thin(s,(left-back.size).coerceAtLeast(0),now,SecureRandom())
+        }
+        if(recovered.isNotEmpty()) settings.update { o -> val c=Review.parse(o.optString(Review.KEY))
+            if(c.optString("day")!=today) { c.put("day",today).put("dayCount",0).put("dayRandom",0) }
+            val whole=recovered.count { it==ReviewLedger.WHOLE }
+            c.put("dayCount",c.optInt("dayCount",0)+recovered.size).put("dayRandom",c.optInt("dayRandom",0)+whole)
+            c.put("sent_total",c.optLong("sent_total",0)+recovered.size).put("random_total",c.optLong("random_total",0)+whole)
+            o.put(Review.KEY,c.toString()) }
+        val store=kr.callbrief.IeumApplication.store(app)
         for(e in queue) {
             if(isStopped) break
             val b=BatterySnapshot.read(app)
@@ -378,8 +394,6 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
             if(stop!=null) { runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.skip(s,System.currentTimeMillis(),stop) } };break }
             if(!ReviewConfig.stored(settings.snapshot()).on) break
             val h=e.optString("h");val pi=e.optDouble("pi")
-            val already=Review.live(Review.parse(settings.snapshot().optString(Review.KEY))).firstOrNull { it.optString("h")==h && it.optString("id") in up }
-            if(already!=null) { runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.sent(s,h,already.optLong("atMs",now)) } };continue }
             val (bench,call)=byHash[e.optString("c")] ?: continue // expired just above
             val item=if(e.optString("kind")==ReviewLedger.WHOLE) ReviewPick.Item(ReviewPick.Kind.WHOLE,call,-1,null,pi)
                 else ReviewPick.flagged(call).firstOrNull { it.line==e.optInt("line",-1) }?.copy(pi=pi)

@@ -273,8 +273,14 @@ class ReviewLedgerTest {
             ReviewLedger.throwCoins(s,listOf(long("b",now)),now,0.0,1.0,java.util.Random(1))
             ReviewLedger.sent(s,ReviewLedger.items(s)[0].getString("h"),now) }
         SecureSettings(app).update { it.put(ReviewConfig.KEY,ReviewConfig(on=false).toJson().toString()).put(Review.KEY,JSONObject().put("live",JSONArray()).toString()) }
-        Review.onHeartbeat(app,null,now+day,hub={ Hub() },queue={ error("not while off") },key={ key },dir=dir)
+        val store=Store()
+        Review.onHeartbeat(app,store,now+day,hub={ Hub() },queue={ error("not while off") },key={ key },dir=dir)
         val s=ReviewFiles.read(dir)!!
+        // The published ledger follows once (no sweep runs while off).
+        val up=store.replaced.filter { it.first==ReviewLedger.PATH }
+        assertEquals(1,up.size)
+        val items=JSONObject(up[0].second).getJSONArray("items")
+        assertTrue((0 until items.length()).all { items.getJSONObject(it).getString("why")=="off" })
         assertEquals(listOf("expired","expired","expired"),st(s))
         assertTrue(ReviewLedger.items(s).all { it.getString("why")=="off" })
         assertEquals(1,ReviewLedger.heartbeat(s).getJSONObject("k").getJSONObject("flag").getInt("sent"))
