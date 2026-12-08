@@ -10,8 +10,12 @@ import java.time.ZoneId
  * tests pin the rules; [ReviewFiles] keeps it in an app-only file (never the settings, which are sealed and rewritten whole,
  * and never the call store: the format-2 watch forbids new tables, roadmap 9 rule 8). Hashes and numbers only.
  *
- * Shape: `{v, items:[{h, c, kind: whole|flag, r: reason code, line, pi, st, why?, day, atMs, tq, tEnd?}], thrown:{c: ms},
- * pop:{day, eligible:[c], thrown, late, …}, pop1: yesterday's pop, tot:{…}, pubSig}`.
+ * Shape: `{v, items:[{h, c, kind: whole|flag, r: reason code, line, pi0, pi, st, why?, day, atMs, tq, tEnd?}], thrown:{c: ms},
+ * pop:{day, eligible:[c], thrown, late, …}, pop1: yesterday's pop, tot:{…}, seeded, popStamp?, pubSig}`.
+ *  - **seeded** (12/8 review B1): the first sweep (no file, or a file that could not be read) throws no coins. It marks the
+ *    calls already there as `pre` (counted, never drawn), so the frame is "calls after v5.3 came" and nothing v5.2 sent can
+ *    be drawn again.
+ *  - **pi0** is the chance at the draw, **pi** that times every thinning share (12/8 review B4).
  *  - **items** is the ledger (`status/review-ledger.json` in the mailbox) and, through the items still `queued`, the queue.
  *    `st`: queued → thinned | sent → answered | expired (why: textGone, age, noAnswer) | clipFail (why: a code).
  *  - **thrown** is the "coins thrown" mark per call hash: a call gets its coins once, whatever happens to its result later.
@@ -28,6 +32,10 @@ internal object ReviewLedger {
     const val KEEP_DONE_MS=45*86_400_000L
     /** Thrown marks outlive the calls the sweep can see ([Review.KEEP_MS], 7 days). */
     const val THROWN_KEEP_MS=9*86_400_000L
+    /** The published file (12/8 review B5): the items of the last 14 days and those still open, at most [PUBLISH_MAX]. The
+     * mailbox's git history keeps the rest; the file the phone rewrites stays small. */
+    const val PUBLISH_MS=14*86_400_000L
+    const val PUBLISH_MAX=600
     const val WHOLE="whole"
     const val FLAG="flag"
     val SKIPS=listOf("skipUnplugged","skipCall","skipBusy")
@@ -38,7 +46,10 @@ internal object ReviewLedger {
     /** The KST day as a number (20261207): the ledger and the heartbeat carry numbers. */
     fun dayOf(ms:Long):Int = Instant.ofEpochMilli(ms).atZone(KST).toLocalDate().let { it.year*10000+it.monthValue*100+it.dayOfMonth }
 
-    fun parse(text:String?):JSONObject = runCatching { JSONObject(text ?: "") }.getOrNull()?.takeIf { it.optInt("v")==1 } ?: fresh()
+    fun parse(text:String?):JSONObject = parseOrNull(text) ?: fresh()
+    fun parseOrNull(text:String?):JSONObject? = runCatching { JSONObject(text ?: "") }.getOrNull()?.takeIf { it.optInt("v")==1 }
+    /** A file that could not be read (12/8 review B2): a fresh state that says so, counted in `tot.ledgerReset`. */
+    fun reset(old:JSONObject?=null):JSONObject = fresh().also { inc(tot(it),"ledgerReset",(old?.optJSONObject("tot")?.optInt("ledgerReset",0) ?: 0)+1) }
     fun fresh():JSONObject = JSONObject().put("v",1).put("items",JSONArray()).put("thrown",JSONObject()).put("tot",JSONObject())
     fun items(s:JSONObject):List<JSONObject> = s.optJSONArray("items")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } ?: emptyList()
     fun queued(s:JSONObject)=items(s).filter { it.optString("st")=="queued" }
@@ -66,6 +77,14 @@ internal object ReviewLedger {
         count(s,now,e.optString("kind"),st)
     }
 
+    /** The first sweep (B1): every call there now is marked `pre` (no coins), so only calls that come later are drawn. */
+    fun seed(s:JSONObject,calls:List<ReviewPick.Call>,now:Long):Int {
+        val marks=thrown(s);var n=0
+        for(c in calls) { val ch=hash(c.key);if(!marks.has(ch)) { marks.put(ch,-now);n++ } }
+        inc(pop(s,now),"pre",n);inc(tot(s),"pre",n);s.put("seeded",now)
+        return n
+    }
+
     /** The hourly sweep's coins. [calls]: the population right now ([Review.calls]: analyzed work calls of the last 7 days with
      * their recording and their words); each call not thrown on yet gets [ReviewPick.coins] once, if it is not older than
      * [THROW_MAX_AGE_MS] (else it is marked and counted `late`). Returns the items drawn. */
@@ -86,7 +105,7 @@ internal object ReviewLedger {
             marks.put(ch,now);inc(p,"thrown");inc(tot(s),"thrown")
             for(i in drawn) {
                 val kind=if(i.random) WHOLE else FLAG
-                list+=JSONObject().put("h",hash(i.key)).put("c",ch).put("kind",kind).put("r",i.kind.code).put("line",i.line).put("pi",i.pi)
+                list+=JSONObject().put("h",hash(i.key)).put("c",ch).put("kind",kind).put("r",i.kind.code).put("line",i.line).put("pi0",i.pi).put("pi",i.pi)
                     .put("st","queued").put("day",today).put("atMs",c.atMs).put("tq",now)
                 count(s,now,kind,"selected")
             }
@@ -97,11 +116,11 @@ internal object ReviewLedger {
     }
 
     /** Waiting items that can no longer be sent: `expired` with the reason ([ReviewPick.expiry]). [available]: call hashes
-     * that may be sent now. Returns how many. */
-    fun expire(s:JSONObject,available:Set<String>,now:Long,keepMs:Long=Review.KEEP_MS):Int {
+     * that may be sent now; null when the population was not read this hour (B6: nothing new), then age only. */
+    fun expire(s:JSONObject,available:Set<String>?,now:Long,keepMs:Long=Review.KEEP_MS):Int {
         var n=0
         for(e in queued(s)) {
-            val why=ReviewPick.expiry(e.optLong("atMs"),now,e.optString("c") in available,keepMs) ?: continue
+            val why=ReviewPick.expiry(e.optLong("atMs"),now,available==null || e.optString("c") in available,keepMs) ?: continue
             end(s,now,e,"expired",why);n++
         }
         return n
@@ -123,6 +142,12 @@ internal object ReviewLedger {
     fun answered(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="sent" }?.let { end(s,now,it,"answered") } }
     /** A sent clip taken down unanswered ([Review.KEEP_MS] after it went up). */
     fun noAnswer(s:JSONObject,h:String,now:Long) { byH(s,h)?.takeIf { it.optString("st")=="sent" }?.let { end(s,now,it,"expired","noAnswer") } }
+    /** Turned off (B3): what was waiting or out for an answer ends as `expired` (why `off`), so answered ÷ sent stays true. */
+    fun off(s:JSONObject,now:Long):Int {
+        var n=0
+        for(e in items(s)) { val st=e.optString("st");if(st=="queued" || st=="sent") { end(s,now,e,"expired","off");n++ } }
+        return n
+    }
     /** Why a run stopped before its queue was empty (one of [SKIPS]). */
     fun skip(s:JSONObject,now:Long,why:String) { require(why in SKIPS);inc(pop(s,now),why);inc(tot(s),why) }
 
@@ -133,14 +158,17 @@ internal object ReviewLedger {
         for(k in m.keys().asSequence().toList()) if(now-Math.abs(m.optLong(k))>=THROWN_KEEP_MS) m.remove(k)
     }
 
-    /** `status/review-ledger.json`: every item drawn, with its pi and what became of it. Hashes, codes and numbers only. */
+    /** `status/review-ledger.json`: each item drawn in the last [PUBLISH_MS] or still open, with its chances (pi0 at the
+     * draw, pi after thinning) and what became of it. Hashes, codes and numbers only. */
     fun published(s:JSONObject,now:Long):JSONObject = JSONObject().put("schema",SCHEMA).put("atMs",now)
-        .put("note","뽑힌 확인 요청마다 뽑힐 확률(pi)과 상태. 해시와 숫자만.")
-        .put("items",JSONArray().apply { for(e in items(s)) put(JSONObject().put("h",e.optString("h")).put("c",e.optString("c")).put("kind",e.optString("kind"))
-            .put("r",e.optString("r")).put("pi",e.optDouble("pi")).put("st",e.optString("st")).put("why",e.optString("why").takeIf { e.has("why") } ?: JSONObject.NULL)
-            .put("day",e.optInt("day"))) })
+        .put("note","뽑힌 확인 요청마다 뽑힐 확률(pi0 뽑힐 때, pi 솎은 뒤)과 상태. 최근 14일과 아직 열린 것. 해시와 숫자만.")
+        .put("items",JSONArray().apply { for(e in publishable(s,now)) put(JSONObject().put("h",e.optString("h")).put("c",e.optString("c")).put("kind",e.optString("kind"))
+            .put("r",e.optString("r")).put("pi0",e.optDouble("pi0",e.optDouble("pi"))).put("pi",e.optDouble("pi")).put("st",e.optString("st"))
+            .put("why",e.optString("why").takeIf { e.has("why") } ?: JSONObject.NULL).put("day",e.optInt("day"))) })
+    private fun publishable(s:JSONObject,now:Long):List<JSONObject> = items(s).filter { e ->
+        e.optString("st").let { it=="queued" || it=="sent" } || now-e.optLong("tEnd",e.optLong("tq",now))<PUBLISH_MS }.takeLast(PUBLISH_MAX)
     /** The published text's signature without the time: the sweep uploads only when it changed. */
-    fun signature(s:JSONObject):String = hash(published(s,0).toString())
+    fun signature(s:JSONObject,now:Long):String = hash(published(s,now).put("atMs",0).toString())
 
     /** The heartbeat's part: `metaV`, `pop` (today) and `pop1` (yesterday) without the hash list, `k` the totals by kind,
      * `thrown`, `late`, the stop reasons, and `queued`. Numbers only. */
@@ -148,12 +176,12 @@ internal object ReviewLedger {
         val o=JSONObject().put("metaV",Review.META_V)
         s ?: return o
         fun day(p:JSONObject?)=p?.let { JSONObject().put("day",it.optInt("day")).put("eligible",it.optJSONArray("eligible")?.length() ?: it.optInt("eligibleN",0))
-            .apply { for(k in listOf("thrown","late")+COUNTS+SKIPS) put(k,it.optInt(k,0)) } }
+            .apply { for(k in listOf("thrown","late","pre")+COUNTS+SKIPS) put(k,it.optInt(k,0)) } }
         s.optJSONObject("pop")?.let { o.put("pop",day(it)) }
         s.optJSONObject("pop1")?.let { o.put("pop1",day(it)) }
         val t=s.optJSONObject("tot") ?: JSONObject()
         o.put("k",JSONObject().apply { for(kind in listOf(WHOLE,FLAG)) put(kind,JSONObject().apply { val k=t.optJSONObject(kind);for(c in COUNTS) put(c,k?.optInt(c,0) ?: 0) }) })
-        o.put("thrown",t.optInt("thrown",0)).put("late",t.optInt("late",0))
+        o.put("thrown",t.optInt("thrown",0)).put("late",t.optInt("late",0)).put("pre",t.optInt("pre",0)).put("ledgerReset",t.optInt("ledgerReset",0))
         for(k in SKIPS) o.put(k,t.optInt(k,0))
         o.put("queued",queued(s).size)
         return o
@@ -161,19 +189,29 @@ internal object ReviewLedger {
 }
 
 /** The app-only file of [ReviewLedger] (no backup). One lock for the process: the hourly sweep and [ReviewWork] both edit it.
- * Written to a temporary file and renamed, so a crash leaves the old or the new state, never half of one. */
+ * Written to a temporary file, synced to the disk, and renamed, so a crash or a power cut leaves the old or the new state,
+ * never half of one (12/8 review B2). A file that cannot be read is moved to `.bad` (one kept) and the state starts again,
+ * counted as `ledgerReset` (it would otherwise pass for a fresh start and hide calls thrown on twice). */
 internal object ReviewFiles {
     const val NAME="review-ledger.json"
     private val LOCK=Any()
     fun file(dir:File)=File(dir,NAME)
-    fun read(dir:File):JSONObject? = synchronized(LOCK) { file(dir).takeIf { it.isFile }?.let { ReviewLedger.parse(runCatching { it.readText() }.getOrNull()) } }
+    private fun load(dir:File,move:Boolean):JSONObject? {
+        val target=file(dir)
+        if(!target.isFile) return null
+        val text=runCatching { target.readText() }.getOrNull()
+        ReviewLedger.parseOrNull(text)?.let { return it }
+        if(move) { val bad=File(dir,"$NAME.bad");bad.delete();if(!target.renameTo(bad)) target.delete() }
+        return ReviewLedger.reset(text?.let { t -> runCatching { JSONObject(t) }.getOrNull() })
+    }
+    fun read(dir:File):JSONObject? = synchronized(LOCK) { load(dir,move=false) }
     fun <T> edit(dir:File,f:(JSONObject)->T):T = synchronized(LOCK) {
         val target=file(dir)
-        val s=ReviewLedger.parse(if(target.isFile) runCatching { target.readText() }.getOrNull() else null)
+        val s=load(dir,move=true) ?: ReviewLedger.fresh()
         val out=f(s)
         dir.mkdirs()
         val tmp=File(dir,"$NAME.tmp")
-        tmp.writeText(s.toString())
+        java.io.FileOutputStream(tmp).use { o -> o.write(s.toString().toByteArray());o.fd.sync() }
         if(!tmp.renameTo(target)) { target.delete();if(!tmp.renameTo(target)) throw java.io.IOException("REVIEW_LEDGER_WRITE") }
         out
     }

@@ -162,7 +162,9 @@ internal object Review {
                     key:()->java.security.PublicKey? ={ reviewerKey() },
                     /** v5.3: the population for the coins ([calls]) and the ledger's folder ([ReviewFiles]). */
                     population:()->List<ReviewPick.Call> ={ calls(app,now).map { it.second } },dir:java.io.File=app.noBackupFilesDir,
-                    random:java.util.Random=SecureRandom()) { runCatching {
+                    random:java.util.Random=SecureRandom(),
+                    /** 12/8 review B6: a cheap mark of the population ([popStamp]); null = always read it. */
+                    stamp:()->String? ={ popStamp(app,now) }) { runCatching {
         val settings=SecureSettings(app)
         val snap=settings.snapshot()
         val cfg=ReviewConfig.stored(snap)
@@ -172,6 +174,8 @@ internal object Review {
         if(!cfg.on || key()==null) {
             // Off: everything goes, then the branch. Only after it is seen gone does the phone stop asking.
             if(s.optBoolean("cleared",false)) return@runCatching
+            // 12/8 review B3: what was waiting or out ends as expired (off), never left as sent for 45 days.
+            if(ReviewFiles.file(dir).isFile) runCatching { ReviewFiles.edit(dir) { l -> ReviewLedger.off(l,now) } }
             for(dir in listOf("clips","answers")) for((n,sha) in h.list(dir)) h.delete("$dir/$n",sha)
             h.deleteBranch()
             val gone=!h.branchExists()
@@ -221,7 +225,7 @@ internal object Review {
         store?.let { runCatching { it.replace(STATUS_PATH,JSONObject().put("on",true).put("pending",pending)
             .put("oldestH",oldest?.let { o -> (now-o)/3_600_000L } ?: JSONObject.NULL).put("atMs",now).toString()) } }
         // v5.3 bundle 4: the coins, every hour (not only on the charger), so a call is thrown on while its words are there.
-        val swept=runCatching { sweepLedger(store,now,cfg,population,dir,random) }
+        val swept=runCatching { sweepLedger(store,now,cfg,population,dir,random,stamp) }
         queue(app)
         swept.getOrThrow() // a failure shows as lastCode, after the clips were queued
     }.onFailure { e -> runCatching { SecureSettings(app).update { val c=parse(it.optString(KEY));c.put("lastCode",code(e));it.put(KEY,c.toString()) } } } }
@@ -229,19 +233,34 @@ internal object Review {
     /** The hourly part of the sample (design v5.3 10, bundle 4): waiting items that can no longer be sent expire with their
      * reason, each call of the population not thrown on yet gets its coins once ([ReviewLedger.throwCoins]), old records go,
      * and `status/review-ledger.json` goes up when it changed. Coins are thrown here, after the result was applied (the
-     * population holds analyzed calls only), never where a result file arrives (a file that failed is processed again). */
-    fun sweepLedger(store:CallInboxStore?,now:Long,cfg:ReviewConfig,population:()->List<ReviewPick.Call>,dir:java.io.File,random:java.util.Random) {
-        val list=population()
-        val avail=list.map { hash(it.key) }.toSet()
+     * population holds analyzed calls only), never where a result file arrives (a file that failed is processed again).
+     *
+     * 12/8 review: the first sweep only marks what is there ([ReviewLedger.seed], B1). When [stamp] says nothing changed
+     * since the last read (no new analyzed call, no words cleared, none aged out), the population is not read at all (B6:
+     * it costs two 7-day reads on battery each hour); then waiting items expire by age only, and [ReviewWork] still checks
+     * each call before it sends. */
+    fun sweepLedger(store:CallInboxStore?,now:Long,cfg:ReviewConfig,population:()->List<ReviewPick.Call>,dir:java.io.File,random:java.util.Random,
+                    stamp:()->String? ={ null }) {
+        val mark=runCatching { stamp() }.getOrNull()
+        val before=ReviewFiles.read(dir)
+        val same=mark!=null && before!=null && before.has("seeded") && before.optString("popStamp")==mark
+        val list=if(same) null else population()
         val pub=ReviewFiles.edit(dir) { s ->
-            ReviewLedger.expire(s,avail,now)
-            ReviewLedger.throwCoins(s,list,now,cfg.wholeW,cfg.flagQ,random)
+            if(list==null) { ReviewLedger.pop(s,now);ReviewLedger.expire(s,null,now) }
+            else {
+                ReviewLedger.expire(s,list.map { hash(it.key) }.toSet(),now)
+                if(!s.has("seeded")) ReviewLedger.seed(s,list,now) else ReviewLedger.throwCoins(s,list,now,cfg.wholeW,cfg.flagQ,random)
+                if(mark!=null) s.put("popStamp",mark) else s.remove("popStamp")
+            }
             ReviewLedger.prune(s,now)
-            val sig=ReviewLedger.signature(s)
+            val sig=ReviewLedger.signature(s,now)
             if(s.optString("pubSig")==sig) null else ReviewLedger.published(s,now).toString() to sig
         }
         if(pub!=null && store!=null) { store.replace(ReviewLedger.PATH,pub.first);ReviewFiles.edit(dir) { it.put("pubSig",pub.second) } }
     }
+    /** What decides the population, cheaply (B6): the analyzed work-call texts of the last [KEEP_MS] (how many, the newest
+     * result) and the personal numbers. One indexed count, no text read. */
+    fun popStamp(app:Context,now:Long):String? = runCatching { kr.callbrief.IeumApplication.store(app).reviewStamp(now-KEEP_MS) }.getOrNull()
 
     fun applyEffect(app:Context,e:Effect):Boolean = runCatching { kr.callbrief.IeumApplication.store(app).reviewMark(e.itemId,e.wrong,e.note) }.getOrDefault(false)
 
@@ -349,6 +368,9 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
         val byHash=pairs.associateBy { Review.hash(it.second.key) }
         val queue=ReviewFiles.edit(dir) { s -> ReviewLedger.expire(s,byHash.keys,now);ReviewLedger.thin(s,left,now,SecureRandom()) }
         val store=kr.callbrief.IeumApplication.store(app)
+        // 12/8 review B7: an item whose clip is already up (the run died between the upload and the ledger) is marked sent,
+        // not sent twice.
+        val up=runCatching { hub.list("clips").map { it.first.removeSuffix(".bin") }.toSet() }.getOrDefault(emptySet())
         for(e in queue) {
             if(isStopped) break
             val b=BatterySnapshot.read(app)
@@ -356,6 +378,8 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
             if(stop!=null) { runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.skip(s,System.currentTimeMillis(),stop) } };break }
             if(!ReviewConfig.stored(settings.snapshot()).on) break
             val h=e.optString("h");val pi=e.optDouble("pi")
+            val already=Review.live(Review.parse(settings.snapshot().optString(Review.KEY))).firstOrNull { it.optString("h")==h && it.optString("id") in up }
+            if(already!=null) { runCatching { ReviewFiles.edit(dir) { s -> ReviewLedger.sent(s,h,already.optLong("atMs",now)) } };continue }
             val (bench,call)=byHash[e.optString("c")] ?: continue // expired just above
             val item=if(e.optString("kind")==ReviewLedger.WHOLE) ReviewPick.Item(ReviewPick.Kind.WHOLE,call,-1,null,pi)
                 else ReviewPick.flagged(call).firstOrNull { it.line==e.optInt("line",-1) }?.copy(pi=pi)

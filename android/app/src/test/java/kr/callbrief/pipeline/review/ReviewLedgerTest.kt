@@ -85,6 +85,8 @@ class ReviewLedgerTest {
         assertEquals(3,q.size);assertEquals("whole",q[0].getString("kind"));assertEquals(1.0,q[0].getDouble("pi"),0.0)
         // Two of six flagged lines, each pi × 2/6.
         assertTrue(q.drop(1).all { Math.abs(it.getDouble("pi")-1.0/3)<1e-12 })
+        // B4: the chance at the draw stays beside it.
+        assertTrue(q.drop(1).all { it.getDouble("pi0")==1.0 })
         assertEquals(4,st(s).count { it=="thinned" });assertEquals(3,ReviewLedger.queued(s).size)
         // Within the share: nothing more is thinned and pi stays.
         assertEquals(3,ReviewLedger.thin(s,3,now,java.util.Random(5)).size);assertEquals(4,st(s).count { it=="thinned" })
@@ -127,10 +129,17 @@ class ReviewLedgerTest {
         val p=ReviewLedger.published(s,now)
         assertEquals("ieum.review.ledger.v1",p.getString("schema"))
         val e=p.getJSONArray("items").getJSONObject(0)
-        assertEquals(setOf("h","c","kind","r","pi","st","why","day"),e.keys().asSequence().toSet())
+        assertEquals(setOf("h","c","kind","r","pi0","pi","st","why","day"),e.keys().asSequence().toSet())
         for(l in lines) assertFalse(p.toString().contains(l.take(4)))
-        assertEquals(ReviewLedger.signature(s),ReviewLedger.signature(JSONObject(s.toString())))
-        val sig=ReviewLedger.signature(s);ReviewLedger.sent(s,e.getString("h"),now);assertFalse(sig==ReviewLedger.signature(s))
+        assertEquals(ReviewLedger.signature(s,now),ReviewLedger.signature(JSONObject(s.toString()),now))
+        val sig=ReviewLedger.signature(s,now);ReviewLedger.sent(s,e.getString("h"),now);assertFalse(sig==ReviewLedger.signature(s,now))
+        // B5: what ended more than 14 days ago leaves the published file (open items stay), and at most PUBLISH_MAX.
+        val h0=e.getString("h");ReviewLedger.answered(s,h0,now)
+        assertEquals(3,ReviewLedger.published(s,now+13*day).getJSONArray("items").length())
+        assertEquals(2,ReviewLedger.published(s,now+15*day).getJSONArray("items").length())
+        val many=ReviewLedger.fresh()
+        ReviewLedger.throwCoins(many,(0 until 250).map { long("m$it",now) },now,0.0,1.0,java.util.Random(1))
+        assertEquals(ReviewLedger.PUBLISH_MAX,ReviewLedger.published(many,now).getJSONArray("items").length())
     }
 
     @Test fun theFileSurvivesAndAnUnreadableOneStartsFresh() {
@@ -141,6 +150,14 @@ class ReviewLedgerTest {
         File(dir,ReviewFiles.NAME).writeText("{oops")
         assertEquals(0,ReviewLedger.items(ReviewFiles.read(dir)!!).size)
         assertFalse(File(dir,ReviewFiles.NAME+".tmp").exists())
+        // B2: the next edit keeps the unreadable file aside and counts the reset; the heartbeat shows it.
+        ReviewFiles.edit(dir) { }
+        assertEquals("{oops",File(dir,ReviewFiles.NAME+".bad").readText())
+        assertEquals(1,ReviewLedger.heartbeat(ReviewFiles.read(dir)).getInt("ledgerReset"))
+        assertFalse(ReviewFiles.read(dir)!!.has("seeded")) // so the next sweep marks what is there instead of throwing on it
+        File(dir,ReviewFiles.NAME).writeText("{\"v\":7}")
+        ReviewFiles.edit(dir) { }
+        assertEquals(1,ReviewLedger.heartbeat(ReviewFiles.read(dir)).getInt("ledgerReset"))
     }
 
     private class Store:CallInboxStore {
@@ -172,7 +189,7 @@ class ReviewLedgerTest {
         settings.update { it.put(ReviewConfig.KEY,ReviewConfig(on=true,wholeW=0.2,flagQ=0.5).toJson().toString())
             .put(Review.KEY,JSONObject().put("live",JSONArray().put(JSONObject().put("id","c_a").put("atMs",now-3_600_000).put("h",ha))).toString()) }
         // The clip for a was sent before; its answer is on the branch now.
-        ReviewFiles.edit(dir) { s -> ReviewLedger.throwCoins(s,listOf(short("a",now-day)),now-day,1.0,1.0,java.util.Random(1));ReviewLedger.sent(s,ha,now-day) }
+        ReviewFiles.edit(dir) { s -> s.put("seeded",now-2*day);ReviewLedger.throwCoins(s,listOf(short("a",now-day)),now-day,1.0,1.0,java.util.Random(1));ReviewLedger.sent(s,ha,now-day) }
         val hub=Hub();hub.files["clips/c_a.bin"]="x";hub.files["answers/c_a.json"]=JSONObject().put("id","c_a").toString()
         val key=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public
         val store=Store()
@@ -193,5 +210,73 @@ class ReviewLedgerTest {
         assertEquals(1,hb.getJSONObject("k").getJSONObject("whole").getInt("answered"))
         assertEquals(1,hb.getJSONObject("pop").getInt("eligible"));assertEquals(1,hb.getJSONObject("pop").getInt("thrown"))
         assertTrue(hb.isNull("lastCode"))
+    }
+
+    private fun onAt(app:Context,live:JSONArray=JSONArray(),extra:(JSONObject)->Unit={ }) { SecureSettings(app).update { it.put(ReviewConfig.KEY,ReviewConfig(on=true,wholeW=0.2,flagQ=0.5).toJson().toString())
+        .put(Review.KEY,JSONObject().put("live",live).also(extra).toString()) } }
+    private val key by lazy { KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public }
+
+    /** B1: the first v5.3 sweep after v5.2 (its `sent` list, live clips without h) throws no coins; the calls there are
+     * marked `pre`, so nothing v5.2 sent can be drawn again. Only calls that come later get coins. */
+    @Test fun theFirstSweepAfterV52MarksWhatIsThereAndDrawsNothing() {
+        val app=RuntimeEnvironment.getApplication() as Context
+        val dir=Files.createTempDirectory("seed").toFile()
+        onAt(app,JSONArray().put(JSONObject().put("id","c_old").put("atMs",now-3_600_000).put("kind","whole"))) {
+            it.put("sent",JSONArray().put("a#whole").put("b#2")) }
+        val hub=Hub();hub.files["clips/c_old.bin"]="x";hub.files["answers/c_old.json"]=JSONObject().put("id","c_old").toString()
+        val store=Store()
+        val pop=listOf(short("a",now-day),long("b",now-3_600_000))
+        Review.onHeartbeat(app,store,now,hub={ hub },queue={ },apply={ true },key={ key },population={ pop },dir=dir,random=java.util.Random(3),stamp={ null })
+        val s=ReviewFiles.read(dir)!!
+        assertTrue(s.has("seeded"));assertEquals(0,ReviewLedger.items(s).size)
+        val hb=ReviewLedger.heartbeat(s)
+        assertEquals(2,hb.getInt("pre"));assertEquals(0,hb.getInt("thrown"));assertEquals(2,hb.getJSONObject("pop").getInt("pre"))
+        // The v5.2 answer was handled (no h: nothing for the ledger) and v5.2's sent list is gone from the settings.
+        assertFalse(hub.files.containsKey("answers/c_old.json"))
+        assertFalse(JSONObject(SecureSettings(app).snapshot().getString(Review.KEY)).has("sent"))
+        // An hour later, with a new call: only the new one gets coins.
+        Review.onHeartbeat(app,store,now+3_600_000,hub={ hub },queue={ },apply={ true },key={ key },population={ pop+short("c",now) },dir=dir,
+            random=java.util.Random(3),stamp={ null })
+        val t=ReviewFiles.read(dir)!!
+        assertEquals(1,ReviewLedger.heartbeat(t).getInt("thrown"))
+        assertTrue(ReviewLedger.items(t).all { it.getString("c")==ReviewLedger.hash("c") })
+    }
+
+    /** B6: when the stamp says nothing changed, the population is not read; waiting items still expire by age. */
+    @Test fun anUnchangedStampSkipsThePopulation() {
+        val app=RuntimeEnvironment.getApplication() as Context
+        val dir=Files.createTempDirectory("stamp").toFile()
+        onAt(app)
+        var reads=0
+        val pop={ reads++;listOf(short("z",now-day)) }
+        // z was drawn whole before; it is still in the population, so it waits.
+        ReviewFiles.edit(dir) { s -> s.put("seeded",now-2*day);ReviewLedger.throwCoins(s,listOf(short("z",now-day)),now-day,1.0,1.0,java.util.Random(1)) }
+        Review.onHeartbeat(app,Store(),now,hub={ Hub() },queue={ },apply={ true },key={ key },population=pop,dir=dir,random=java.util.Random(3),stamp={ "1:5:0" })
+        assertEquals(1,reads)
+        Review.onHeartbeat(app,Store(),now+3_600_000,hub={ Hub() },queue={ },apply={ true },key={ key },population=pop,dir=dir,random=java.util.Random(3),stamp={ "1:5:0" })
+        assertEquals(1,reads)
+        Review.onHeartbeat(app,Store(),now+2*3_600_000,hub={ Hub() },queue={ },apply={ true },key={ key },population=pop,dir=dir,random=java.util.Random(3),stamp={ "2:9:0" })
+        assertEquals(2,reads)
+        assertEquals(1,ReviewLedger.queued(ReviewFiles.read(dir)!!).size)
+        // A skipped hour still ends what is too old: z expires by age a week after the call, with no read.
+        Review.onHeartbeat(app,Store(),now+7*day,hub={ Hub() },queue={ },apply={ true },key={ key },population=pop,dir=dir,random=java.util.Random(3),stamp={ "2:9:0" })
+        assertEquals(2,reads)
+        assertEquals(listOf("expired"),st(ReviewFiles.read(dir)!!))
+        assertEquals("age",ReviewLedger.items(ReviewFiles.read(dir)!!)[0].getString("why"))
+    }
+
+    /** B3: turned off, what was waiting or out ends as expired (off). */
+    @Test fun turningOffClosesTheOpenItems() {
+        val app=RuntimeEnvironment.getApplication() as Context
+        val dir=Files.createTempDirectory("off").toFile()
+        ReviewFiles.edit(dir) { s -> s.put("seeded",now-day)
+            ReviewLedger.throwCoins(s,listOf(long("b",now)),now,0.0,1.0,java.util.Random(1))
+            ReviewLedger.sent(s,ReviewLedger.items(s)[0].getString("h"),now) }
+        SecureSettings(app).update { it.put(ReviewConfig.KEY,ReviewConfig(on=false).toJson().toString()).put(Review.KEY,JSONObject().put("live",JSONArray()).toString()) }
+        Review.onHeartbeat(app,null,now+day,hub={ Hub() },queue={ error("not while off") },key={ key },dir=dir)
+        val s=ReviewFiles.read(dir)!!
+        assertEquals(listOf("expired","expired","expired"),st(s))
+        assertTrue(ReviewLedger.items(s).all { it.getString("why")=="off" })
+        assertEquals(1,ReviewLedger.heartbeat(s).getJSONObject("k").getJSONObject("flag").getInt("sent"))
     }
 }
