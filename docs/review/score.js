@@ -315,37 +315,66 @@ export function outcomeOf(meta, answer, atMs) {
   return out;
 }
 
+/** Whether an answer can enter the estimates (12/8 review A1): only a v2 clip says with what chance it was drawn. A v1
+ * clip (v5.2's "random 20%") or one without pi is counted apart (olderMeta) and never weighs in. */
+export const ESTIMABLE = o => o.random && !o.retest && o.schema === "ieum.review.v2" && typeof o.pi === "number" && o.pi > 0 && o.pi <= 1;
+
+/** Hájek weights (12/8 review A2): 1/pi, scaled by the smallest pi so that equal chances give weight exactly 1 and the
+ * numbers stay those of the plain sums. A ratio of weighted sums: Σ(x/π)/Σ(y/π). tools/review/hajek.py is the same in
+ * Python (test_review_parity.py runs both on chances that differ). */
+export function weightsOf(list) {
+  const lo = Math.min(...list.map(o => o.pi));
+  return list.map(o => lo / o.pi);
+}
+const wsum = (list, w, f) => list.reduce((a, o, i) => a + w[i] * (f(o) || 0), 0);
+const wratio = (a, b) => b ? r4(a / b) : null;
+/** Kish's effective sample size, (Σw)²/Σw²: how many equal-chance calls the weighted ones are worth. */
+export function kish(w) {
+  const s = w.reduce((a, x) => a + x, 0), s2 = w.reduce((a, x) => a + x * x, 0);
+  return s2 ? r4(s * s / s2) : 0;
+}
+
 /** status/gold-transcript.json and status/gold-commit.json (keys of tools/inbox/score.py item_gold) from the outcomes;
  * null for a file with nothing to show yet. flags: precision of the flagged lines (for the page, not the scorecard). */
 export function aggregate(outcomes, nowMs) {
   // A retest answer (the same item asked again, v5.9) measures the reviewer's agreement only: never twice in the numbers.
-  const whole = outcomes.filter(o => o.random && !o.retest);
+  const allWhole = outcomes.filter(o => o.random && !o.retest);
+  const whole = allWhole.filter(ESTIMABLE);
+  const olderMeta = allWhole.length - whole.length;
   const lines = outcomes.filter(o => !o.random && !o.retest);
   const sum = (arr, f) => arr.reduce((a, o) => a + (f(o) || 0), 0);
   let transcript = null, commit = null;
+  const w = weightsOf(whole);
   const refChars = sum(whole, o => o.text?.refChars);
   if (whole.length && refChars > 0) {
-    const nt = sum(whole, o => o.text?.numTotal), nh = sum(whole, o => o.text?.numHit);
-    const mt = sum(whole, o => o.names?.total), mh = sum(whole, o => o.names?.hit);
+    const nt = sum(whole, o => o.text?.numTotal), mt = sum(whole, o => o.names?.total);
     transcript = {
-      cer: r4(sum(whole, o => o.text?.edits) / refChars),
-      numberAcc: nt ? r4(nh / nt) : null,
-      nameAcc: mt ? r4(mh / mt) : null,
+      cer: wratio(wsum(whole, w, o => o.text?.edits), wsum(whole, w, o => o.text?.refChars)),
+      numberAcc: wratio(wsum(whole, w, o => o.text?.numHit), wsum(whole, w, o => o.text?.numTotal)),
+      nameAcc: wratio(wsum(whole, w, o => o.names?.hit), wsum(whole, w, o => o.names?.total)),
       transcriptMinutes: Math.round(sum(whole, o => o.durationS) / 6) / 10,
-      calls: whole.length, refChars, numbers: nt, names: mt,
-      source: "review-random-whole", atMs: nowMs,
+      calls: whole.length, refChars, numbers: nt, names: mt, effN: kish(w), olderMeta,
+      source: "review-random-whole", weights: "hajek", atMs: nowMs,
     };
   }
   // Only answers counted by the registered scorer's rules: an older answer (before v5.3 A6) counted an owner mix-up as
   // right and its numbers per promise, and has no text left to count again; mixing the two would give neither number.
-  const scored = whole.filter(o => o.commit?.eval === EVAL_VERSION);
-  // Written even when every answer is older (then commitCalls 0, which fails min_calls): otherwise the mailbox would keep
-  // a status/gold-commit.json counted by the old rules and the scorecard would grade it.
-  if (whole.length) {
+  const scoredAt = whole.map((o, i) => [o, w[i]]).filter(([o]) => o.commit?.eval === EVAL_VERSION);
+  const scored = scoredAt.map(([o]) => o), sw = scoredAt.map(([, x]) => x);
+  // Written even when no answer can be counted (then commitCalls 0, which fails min_calls): otherwise the mailbox would
+  // keep a status/gold-commit.json counted by the old rules and the scorecard would grade it.
+  if (allWhole.length) {
+    // The scorer's own counts per call, summed with weights; the rates are promise_eval's on those sums. tp/fp/fn and
+    // the rest stay the plain counts (what was seen), the rates are the estimate.
+    const W = Object.fromEntries(COUNTS.map(k => [k, wsum(scored, sw, o => o.commit[k])]));
+    const plain = finish(addCounts(scored.map(o => o.commit)), scored.length);
+    const rated = finish(W, scored.length);
     commit = {
-      ...finish(addCounts(scored.map(o => o.commit)), scored.length),
-      missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length,
-      source: "review-random-whole", tool: `promise_eval v${EVAL_VERSION} (score.js)`, atMs: nowMs,
+      ...plain,
+      commitRecall: rated.commitRecall, commitPrecision: rated.commitPrecision, numberExact: rated.numberExact,
+      dueExact: rated.dueExact, f1: rated.f1,
+      missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length, olderMeta, effN: kish(sw),
+      source: "review-random-whole", weights: "hajek", tool: `promise_eval v${EVAL_VERSION} (score.js)`, atMs: nowMs,
     };
   }
   const flags = { asked: lines.length, hit: lines.filter(o => o.flagHit).length };

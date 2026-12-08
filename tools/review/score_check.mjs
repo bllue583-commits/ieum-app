@@ -8,7 +8,7 @@ assert.equal(edits("", "abc"), 3);
 assert.equal(norm("네, 안녕하세요!"), "네안녕하세요");
 assert.deepEqual(numbers("D13 이 톤, 1,200원"), ["13", "이", "1200"]);
 
-const whole = { id: "c_1", kind: "whole", call: { durationS: 120 },
+const whole = { id: "c_1", kind: "whole", schema: "ieum.review.v2", pi: 0.05, call: { durationS: 120 },
   lines: ["철근 D13 이 톤 월요일에 넣어 드릴게요", "견적서는 금요일까지 보내 주세요", "단단 이엔씨 쪽에 물어볼게요", "음"],
   tasks: [{ itemId: "w1", title: "철근 2톤 납품", owner: "me", quote: "이 톤 월요일에" }, { itemId: "w2", title: "견적서", owner: "them", quote: "견적서는" },
           { itemId: "w3", title: "물어보기", owner: "me", quote: "물어볼게요" }] };
@@ -34,6 +34,12 @@ assert.equal(g.transcript.transcriptMinutes, 2);
 assert.equal(g.commit.commitRecall, 0.3333); assert.equal(g.commit.commitPrecision, 0.3333);
 assert.equal(g.commit.numberExact, 0); assert.equal(g.commit.commitCalls, 1);
 assert.deepEqual(g.flags, { asked: 1, hit: 1 });
+// A v1 clip (v5.2, no pi) is counted apart and never in the estimates (12/8 review A1).
+const v1o = outcomeOf({ ...whole, schema: undefined, pi: undefined }, ans, 5);
+assert.equal(v1o.schema, "ieum.review.v1"); assert.equal(v1o.pi, null);
+assert.equal(aggregate([v1o], 9).transcript, null);
+assert.equal(aggregate([v1o], 9).commit.commitCalls, 0); assert.equal(aggregate([v1o], 9).commit.olderMeta, 1);
+assert.equal(aggregate([v1o, o], 9).commit.commitCalls, 1); assert.equal(aggregate([v1o, o], 9).transcript.olderMeta, 1);
 // Flagged lines never reach the scorecard numbers.
 assert.equal(aggregate([lo], 9).transcript, null); assert.equal(aggregate([lo], 9).commit, null);
 // Speech missing from the transcript counts as reference and as error; a non-number fault is not a number miss.
@@ -75,7 +81,7 @@ assert.equal(goldOf(v2, { ...ans2, tasks: [{ status: "ok" }, { status: "ok" }, {
 assert.equal(p.commit.dueSeen, 2); assert.equal(p.commit.dueSame, 0);
 assert.deepEqual(marksOf({ status: "owner" }), ["owner"]); assert.deepEqual(marksOf(null), []);
 // A v1 clip still gives an outcome (no hashes).
-assert.equal(o.v, 2); assert.equal(o.h, null); assert.equal(o.pi, null); assert.equal(o.schema, "ieum.review.v1");
+assert.equal(v1o.v, 2); assert.equal(v1o.h, null); assert.equal(v1o.pi, null); assert.equal(v1o.schema, "ieum.review.v1");
 // A retest answer never reaches the numbers (it measures agreement only).
 const rt = { ...p, retest: true };
 assert.equal(aggregate([rt], 9).commit, null); assert.equal(aggregate([rt], 9).transcript, null);
