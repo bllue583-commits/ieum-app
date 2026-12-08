@@ -99,7 +99,13 @@ async function updateJson(path, change, message) {
 // ---- view
 const OWNER = { me: "우리가 할 일", them: "상대가 할 일" };
 const LINE_CHOICES = [["ok", "맞아요"], ["fixed", "고쳐 적기"], ["unclear", "잘 안 들려요"]];
-const TASK_CHOICES = [["ok", "맞아요"], ["number", "숫자가 틀려요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "다른 게 틀려요"]];
+// v5.3 (design A3, bundle 6): a date can be judged (meta v2 shows it), and the faults can be picked together (number and date
+// both wrong is not lost). "맞아요" and "약속이 아니에요" stand alone.
+const TASK_CHOICES = [["ok", "맞아요"], ["number", "숫자가 틀려요"], ["date", "날짜가 틀려요"], ["owner", "맡는 쪽이 반대"], ["notPromise", "약속이 아니에요"], ["wrong", "다른 게 틀려요"]];
+const ALONE = new Set(["ok", "notPromise"]);
+// The one status older readers (the phone's Review.effects) act on: the strongest mark.
+const PRIMARY = ["notPromise", "owner", "number", "date", "wrong", "ok"];
+const primaryOf = marks => PRIMARY.find(m => marks.includes(m)) || null;
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -123,6 +129,30 @@ function choiceGroup(choices, onPick, withText) {
     row.append(b);
   }
   box.append(row); if (fix) box.append(fix);
+  return { box, state, fix };
+}
+
+// Several marks at once (a check item); ALONE ones clear the others.
+function marksGroup(choices, onPick, withText) {
+  const box = el("div");
+  const row = el("div", { class: "choices", role: "group" });
+  const fix = el("textarea", { class: "fix", hidden: "" });
+  const picked = new Set();
+  const state = { get marks() { return PRIMARY.filter(m => picked.has(m)); }, get status() { return primaryOf(this.marks); },
+    get text() { return fix.value.trim(); } };
+  const buttons = [];
+  for (const [code, label] of choices) {
+    const b = el("button", { type: "button", "aria-pressed": "false", text: label });
+    b.onclick = () => {
+      if (picked.has(code)) picked.delete(code);
+      else { if (ALONE.has(code)) picked.clear(); else for (const a of ALONE) picked.delete(a); picked.add(code); }
+      for (const [c, x] of buttons) x.setAttribute("aria-pressed", String(picked.has(c)));
+      fix.hidden = ![...picked].some(m => withText.includes(m));
+      onPick();
+    };
+    buttons.push([code, b]); row.append(b);
+  }
+  box.append(row, fix);
   return { box, state, fix };
 }
 
@@ -154,9 +184,10 @@ async function render(item) {
   });
   const taskBox = t => {
     const box = el("div", { class: "task" }, el("div", { class: "who", text: OWNER[t.owner] || "누가 할지 모름" }),
-      el("div", { text: t.title }), t.quote ? el("div", { class: "quote", text: `“${t.quote}”` }) : null);
-    const g = choiceGroup(TASK_CHOICES, check, ["number", "owner", "wrong"]);
-    g.fix.placeholder = "맞는 내용 (예: 2톤이 아니라 12톤)";
+      el("div", { text: t.title }), "due" in t ? el("div", { class: "sub", text: t.due ? `기한: ${t.due}` : "기한: 없음" }) : null,
+      t.quote ? el("div", { class: "quote", text: `“${t.quote}”` }) : null);
+    const g = marksGroup(TASK_CHOICES, check, ["number", "date", "owner", "wrong"]);
+    g.fix.placeholder = "맞는 내용 (예: 2톤이 아니라 12톤, 10일이 아니라 11일)";
     box.append(g.box); tasks.append(box);
     return { state: g.state, itemId: t.itemId };
   };
@@ -183,7 +214,8 @@ function check() {
 function answerOf() {
   const { meta, ui } = current;
   const line = s => s ? { status: s.status, ...(s.status === "fixed" ? { text: s.text } : {}) } : null;
-  const task = t => ({ itemId: t.itemId, status: t.state.status, ...(t.state.text && ["number", "owner", "wrong"].includes(t.state.status) ? { text: t.state.text } : {}) });
+  const task = t => ({ itemId: t.itemId, status: t.state.status, marks: t.state.marks,
+    ...(t.state.text && t.state.marks.some(m => ["number", "date", "owner", "wrong"].includes(m)) ? { text: t.state.text } : {}) });
   const a = { schema: "ieum.review.answer.v1", id: meta.id, kind: meta.kind, atMs: Date.now(),
     lines: (meta.lines || []).map((_, i) => line(ui.lines[i])) };
   if (ui.task) a.task = task(ui.task);
@@ -199,7 +231,7 @@ function answerOf() {
 // What goes to the mailbox: the item judgments only (the phone reads nothing else), notes cut to 80 letters. Corrected
 // lines, missed promises and names stay in this page: they only feed the numbers (review M1: the token carries no text).
 function wireOf(a) {
-  const t = x => x && { itemId: x.itemId, status: x.status, ...(x.text ? { text: x.text.slice(0, 80) } : {}) };
+  const t = x => x && { itemId: x.itemId, status: x.status, ...(x.marks ? { marks: x.marks } : {}), ...(x.text ? { text: x.text.slice(0, 80) } : {}) };
   return { schema: a.schema, id: a.id, kind: a.kind, atMs: a.atMs, ...(a.task ? { task: t(a.task) } : {}), ...(a.tasks ? { tasks: a.tasks.map(t) } : {}) };
 }
 
@@ -218,7 +250,7 @@ async function send() {
     const outcome = outcomeOf(meta, answer, answer.atMs);
     let all = [];
     await updateJson(OUTCOMES, d => { all = [...((d && d.outcomes) || []).filter(o => o.id !== outcome.id), outcome];
-      return { schema: "ieum.review.outcomes.v1", note: "숫자만. 글자·이름·녹음은 없음.", outcomes: all }; }, "확인 결과 숫자");
+      return { schema: "ieum.review.outcomes.v2", note: "숫자만. 글자·이름·녹음은 없음. v1 항목도 그대로 읽음.", outcomes: all }; }, "확인 결과 숫자");
     await writeScores(all);
     await next();
   } catch (e) {
@@ -238,11 +270,25 @@ function showScores(g) {
   const row = $("statRow"); row.replaceChildren();
   const pct = v => v == null ? "–" : `${Math.round(v * 1000) / 10}%`;
   const stat = (v, label) => row.append(el("div", { class: "stat" }, el("b", { text: v }), el("span", { text: label })));
-  if (g.transcript) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
+  if (g.transcript && g.transcript.calls) { stat(pct(g.transcript.cer), "글자 오류율"); stat(pct(g.transcript.numberAcc), "숫자"); stat(pct(g.transcript.nameAcc), "이름·업체"); stat(`${g.transcript.transcriptMinutes}분`, "들은 분량"); }
   if (g.commit) { stat(pct(g.commit.commitRecall), "약속 재현율"); stat(pct(g.commit.commitPrecision), "약속 정밀도"); stat(`${g.commit.commitCalls}건`, "무작위 통화"); }
   if (g.flags.asked) stat(`${g.flags.hit}/${g.flags.asked}`, "표시된 줄 중 실제 문제");
   $("scores").hidden = !row.children.length;
 }
+
+// v5.3 (design 10, bundle 6): numbers only, on the main branch, so "never opened / opened but cannot open the clips /
+// opened and did not answer" can be told apart. No clip id, no text.
+const OPEN = "status/review-open.json";
+const today = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.toISOString().slice(0, 10); }; // KST date
+async function noteOpen(change) {
+  try {
+    await updateJson(OPEN, d => {
+      const o = d && d.schema === "ieum.review.open.v1" ? d : { schema: "ieum.review.open.v1", opens: 0, failedTotal: 0 };
+      change(o); return o;
+    }, "확인 페이지 열람(숫자만)");
+  } catch { /* a failed note never blocks the page */ }
+}
+let failedHere = 0;
 
 async function next() {
   current = null;
@@ -255,6 +301,8 @@ async function next() {
       return render({ ...f, meta, wav });
     } catch (e) {
       $("head").textContent = `열 수 없는 녹음이 있어요(${f.name}). ${W("이 브라우저")}의 키로 잠긴 것이 아니거나 손상됐어요.`;
+      failedHere++;
+      noteOpen(o => { o.lastFailed = failedHere; o.failedTotal = (o.failedTotal || 0) + 1; });
     }
   }
   // What is true (docs/routines/tidy.md): the 05:05 tidy report's first line ends with the waiting count and this page's link.
@@ -339,6 +387,8 @@ async function start() {
   if (!keys || !getToken()) {
     // Told apart (12/7): a key without a token is a different fix from a lost key.
     $("head").textContent = keys ? "키는 있어요. 우편함 토큰만 넣으세요." : W("이 브라우저에는 확인용 키가 없어요.");
+    // Opened with a token but no key (12/7): the record shows it (keyState 0), so "never opened" and "opened, key gone" differ.
+    if (getToken()) noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.keyState = keyNow; });
     show("setup"); return;
   }
   // A key the app does not send to yet (just made, or an old one): opening clips would only fail on clips sealed to
@@ -346,11 +396,18 @@ async function start() {
   if (keyNow !== KEY_REGISTERED) {
     $("head").textContent = keyNow === KEY_OLD ? W(STATE_TEXT[KEY_OLD])
       : "등록을 기다리는 중이에요. 정상이에요. 새 앱이 폰에 깔리면 그 뒤 요청부터 와요.";
-    $("keyLine").hidden = true; show("setup"); await checkToken(); return;
+    $("keyLine").hidden = true; show("setup");
+    // Still recorded (12/7): the phone sees an opened page whose key is not the one it sends to (keyState 2 or 3).
+    if (await checkToken()) noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.keyState = keyNow; });
+    return;
   }
   $("head").textContent = "확인 요청을 불러오는 중…";
   try {
     queue = await listClips();
+    failedHere = 0;
+    noteOpen(o => { o.opens = (o.opens || 0) + 1; o.lastDay = today(); o.firstDay = o.firstDay || o.lastDay; o.listed = queue.length; o.lastFailed = 0;
+      // keyState: 0 no key in this browser, 1 the app's registered key, 2 not registered yet, 3 an old key (crypto.js).
+      o.keyState = keyNow; });
     $("head").textContent = queue.length ? `확인할 것 ${queue.length}건` : "확인할 것이 없어요";
     readJson(OUTCOMES).then(({ data }) => data && showScores(aggregate(data.outcomes || [], Date.now()))).catch(() => {});
     await next();
