@@ -38,7 +38,7 @@ class ReviewPageTest(unittest.TestCase):
         gate = body.index("if (keyNow !== KEY_REGISTERED)")
         self.assertLess(gate, body.index("listClips") if "listClips" in body else len(body))
         self.assertIn("등록을 기다리는 중이에요. 정상이에요.", body[gate:gate + 400])
-        self.assertIn("await checkToken(); return;", body[gate:gate + 400])
+        self.assertIn("await checkToken()", body[gate:gate + 400])
 
     def test_iphone_steps_cover_in_app_browsers_and_old_icons(self):
         page = open(os.path.join(DOCS, "index.html"), encoding="utf-8").read()

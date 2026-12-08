@@ -1,5 +1,5 @@
 // Node check of docs/review/score.js, run by test_review_score.py. Made-up lines only.
-import { outcomeOf, aggregate, edits, numbers, norm } from "../../docs/review/score.js";
+import { outcomeOf, aggregate, edits, numbers, norm, goldOf, marksOf } from "../../docs/review/score.js";
 import assert from "node:assert/strict";
 
 assert.equal(edits("철근", "철근"), 0);
@@ -8,7 +8,7 @@ assert.equal(edits("", "abc"), 3);
 assert.equal(norm("네, 안녕하세요!"), "네안녕하세요");
 assert.deepEqual(numbers("D13 이 톤, 1,200원"), ["13", "이", "1200"]);
 
-const whole = { id: "c_1", kind: "whole", call: { durationS: 120 },
+const whole = { id: "c_1", kind: "whole", schema: "ieum.review.v2", pi: 0.05, call: { durationS: 120 },
   lines: ["철근 D13 이 톤 월요일에 넣어 드릴게요", "견적서는 금요일까지 보내 주세요", "단단 이엔씨 쪽에 물어볼게요", "음"],
   tasks: [{ itemId: "w1", title: "철근 2톤 납품", owner: "me", quote: "이 톤 월요일에" }, { itemId: "w2", title: "견적서", owner: "them", quote: "견적서는" },
           { itemId: "w3", title: "물어보기", owner: "me", quote: "물어볼게요" }] };
@@ -34,6 +34,12 @@ assert.equal(g.transcript.transcriptMinutes, 2);
 assert.equal(g.commit.commitRecall, 0.3333); assert.equal(g.commit.commitPrecision, 0.3333);
 assert.equal(g.commit.numberExact, 0); assert.equal(g.commit.commitCalls, 1);
 assert.deepEqual(g.flags, { asked: 1, hit: 1 });
+// A v1 clip (v5.2, no pi) is counted apart and never in the estimates (12/8 review A1).
+const v1o = outcomeOf({ ...whole, schema: undefined, pi: undefined }, ans, 5);
+assert.equal(v1o.schema, "ieum.review.v1"); assert.equal(v1o.pi, null);
+assert.equal(aggregate([v1o], 9).transcript, null);
+assert.equal(aggregate([v1o], 9).commit.commitCalls, 0); assert.equal(aggregate([v1o], 9).commit.olderMeta, 1);
+assert.equal(aggregate([v1o, o], 9).commit.commitCalls, 1); assert.equal(aggregate([v1o, o], 9).transcript.olderMeta, 1);
 // Flagged lines never reach the scorecard numbers.
 assert.equal(aggregate([lo], 9).transcript, null); assert.equal(aggregate([lo], 9).commit, null);
 // Speech missing from the transcript counts as reference and as error; a non-number fault is not a number miss.
@@ -49,4 +55,39 @@ assert.deepEqual([o3.commit.tp, o3.commit.fp, o3.commit.fn], [2, 1, 1]);
 const old = { ...o, commit: { tp: 2, fp: 1, fn: 1, numPromise: 1, numExact: 0 } };
 // Written anyway with no calls (fails min_calls), so the mailbox never keeps numbers counted by the old rules.
 assert.equal(aggregate([old], 9).commit.commitCalls, 0); assert.equal(aggregate([old], 9).commit.olderAnswers, 1); assert.equal(aggregate([old, o], 9).commit.olderAnswers, 1);
+
+// ---- v5.3 bundle 6 -------------------------------------------------------------------------------------------------
+// Meta v2: the outcome carries h, c, pi, sample, retest, stage1 false, per-line and per-task records; no text.
+const v2 = { ...whole, schema: "ieum.review.v2", h: "h1", c: "c1", pi: 0.05, sample: "whole", retest: false,
+  lineN: [true, false, false, false],
+  tasks: [{ ...whole.tasks[0], due: "2026-12-10", flag: { tentative: true, guard: ["number"], fuzzy: false }, applied: true, line: 0 },
+          { ...whole.tasks[1], due: null, flag: { tentative: false, guard: [], fuzzy: true }, applied: false, line: 1 }, { ...whole.tasks[2], line: -1 }] };
+const ans2 = { ...ans, tasks: [{ status: "number", marks: ["number", "date"] }, { status: "date", marks: ["date"] }, { status: "ok", marks: ["ok"] }] };
+const p = outcomeOf(v2, ans2, 10);
+assert.equal(p.v, 2); assert.equal(p.schema, "ieum.review.v2"); assert.equal(p.h, "h1"); assert.equal(p.c, "c1"); assert.equal(p.pi, 0.05);
+assert.equal(p.sample, "whole"); assert.equal(p.retest, false); assert.equal(p.stage1, false);
+assert.deepEqual(p.lines, [{ st: "fixed", n: true, numOk: false }, { st: "ok", n: false, numOk: null }, { st: "ok", n: false, numOk: null },
+  { st: "unclear", n: false, numOk: null }]);
+assert.deepEqual(p.tasks[0], { marks: ["number", "date"], flag: { tentative: true, guard: ["number"], fuzzy: false }, applied: true, num: false, hasDue: true, line: 0 });
+assert.deepEqual(p.tasks[1].marks, ["date"]); assert.equal(p.tasks[1].hasDue, false); assert.equal(p.tasks[2].applied, null);
+// Nothing of the call's words reaches the outcome.
+for (const l of v2.lines) assert.ok(!JSON.stringify(p).includes(l.slice(0, 4)), l);
+for (const t of v2.tasks) assert.ok(!JSON.stringify(p).includes(t.title), t.title);
+// Dates are judged now: an unmarked item keeps the app's date (right), a marked one gets one that matches none, also when
+// the app had none; several marks all apply.
+const g2 = goldOf(v2, ans2);
+assert.equal(g2[0].due, "모름"); assert.deepEqual(g2[0].numbers.slice(-1), ["모름"]); assert.equal(g2[1].due, "모름");
+assert.equal(goldOf(v2, { ...ans2, tasks: [{ status: "ok" }, { status: "ok" }, { status: "ok" }] })[0].due, "2026-12-10");
+assert.equal(p.commit.dueSeen, 2); assert.equal(p.commit.dueSame, 0);
+assert.deepEqual(marksOf({ status: "owner" }), ["owner"]); assert.deepEqual(marksOf(null), []);
+// A v1 clip still gives an outcome (no hashes).
+assert.equal(v1o.v, 2); assert.equal(v1o.h, null); assert.equal(v1o.pi, null); assert.equal(v1o.schema, "ieum.review.v1");
+// A retest answer never reaches the numbers (it measures agreement only).
+const rt = { ...p, retest: true };
+assert.equal(aggregate([rt], 9).commit, null); assert.equal(aggregate([rt], 9).transcript, null);
+assert.equal(aggregate([p, rt], 9).commit.commitCalls, 1); assert.equal(aggregate([p, rt], 9).transcript.calls, 1);
+assert.deepEqual(aggregate([{ ...lo, retest: true }], 9).flags, { asked: 0, hit: 0 });
+// A flagged line judged with marks.
+assert.equal(outcomeOf(line, { lines: [null, { status: "ok" }], task: { status: "date", marks: ["date"] } }, 7).flagHit, true);
+assert.equal(outcomeOf(line, { lines: [null, { status: "ok" }], task: { status: "ok", marks: ["ok"] } }, 7).flagHit, false);
 console.log("ok");
