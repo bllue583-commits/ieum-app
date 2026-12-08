@@ -71,6 +71,8 @@ def aggregate(outcomes):
             "nameAcc": _ratio(_wsum(whole, w, n("hit")), _wsum(whole, w, n("total"))),
             "calls": len(whole), "effN": kish(w), "olderMeta": older_meta,
         }
+    elif all_whole:
+        transcript = {"cer": None, "numberAcc": None, "nameAcc": None, "calls": 0, "effN": 0, "olderMeta": older_meta}
     pairs = [(o, x) for o, x in zip(whole, w) if (o.get("commit") or {}).get("eval") == EVAL_VERSION]
     scored, sw = [o for o, _ in pairs], [x for _, x in pairs]
     if all_whole:

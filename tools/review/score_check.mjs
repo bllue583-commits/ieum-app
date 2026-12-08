@@ -37,7 +37,8 @@ assert.deepEqual(g.flags, { asked: 1, hit: 1 });
 // A v1 clip (v5.2, no pi) is counted apart and never in the estimates (12/8 review A1).
 const v1o = outcomeOf({ ...whole, schema: undefined, pi: undefined }, ans, 5);
 assert.equal(v1o.schema, "ieum.review.v1"); assert.equal(v1o.pi, null);
-assert.equal(aggregate([v1o], 9).transcript, null);
+// Written with no numbers (12/8 review), so a gold-transcript.json counted from v1 answers does not stay in the mailbox.
+assert.equal(aggregate([v1o], 9).transcript.cer, null); assert.equal(aggregate([v1o], 9).transcript.calls, 0);
 assert.equal(aggregate([v1o], 9).commit.commitCalls, 0); assert.equal(aggregate([v1o], 9).commit.olderMeta, 1);
 assert.equal(aggregate([v1o, o], 9).commit.commitCalls, 1); assert.equal(aggregate([v1o, o], 9).transcript.olderMeta, 1);
 // Flagged lines never reach the scorecard numbers.

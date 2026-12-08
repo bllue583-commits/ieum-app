@@ -170,7 +170,7 @@ class ReviewParityTest(unittest.TestCase):
         hj = load('hajek_parity', HERE / 'hajek.py')
         v1 = [{**o, "schema": "ieum.review.v1", "pi": None} for o in self.js["weighted"]["outcomes"]]
         got = hj.aggregate(v1)
-        self.assertIsNone(got["transcript"])
+        self.assertEqual((got["transcript"]["cer"], got["transcript"]["calls"], got["transcript"]["olderMeta"]), (None, 0, 5))
         self.assertEqual((got["commit"]["commitCalls"], got["commit"]["olderMeta"]), (0, 5))
 
 

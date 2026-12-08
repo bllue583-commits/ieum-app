@@ -356,6 +356,11 @@ export function aggregate(outcomes, nowMs) {
       calls: whole.length, refChars, numbers: nt, names: mt, effN: kish(w), olderMeta,
       source: "review-random-whole", weights: "hajek", atMs: nowMs,
     };
+  } else if (allWhole.length) {
+    // Whole answers but none to estimate from (all v1, 12/8 review): the file is still written with no numbers, so the
+    // mailbox never keeps one counted from v1 answers and the scorecard says "cer 없음".
+    transcript = { cer: null, numberAcc: null, nameAcc: null, transcriptMinutes: 0, calls: 0, refChars: 0, numbers: 0, names: 0,
+      effN: 0, olderMeta, source: "review-random-whole", weights: "hajek", atMs: nowMs };
   }
   // Only answers counted by the registered scorer's rules: an older answer (before v5.3 A6) counted an owner mix-up as
   // right and its numbers per promise, and has no text left to count again; mixing the two would give neither number.
