@@ -54,7 +54,10 @@ LISTS = [
 ]
 
 T = lambda title, owner="me", quote="", **kw: {"itemId": None, "title": title, "owner": owner, "quote": quote, **kw}
-WHOLE = lambda cid, tasks: {"id": cid, "kind": "whole", "call": {"durationS": 60}, "lines": ["음"], "tasks": tasks}
+# Meta v2 with one chance for every call: only such answers enter the estimates (12/8 review A1), and with equal chances
+# the weighted numbers are promise_eval's own.
+WHOLE = lambda cid, tasks, pi=0.05: {"id": cid, "kind": "whole", "schema": "ieum.review.v2", "pi": pi, "call": {"durationS": 60},
+                                     "lines": ["음"], "tasks": tasks}
 ANS = lambda statuses, missed=(): {"lines": [{"status": "ok"}], "tasks": [{"status": s} for s in statuses], "missed": list(missed)}
 ANSWERS = [
     {"meta": WHOLE("c_1", [T("계약금 30만원 송금"), T("카탈로그 보내기", "them"), T("샘플 5개 발송", "them"), T("물어보기")]),
@@ -66,16 +69,43 @@ ANSWERS = [
      "answer": ANS(["number", "ok"])},
     {"meta": WHOLE("c_5", [T("철근 2톤 납품"), T("견적서 보내기", "them")]), "answer": ANS(["owner", "owner"])},
     {"meta": WHOLE("c_6", [T("아무 일")]), "answer": ANS(["notPromise"])},
+    # v5.3 bundle 6: dates are judged (meta v2 carries the app's due), and one item may carry several marks.
+    {"meta": WHOLE("c_7", [T("자재 반입", due="2026-12-11"), T("계약서 3부 보내기", "them", due="2026-12-12"), T("현장 확인"),
+                           T("도면 회신", due="2026-12-14")]),
+     "answer": {"lines": [{"status": "ok"}], "tasks": [{"status": "date", "marks": ["date"]}, {"status": "number", "marks": ["number", "date"]},
+                                                       {"status": "date", "marks": ["date"]}, {"status": "ok", "marks": ["ok"]}], "missed": []}},
 ]
 
-STAMP = {"source", "tool", "atMs", "olderAnswers"}
+STAMP = {"source", "tool", "atMs", "olderAnswers", "olderMeta", "effN", "weights"}
+
+# 12/8 review A2: chances that differ (whole calls drawn at 0.02..0.2, a thinned one, flagged lines at q(1-w)), a v1 clip
+# and a retest. The same outcomes go through score.js aggregate and tools/review/hajek.py.
+LINES2 = ["철근 D13 이 톤 월요일에 넣어 드릴게요", "견적서는 금요일까지 보내 주세요", "단단 이엔씨 쪽에 물어볼게요"]
+W2 = lambda cid, pi, tasks, **kw: {**WHOLE(cid, tasks, pi), "lines": LINES2, "call": {"durationS": 90}, **kw}
+A2 = lambda lines, statuses, missed=(), **kw: {"lines": lines, "tasks": [{"status": s} for s in statuses], "missed": list(missed), **kw}
+WEIGHTED = [
+    {"meta": W2("w_1", 0.02, [T("철근 2톤 납품"), T("견적서 보내기", "them")]),
+     "answer": A2([{"status": "fixed", "text": "철근 D13 십이 톤 월요일에 넣어 드릴게요"}, {"status": "ok"}, {"status": "ok"}], ["number", "ok"],
+                  ["도면 보내기"], names=["단단 이엔씨"])},
+    {"meta": W2("w_2", 0.05, [T("물어보기")]),
+     "answer": A2([{"status": "ok"}, {"status": "unclear"}, {"status": "ok"}], ["notPromise"], unheard="삼 층 먼저요", names=["없는회사"])},
+    {"meta": W2("w_3", 0.2, [T("견적서 보내기", "them", due="2026-12-12"), T("자재 반입", due="2026-12-11")]),
+     "answer": A2([{"status": "ok"}, {"status": "fixed", "text": "견적서는 목요일까지 보내 주세요"}, {"status": "ok"}],
+                  ["ok", "date"], ["현장 방문 3시"])},
+    {"meta": W2("w_4", 0.1 * 0.37, [T("계약금 30만원 송금")]),  # a thinned whole call: pi times the kept share
+     "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "fixed", "text": "단단 이엔씨에 오늘 물어볼게요"}], ["owner"])},
+    {"meta": {**W2("w_5", 0.05, [T("샘플 5개 발송", "them")]), "schema": "ieum.review.v1", "pi": None},  # v5.2: apart
+     "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "ok"}], ["ok"])},
+    {"meta": {**W2("w_6", 0.2, [T("철근 2톤 납품")]), "retest": True},  # a retest: never in the numbers
+     "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "ok"}], ["wrong"])},
+]
 
 
 @unittest.skipIf(shutil.which("node") is None and not os.environ.get("CI"), "node not installed")
 class ReviewParityTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cases = {"texts": TEXTS, "pairs": PAIRS, "ratios": RATIOS, "lists": LISTS, "answers": ANSWERS}
+        cases = {"texts": TEXTS, "pairs": PAIRS, "ratios": RATIOS, "lists": LISTS, "answers": ANSWERS, "weighted": WEIGHTED}
         out = subprocess.run(["node", str(HERE / "parity_check.mjs")], input=json.dumps(cases, ensure_ascii=False),
                              capture_output=True, text=True, timeout=60, encoding="utf-8")
         assert out.returncode == 0, out.stderr
@@ -107,8 +137,41 @@ class ReviewParityTest(unittest.TestCase):
         got = {k: v for k, v in self.js["commit"].items() if k not in STAMP}
         self.assertEqual(got, want)
         # The fixed set exercises every path: hits, owner mix-ups, number mismatches, misses, unknown owners, dates.
-        self.assertEqual((want["tp"], want["fp"], want["fn"], want["numberMismatch"], want["unknownOwner"]), (3, 9, 10, 2, 1))
-        self.assertIsNotNone(want["numberExact"]); self.assertEqual(want["dueExact"], 1.0)
+        # c_7 adds 3 hits and 1 number mismatch (a date mark alone does not unpair, as in promise_eval).
+        self.assertEqual((want["tp"], want["fp"], want["fn"], want["numberMismatch"], want["unknownOwner"]), (6, 10, 11, 3, 1))
+        # Dates: c_4's two (unjudged, taken as right) and c_7's four, three of them marked wrong (one where the app gave
+        # none). Before v5.3 the page copied the app's date into the gold and this was always 1.0.
+        self.assertIsNotNone(want["numberExact"]); self.assertEqual(want["dueExact"], 0.5)
+
+
+    def test_weighted_totals_are_the_same_in_python(self):
+        hj = load('hajek_parity', HERE / 'hajek.py')
+        got = self.js["weighted"]
+        want = hj.aggregate(got["outcomes"])
+        for part in ("transcript", "commit"):
+            js = {k: got[part][k] for k in want[part]}
+            self.assertEqual(js, want[part], part)
+        # The chances differ, so the estimate is not the plain ratio; the v1 clip and the retest stay out.
+        self.assertEqual((want["commit"]["commitCalls"], want["commit"]["olderMeta"], want["transcript"]["calls"]), (4, 1, 4))
+        self.assertLess(want["transcript"]["effN"], 4)
+        plain = got["plain"]
+        self.assertNotEqual(want["transcript"]["cer"], plain["cer"])
+        self.assertNotEqual(want["commit"]["commitRecall"], plain["commitRecall"])
+        # Plain counts (what was seen) stay whole numbers next to the weighted rates.
+        self.assertTrue(all(isinstance(got["commit"][k], int) for k in ("tp", "fp", "fn")))
+
+    def test_equal_chances_give_the_plain_numbers(self):
+        hj = load('hajek_parity', HERE / 'hajek.py')
+        outs = self.js["weighted"]["outcomes"]
+        same = [{**o, "pi": 0.05} if o.get("pi") is not None else o for o in outs]
+        self.assertEqual(hj.weights([o for o in same if hj.estimable(o)]), [1.0] * 4)
+
+    def test_v1_answers_never_enter_the_estimates(self):
+        hj = load('hajek_parity', HERE / 'hajek.py')
+        v1 = [{**o, "schema": "ieum.review.v1", "pi": None} for o in self.js["weighted"]["outcomes"]]
+        got = hj.aggregate(v1)
+        self.assertEqual((got["transcript"]["cer"], got["transcript"]["calls"], got["transcript"]["olderMeta"]), (None, 0, 5))
+        self.assertEqual((got["commit"]["commitCalls"], got["commit"]["olderMeta"]), (0, 5))
 
 
 if __name__ == "__main__":
