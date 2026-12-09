@@ -267,12 +267,14 @@ export function outcomeOf(meta, answer, atMs) {
     stage1: false });
   const lines = meta.lines || [];
   const marks = answer.lines || [];
-  let refChars = 0, ed = 0, numTotal = 0, numHit = 0, unclear = 0, fixed = 0;
+  let refChars = 0, ed = 0, numTotal = 0, numHit = 0, unclear = 0, fixed = 0, unclearChars = 0;
   const hypAll = [];
   marks.forEach((m, i) => {
     if (!m || i >= lines.length) return;
     const hyp = lines[i];
-    if (m.status === "unclear") { unclear++; return; }
+    // A3 (12/8 review): an unheard line is left out of the CER (no reference), which biases it low; its letters are kept
+    // apart so the worst case (every one wrong) can be shown beside it.
+    if (m.status === "unclear") { unclear++; unclearChars += [...norm(hyp)].length; return; }
     const ref = m.status === "fixed" ? (m.text || "") : hyp;
     if (m.status === "fixed") fixed++;
     const r = norm(ref), h = norm(hyp);
@@ -286,7 +288,7 @@ export function outcomeOf(meta, answer, atMs) {
   refChars += unheard; ed += unheard;
   const un = random ? numbers(answer.unheard || "") : [];
   numTotal += un.length;
-  out.text = { refChars, edits: ed, numTotal, numHit, fixed, unclear, unheard };
+  out.text = { refChars, edits: ed, numTotal, numHit, fixed, unclear, unheard, unclearChars };
   // Per line: its judgment, whether it has a number (the phone's mark, else the page's own rule), and whether the numbers
   // the person heard are the line's (null when unclear or no number).
   out.lines = lines.map((hyp, i) => {
@@ -302,6 +304,9 @@ export function outcomeOf(meta, answer, atMs) {
   const metaTasks = random ? (meta.tasks || []) : (meta.task ? [meta.task] : []);
   out.tasks = metaTasks.map((t, i) => ({ marks: marksOf(judgedTasks[i]), flag: t.flag ?? null, applied: t.applied ?? null,
     num: numbersIn(String(t.title || "")).length > 0, hasDue: !!t.due, line: typeof t.line === "number" ? t.line : null }));
+  // A3: "판단할 수 없어요" on a check item. Such a call says nothing sure about its promises: it stays out of the commitment
+  // numbers (counted as unsureCalls) instead of being read as right or wrong.
+  out.unsure = judgedTasks.filter(j => marksOf(j).includes("unsure")).length;
   if (random) {
     const names = (answer.names || []).map(norm).filter(n => n.length >= 2);
     const joined = hypAll.join("");
@@ -310,7 +315,7 @@ export function outcomeOf(meta, answer, atMs) {
     out.commit = { eval: EVAL_VERSION, ...countCall(goldOf(meta, answer), predOf(meta)) };
   } else {
     const tm = marksOf(answer.task);
-    out.flagHit = fixed > 0 || unclear > 0 || (tm.length > 0 && !(tm.length === 1 && tm[0] === "ok"));
+    out.flagHit = fixed > 0 || unclear > 0 || (tm.length > 0 && !(tm.length === 1 && (tm[0] === "ok" || tm[0] === "unsure")));
   }
   return out;
 }
@@ -328,6 +333,22 @@ export function weightsOf(list) {
 }
 const wsum = (list, w, f) => list.reduce((a, o, i) => a + w[i] * (f(o) || 0), 0);
 const wratio = (a, b) => b ? r4(a / b) : null;
+/** Wilson's 95 % interval for a share [p] seen on [n] units; null when n is 0. Here n is the calls' Kish size (A3): each
+ * call is one unit, because the letters or promises of one call go together (counting them one by one would make the
+ * interval far too narrow). */
+export const Z95 = 1.96;
+export function wilson(p, n) {
+  if (p == null || !(n > 0)) return null;
+  const z2 = Z95 * Z95, d = 1 + z2 / n;
+  const c = (p + z2 / (2 * n)) / d, h = Z95 * Math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / d;
+  return [r4(Math.max(0, c - h)), r4(Math.min(1, c + h))];
+}
+/** Kish's size of the calls that have something in [f] (a denominator), with their weights. */
+function kishOf(list, w, f) {
+  const ws = w.filter((_, i) => (f(list[i]) || 0) > 0);
+  return ws.length ? kish(ws) : 0;
+}
+
 /** Kish's effective sample size, (Σw)²/Σw²: how many equal-chance calls the weighted ones are worth. */
 export function kish(w) {
   const s = w.reduce((a, x) => a + x, 0), s2 = w.reduce((a, x) => a + x * x, 0);
@@ -348,10 +369,19 @@ export function aggregate(outcomes, nowMs) {
   const refChars = sum(whole, o => o.text?.refChars);
   if (whole.length && refChars > 0) {
     const nt = sum(whole, o => o.text?.numTotal), mt = sum(whole, o => o.names?.total);
+    const cer = wratio(wsum(whole, w, o => o.text?.edits), wsum(whole, w, o => o.text?.refChars));
+    const numberAcc = wratio(wsum(whole, w, o => o.text?.numHit), wsum(whole, w, o => o.text?.numTotal));
+    const nameAcc = wratio(wsum(whole, w, o => o.names?.hit), wsum(whole, w, o => o.names?.total));
     transcript = {
-      cer: wratio(wsum(whole, w, o => o.text?.edits), wsum(whole, w, o => o.text?.refChars)),
-      numberAcc: wratio(wsum(whole, w, o => o.text?.numHit), wsum(whole, w, o => o.text?.numTotal)),
-      nameAcc: wratio(wsum(whole, w, o => o.names?.hit), wsum(whole, w, o => o.names?.total)),
+      cer,
+      numberAcc, nameAcc,
+      // A3: every unheard letter taken as wrong (the worst case), and 95 % intervals on the calls' Kish size.
+      cerWorst: wratio(wsum(whole, w, o => (o.text?.edits || 0) + (o.text?.unclearChars || 0)),
+        wsum(whole, w, o => (o.text?.refChars || 0) + (o.text?.unclearChars || 0))),
+      cerCI: wilson(cer, kishOf(whole, w, o => o.text?.refChars)),
+      numberAccCI: wilson(numberAcc, kishOf(whole, w, o => o.text?.numTotal)),
+      nameAccCI: wilson(nameAcc, kishOf(whole, w, o => o.names?.total)),
+      unclearChars: sum(whole, o => o.text?.unclearChars),
       transcriptMinutes: Math.round(sum(whole, o => o.durationS) / 6) / 10,
       calls: whole.length, refChars, numbers: nt, names: mt, effN: kish(w), olderMeta,
       source: "review-random-whole", weights: "hajek", atMs: nowMs,
@@ -364,7 +394,8 @@ export function aggregate(outcomes, nowMs) {
   }
   // Only answers counted by the registered scorer's rules: an older answer (before v5.3 A6) counted an owner mix-up as
   // right and its numbers per promise, and has no text left to count again; mixing the two would give neither number.
-  const scoredAt = whole.map((o, i) => [o, w[i]]).filter(([o]) => o.commit?.eval === EVAL_VERSION);
+  const scoredAt = whole.map((o, i) => [o, w[i]]).filter(([o]) => o.commit?.eval === EVAL_VERSION && !(o.unsure > 0));
+  const unsureCalls = whole.filter(o => o.commit?.eval === EVAL_VERSION && o.unsure > 0).length;
   const scored = scoredAt.map(([o]) => o), sw = scoredAt.map(([, x]) => x);
   // Written even when no answer can be counted (then commitCalls 0, which fails min_calls): otherwise the mailbox would
   // keep a status/gold-commit.json counted by the old rules and the scorecard would grade it.
@@ -378,10 +409,22 @@ export function aggregate(outcomes, nowMs) {
       ...plain,
       commitRecall: rated.commitRecall, commitPrecision: rated.commitPrecision, numberExact: rated.numberExact,
       dueExact: rated.dueExact, f1: rated.f1,
-      missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length, olderMeta, effN: kish(sw),
+      recallCI: wilson(rated.commitRecall, kishOf(scored, sw, o => o.commit.tp + o.commit.fn)),
+      precisionCI: wilson(rated.commitPrecision, kishOf(scored, sw, o => o.commit.tp + o.commit.fp)),
+      numberExactCI: wilson(rated.numberExact, kishOf(scored, sw, o => o.commit.either)),
+      missingCalls: 0, goldCalls: scored.length, olderAnswers: whole.length - scored.length - unsureCalls, unsureCalls, olderMeta, effN: kish(sw),
       source: "review-random-whole", weights: "hajek", tool: `promise_eval v${EVAL_VERSION} (score.js)`, atMs: nowMs,
     };
   }
-  const flags = { asked: lines.length, hit: lines.filter(o => o.flagHit).length };
+  const flags = { asked: lines.length, hit: lines.filter(o => o.flagHit).length, unsure: lines.filter(o => o.unsure > 0).length };
   return { transcript, commit, flags };
+}
+
+/** A3: of the requests that went out, how many got an answer, from the phone's published ledger (status/review-ledger.json,
+ * hashes and states only). Out = sent and still waiting, answered, or taken down unanswered (noAnswer, off). */
+export function answerRate(ledger) {
+  const items = (ledger && ledger.items) || [];
+  const out = items.filter(e => e.st === "sent" || e.st === "answered" || (e.st === "expired" && (e.why === "noAnswer" || e.why === "off")));
+  const answered = out.filter(e => e.st === "answered").length;
+  return { out: out.length, answered, waiting: out.filter(e => e.st === "sent").length, rate: out.length ? r4(answered / out.length) : null };
 }

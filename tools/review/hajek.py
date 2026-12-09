@@ -5,6 +5,8 @@ checked elsewhere); only the combining is here: Hájek ratios sum(x/pi)/sum(y/pi
 Input: the page's outcomes (review/outcomes.json "outcomes"). Numbers only."""
 from __future__ import annotations
 
+import math
+
 EVAL_VERSION = 2
 COUNTS = ["tp", "fp", "fn", "numberMismatch", "unknownOwner", "both", "either", "dueSeen", "dueSame", "goldNumbers"]
 
@@ -43,6 +45,25 @@ def kish(w):
     return round(s * s / s2, 4) if s2 else 0
 
 
+Z95 = 1.96
+
+
+def wilson(p, n):
+    """Wilson's 95 % interval on n units (the calls' Kish size: one call, one unit)."""
+    if p is None or not n > 0:
+        return None
+    z2 = Z95 * Z95
+    d = 1 + z2 / n
+    c = (p + z2 / (2 * n)) / d
+    h = Z95 * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / d
+    return [round(max(0, c - h), 4), round(min(1, c + h), 4)]
+
+
+def _kish_of(outs, w, f):
+    ws = [x for o, x in zip(outs, w) if (f(o) or 0) > 0]
+    return kish(ws) if ws else 0
+
+
 def _rates(c):
     tp, fp, fn = c["tp"], c["fp"], c["fn"]
     precision = tp / (tp + fp) if tp + fp else 0
@@ -65,18 +86,31 @@ def aggregate(outcomes):
     n = lambda k: (lambda o: (o.get("names") or {}).get(k))
     transcript = commit = None
     if whole and sum((o.get("text") or {}).get("refChars") or 0 for o in whole) > 0:
+        cer = _ratio(_wsum(whole, w, t("edits")), _wsum(whole, w, t("refChars")))
+        number_acc = _ratio(_wsum(whole, w, t("numHit")), _wsum(whole, w, t("numTotal")))
+        name_acc = _ratio(_wsum(whole, w, n("hit")), _wsum(whole, w, n("total")))
+        worst = lambda k: (lambda o: ((o.get("text") or {}).get(k) or 0) + ((o.get("text") or {}).get("unclearChars") or 0))
         transcript = {
-            "cer": _ratio(_wsum(whole, w, t("edits")), _wsum(whole, w, t("refChars"))),
-            "numberAcc": _ratio(_wsum(whole, w, t("numHit")), _wsum(whole, w, t("numTotal"))),
-            "nameAcc": _ratio(_wsum(whole, w, n("hit")), _wsum(whole, w, n("total"))),
+            "cer": cer, "numberAcc": number_acc, "nameAcc": name_acc,
+            "cerWorst": _ratio(_wsum(whole, w, worst("edits")), _wsum(whole, w, worst("refChars"))),
+            "cerCI": wilson(cer, _kish_of(whole, w, t("refChars"))),
+            "numberAccCI": wilson(number_acc, _kish_of(whole, w, t("numTotal"))),
+            "nameAccCI": wilson(name_acc, _kish_of(whole, w, n("total"))),
             "calls": len(whole), "effN": kish(w), "olderMeta": older_meta,
         }
     elif all_whole:
         transcript = {"cer": None, "numberAcc": None, "nameAcc": None, "calls": 0, "effN": 0, "olderMeta": older_meta}
-    pairs = [(o, x) for o, x in zip(whole, w) if (o.get("commit") or {}).get("eval") == EVAL_VERSION]
+    counted = lambda o: (o.get("commit") or {}).get("eval") == EVAL_VERSION
+    pairs = [(o, x) for o, x in zip(whole, w) if counted(o) and not (o.get("unsure") or 0) > 0]
+    unsure_calls = sum(1 for o in whole if counted(o) and (o.get("unsure") or 0) > 0)
     scored, sw = [o for o, _ in pairs], [x for _, x in pairs]
     if all_whole:
         weighted = {k: _wsum(scored, sw, lambda o, k=k: o["commit"].get(k)) for k in COUNTS}
-        commit = {**_rates(weighted), "commitCalls": len(scored), "olderAnswers": len(whole) - len(scored),
-                  "olderMeta": older_meta, "effN": kish(sw)}
+        r = _rates(weighted)
+        c = lambda *ks: (lambda o: sum(o["commit"].get(k) or 0 for k in ks))
+        commit = {**r, "commitCalls": len(scored), "olderAnswers": len(whole) - len(scored) - unsure_calls,
+                  "unsureCalls": unsure_calls, "olderMeta": older_meta, "effN": kish(sw),
+                  "recallCI": wilson(r["commitRecall"], _kish_of(scored, sw, c("tp", "fn"))),
+                  "precisionCI": wilson(r["commitPrecision"], _kish_of(scored, sw, c("tp", "fp"))),
+                  "numberExactCI": wilson(r["numberExact"], _kish_of(scored, sw, c("either")))}
     return {"transcript": transcript, "commit": commit}
