@@ -247,7 +247,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
     private fun stored(db:CallRecordStore)=db.callLogRows(FirstPass.FROM_MS).map { it.logId }.toSet()
 
     @Test fun aRuleAddedAfterThePhoneDroppedTheEntryRemovesTheStoredEntryAndItsLink() {
-        val at=now-40*day
+        val at=now-30*day
         seed("x",file("010-2000-9003",at),3*min)
         CallRecordStore(context){ now }.use { db ->
             db.reconcileCallLog(listOf(entry(1,family,"우리집",at,3*min),entry(2,work,"현장",at-day,2*min)))
@@ -271,7 +271,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
 
     @Test fun aNumberOfADroppedEntryExcludedByNameIsNotGivenByThePhoneBook() {
         // Two old calls of one number under two names; the phone lists neither now. The first name is excluded later.
-        val log=listOf(entry(1,friend,"우리집",now-40*day,2*min),entry(2,friend,"박반장",now-39*day,2*min))
+        val log=listOf(entry(1,friend,"우리집",now-30*day,2*min),entry(2,friend,"박반장",now-29*day,2*min))
         CallRecordStore(context){ now }.use { it.reconcileCallLog(log) }
         seed("p",file("박반장",now-3*3_600_000L),2*min)
         CallRecordStore(context){ now }.use { db ->
@@ -289,7 +289,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
 
     @Test fun aRuleThatFailsRemovesNothing() {
         CallRecordStore(context){ now }.use { db ->
-            db.reconcileCallLog(listOf(entry(1,family,"우리집",now-40*day,2*min),entry(2,work,"현장",now-39*day,2*min)))
+            db.reconcileCallLog(listOf(entry(1,family,"우리집",now-30*day,2*min),entry(2,work,"현장",now-29*day,2*min)))
             db.takePrivacyNotes()
             var calls=0
             db.reconcileCallLog(emptyList()) { n,_ -> if(++calls==2) error("rules unreadable") else n==family }
