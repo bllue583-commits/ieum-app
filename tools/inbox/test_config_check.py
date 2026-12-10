@@ -102,6 +102,14 @@ class ConfigCheckTest(unittest.TestCase):
             self.assertTrue(cc.problems({"review": bad}), bad)
         self.assertTrue(cc.problems({"review": True}))
 
+    def test_the_db_format(self):
+        for ok in (1, 2):
+            self.assertEqual(cc.problems({"db": {"format": ok}}), [], ok)
+        for bad in (0, 3, "2", True, 2.0):
+            self.assertTrue(cc.problems({"db": {"format": bad}}), bad)
+        self.assertTrue(cc.problems({"db": {"fmt": 2}}))
+        self.assertTrue(cc.problems({"db": 2}))
+
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
         prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}
