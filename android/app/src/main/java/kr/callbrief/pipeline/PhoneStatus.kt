@@ -150,8 +150,11 @@ internal object PhoneStatus {
     data class CallLogWindow(val total:Int=0,val incoming:Int=0,val outgoing:Int=0,val missed:Int=0,val rejected:Int=0,val other:Int=0,
         val recorded:Int=0,val unrecorded:Int=0,val personal:Int=0)
     /** [deviceTotal]/[latestDeviceLogMs]: the CallLog provider (null without the permission); stored*: the app's call_log table. */
+    /** v5.3: [phoneFromMs] the phone's oldest entry (the phone keeps only its newest calls, a Galaxy 2000, and drops the oldest):
+     * [deviceTotal] and [storedTotal] count from there, the span both hold; [storedAllTotal] the app's own count from [fromMs]. */
     data class CallLogStatus(val allowed:Boolean,val fromMs:Long,val todayFromMs:Long,val since:CallLogWindow,val today:CallLogWindow,
-        val latestDeviceLogMs:Long?,val latestStoredLogMs:Long?,val deviceTotal:Int?,val storedTotal:Int,val mismatchSinceMs:Long)
+        val latestDeviceLogMs:Long?,val latestStoredLogMs:Long?,val deviceTotal:Int?,val storedTotal:Int,val mismatchSinceMs:Long,
+        val phoneFromMs:Long?=null,val storedAllTotal:Int?=null)
     data class Health(val consent:Boolean=false,val folder:Boolean=false,val notifyAllowed:Boolean=false,val batteryFree:Boolean=false,
         val standbyBucket:String="UNKNOWN",val lastDiscoveryMs:Long=0,val lastUploadMs:Long=0,val pendingAnalysis:Int=0,val rescheduledMs:Long=0,
         /** Mailbox token expiry (from the github-authentication-token-expiration response header); null when not seen yet. */
@@ -296,6 +299,7 @@ internal object PhoneStatus {
         .put("since",windowJson(c.since)).put("today",windowJson(c.today))
         .put("latestDeviceLogMs",c.latestDeviceLogMs ?: JSONObject.NULL).put("latestStoredLogMs",c.latestStoredLogMs ?: JSONObject.NULL)
         .put("deviceTotal",c.deviceTotal ?: JSONObject.NULL).put("storedTotal",c.storedTotal).put("mismatchSinceMs",c.mismatchSinceMs)
+        .put("phoneFromMs",c.phoneFromMs ?: JSONObject.NULL).put("storedAllTotal",c.storedAllTotal ?: JSONObject.NULL)
 
     /** Counts of the phone's call log entries from [fromMs] by type (android.provider.CallLog.Calls TYPE codes); recorded and
      * unrecorded come from the store ([stored]), personal from the privacy rules and the personal numbers ([personal]). */
@@ -312,6 +316,16 @@ internal object PhoneStatus {
     /** Since when [code] has been the same error code: kept while it stays, restarted when it changes, 0 without one. */
     internal fun sameErrorSince(previousCode:String,previousSince:Long,code:String,now:Long):Long =
         if(code.isEmpty()) 0L else if(code==previousCode && previousSince>0) previousSince else now
+    /** v5.3: where the phone's and the app's call logs are compared from: the phone's oldest entry, excluded ones too (the phone
+     * drops its oldest calls past its own limit, a Galaxy 2000; the app keeps what it stored), [floor] (10/1) when it has none.
+     * Below it only the app has entries; above it an entry missing on either side is still a disagreement. */
+    internal fun commonFrom(entries:List<FirstPass.LogEntry>,floor:Long=FirstPass.FROM_MS):Long =
+        entries.minOfOrNull { it.startMs }?.coerceAtLeast(floor) ?: floor
+    /** v5.3: the phone's count (excluded entries left out, never stored, E9) and the app's over the span both hold ([commonFrom]). */
+    internal fun compared(entries:List<FirstPass.LogEntry>,storedFrom:(Long)->Int):Triple<Long,Int,Int> {
+        val from=commonFrom(entries)
+        return Triple(from,entries.count { !it.excluded && it.startMs>=from },storedFrom(from))
+    }
     internal fun mismatchSince(previous:Long,deviceTotal:Int?,storedTotal:Int,now:Long):Long =
         if(deviceTotal==null || deviceTotal==storedTotal) 0L else if(previous>0) previous else now
 
@@ -538,11 +552,14 @@ internal object PhoneStatus {
             val all=db.callLogTally(from)
             // Numbers the user excluded are never stored (E9), so they are not expected in the app's count.
             val kept=entries.filterNot { it.excluded }
-            val deviceTotal=if(allowed) kept.size else null
-            val since=mismatchSince(s.optLong(CALL_LOG_MISMATCH_SINCE,0L),deviceTotal,all.total,now)
+            // v5.3: compared over the span both hold: the phone drops its oldest calls past its own limit (a Galaxy keeps 2000).
+            val (phoneFrom,phoneCount,storedCount)=compared(entries) { f -> if(f==from) all.total else db.callLogTally(f).total }
+            val deviceTotal=if(allowed) phoneCount else null
+            val since=mismatchSince(s.optLong(CALL_LOG_MISMATCH_SINCE,0L),deviceTotal,storedCount,now)
             if(since!=s.optLong(CALL_LOG_MISMATCH_SINCE,0L)) kr.callbrief.SecureSettings(app).update { it.put(CALL_LOG_MISMATCH_SINCE,since) }
             CallLogStatus(allowed,from,today,window(entries,from,personal,all),window(entries,today,personal,db.callLogTally(today)),
-                kept.maxOfOrNull { it.startMs },all.latestMs,deviceTotal,all.total,since)
+                kept.maxOfOrNull { it.startMs },all.latestMs,deviceTotal,storedCount,since,
+                phoneFromMs=if(allowed) phoneFrom else null,storedAllTotal=all.total)
         }
     }.onFailure { Log.w(TAG,"call log not read: ${it.javaClass.simpleName}") }.getOrNull()
     private fun health(app:Context,s:JSONObject):Health {
