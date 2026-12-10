@@ -331,7 +331,7 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 1. `feature/lean-calls`(또는 `main`)에 push한다. 앱 작업은 시험 브랜치에서 CI를 통과시킨 뒤 합친다.
 2. `ci`(android-ci.yml, `feature/**`·`main` push 중 `android/**`, `tools/**`, `run_gradle.py`, `third_party/**`, `docs/routines/**`, `docs/VERSION`, `docs/UPDATE_NOTE.txt`, ci·release 워크플로가 바뀐 것): 도구 시험(`tools/`, `tools/inbox/`, `tools/release/`의 파이썬 시험; 서명 키 교체 스크립트 시험은 임시 씨앗으로 실제 apksigner를 돌린다), 화면 규칙 검사, 내보내기 검사(`tools/scan_export.py`: 비밀 값은 실패, 개인 경로는 경고), 비밀 스캔(v3.8: `tools/secret_scan.sh`, gitleaks 8.24.3을 체크섬 확인 뒤 전체 이력에 돌림, `.gitleaks.toml`의 예외는 커밋 98ab599의 공개 시험 키 하나; 발견 1건 이상이면 실패, 도구를 못 받으면 경고), 업데이트 문구 알림(앱 코드가 바뀌었는데 `docs/UPDATE_NOTE.txt`가 그대로면 경고), JVM 단위 테스트와 lint(debug lint와 v3.8부터 `lintVitalRelease`).
 3. `update-smoke`(update-smoke.yml): 같은 push에서 함께 돈다. 마지막으로 성공한 배포 이후 AndroidManifest.xml, IeumApplication, StartupReceiver, CallSinkImpl, 빌드 설정(*.gradle.kts, gradle.properties, Gradle wrapper) 중 하나라도 바뀌었으면(`tools/needs_update_smoke.sh`) 에뮬레이터에 직전 릴리스를 깔고 새 APK를 덮어 설치해 시작, 충돌 없음, 예약 작업 다섯 개 이상을 확인하고, 앱이 스스로 새 APK를 설치하는 경로도 본다(지금은 경고만, `IEUM_SELF_INSTALL_STRICT=1`이면 실패). 아니면 바로 끝난다. 에뮬레이터가 켜지지 않으면(러너 문제) 한 번 자동 재시도하고, 두 번 모두 안 켜지면 "Emulator did not boot (infra)" 단계가 실패로 남는다.
-4. `release-apk`: 같은 커밋의 ci 통과를 기다린다(40분). 3의 조건에 해당하면 update-smoke의 "Install, update, start" 단계 통과도 기다린다(70분). 앱 설치·덮어 설치·실행 실패나 시간 초과면 배포하지 않는다. 에뮬레이터가 재시도 뒤에도 켜지지 않은 경우(인프라)만 경고를 남기고 배포한다. v3.8부터 빌드는 `assembleRelease`(디버깅 불가, 합성 도구 꺼짐, 축소 없음, debug와 같은 서명 설정)이다. 서명 키는 저장소 비밀에서 만들고(`IEUM_SIGNING_SEED`가 있으면 그것, 없으면 `IEUM_INBOX_TOKEN`에서; cryptography 50.0.2 고정), 직전 릴리스 APK와 서명 인증서 지문이 다르면 배포하지 않는다. 직전 APK를 못 받으면 version.json의 `certSha256`과 비교하고, 그것도 없으면 경고만 남긴다. `IEUM_ROTATE=1`이면 새 키(`IEUM_SIGNING_SEED_V2`)와 우편함의 계보로 다시 서명하고 계보 사슬을 검사한다(아래 "서명 키 교체"; 직전 배포를 전혀 알 수 없으면 경고가 아니라 배포 중지). 통과하면 ieum-inbox에 릴리스 `v<빌드 번호>`(빌드 번호 = 1000 + 실행 번호)를 만들고, 지시문 둘과 워치독을 `routines/`·`tools/`에 바뀐 것만 올린 뒤, `app/version.json`(versionCode, versionName=`docs/VERSION`, apk, sha256, size=APK 바이트 크기, notes=`UPDATE_NOTE.txt` 첫 줄 120자, promptVersion, tidyVersion, certSha256, v3.8부터 buildType, seedIndependent, 회전 서명이면 lineageSha256)을 올린다. 배포 뒤 비밀 스캔 건수를 `status/secrets-scan.json`에 올린다(실패해도 배포에는 영향 없음). 오래된 릴리스는 3개만 남긴다(정리 실패는 경고만). 트리거는 `feature/lean-calls`·`main` push 중 폰이나 우편함에 실제로 가는 것이 바뀐 것과 수동 실행(v4.0 r21-4): `android/**`, APK 빌드 입력(`run_gradle.py`, `third_party/**`, `tools/build_android_whisper.py`, `tools/fetch_sherpa_onnx.py`), `docs/routines/**`, 우편함으로 복사하는 `tools/inbox/watchdog.py`·`tools/report_check.py`, `docs/VERSION`·`docs/UPDATE_NOTE.txt`, APK에 들어가는 공개 시험 음성 `tools/audio/**`, release 워크플로. 점수기·시뮬레이터·평가 도구·문서만 바꾼 push는 배포하지 않는다(도구 시험은 ci에서 그대로 돈다). 배포를 시작하는 경로는 모두 ci도 시작한다(ci 경로에 `docs/routines/**`, 버전 파일, `run_gradle.py`, `third_party/**`를 더함 — release-apk가 같은 커밋의 ci를 기다리므로; `tools/release/test_release_paths.py`가 배포 ⊆ ci를 확인).
+4. `release-apk`: 같은 커밋의 ci 통과를 기다린다(40분). 3의 조건에 해당하면 update-smoke의 "Install, update, start" 단계 통과도 기다린다(70분). 앱 설치·덮어 설치·실행 실패나 시간 초과면 배포하지 않는다. 에뮬레이터가 재시도 뒤에도 켜지지 않은 경우(인프라)만 경고를 남기고 배포한다. v3.8부터 빌드는 `assembleRelease`(디버깅 불가, 합성 도구 꺼짐, 축소 없음, debug와 같은 서명 설정)이다. 서명 키는 저장소 비밀에서 만들고(`IEUM_SIGNING_SEED`가 있으면 그것, 없으면 `IEUM_INBOX_TOKEN`에서; cryptography 50.0.2 고정), 직전 릴리스 APK와 서명 인증서 지문이 다르면 배포하지 않는다. 직전 APK를 못 받으면 version.json의 `certSha256`과 비교하고, 그것도 없으면 경고만 남긴다. `IEUM_ROTATE=1`이면 새 키(`IEUM_SIGNING_SEED_V2`)와 우편함의 계보로 다시 서명하고 계보 사슬을 검사한다(아래 "서명 키 교체"; 직전 배포를 전혀 알 수 없으면 경고가 아니라 배포 중지). 통과하면 ieum-inbox에 릴리스 `v<빌드 번호>`(빌드 번호 = 1000 + 실행 번호)를 만들고, 지시문 둘과 워치독을 `routines/`·`tools/`에 바뀐 것만 올린 뒤, `app/version.json`(versionCode, versionName=`docs/VERSION`, apk, sha256, size=APK 바이트 크기, notes=`UPDATE_NOTE.txt` 첫 줄 120자, promptVersion, tidyVersion, certSha256, v3.8부터 buildType, seedIndependent, 회전 서명이면 lineageSha256)을 올린다. 배포 뒤 비밀 스캔 건수를 `status/secrets-scan.json`에 올린다(실패해도 배포에는 영향 없음). 오래된 릴리스는 3개만 남긴다(정리 실패는 경고만). v5.5부터는 세 작업이다: `build`(여기까지, APK는 초안 릴리스로 올리고 version.json을 만든다) → `sign`(환경 `release-sign`, version.json만 받아 서명) → `publish`(봉투 검사, 초안 공개, 지시문·version.json·`app/version.signed.json` 순서로 올림, 정리, 비밀 스캔). 아래 "version.json 서명". 트리거는 `feature/lean-calls` push(v5.5부터 `main`은 뺌: 10월 코드라 배포되면 옛 앱이 깔린다) 중 폰이나 우편함에 실제로 가는 것이 바뀐 것과 수동 실행(v4.0 r21-4): `android/**`, APK 빌드 입력(`run_gradle.py`, `ops/review-key.pub`·`ops/update-key.pub`, `third_party/**`, `tools/build_android_whisper.py`, `tools/fetch_sherpa_onnx.py`), `docs/routines/**`, 우편함으로 복사하는 `tools/inbox/watchdog.py`·`tools/report_check.py`, `docs/VERSION`·`docs/UPDATE_NOTE.txt`, APK에 들어가는 공개 시험 음성 `tools/audio/**`, release 워크플로. 점수기·시뮬레이터·평가 도구·문서만 바꾼 push는 배포하지 않는다(도구 시험은 ci에서 그대로 돈다). 배포를 시작하는 경로는 모두 ci도 시작한다(ci 경로에 `docs/routines/**`, 버전 파일, `run_gradle.py`, `third_party/**`를 더함 — release-apk가 같은 커밋의 ci를 기다리므로; `tools/release/test_release_paths.py`가 배포 ⊆ ci를 확인).
 5. 폰은 결과 받기 때마다 `app/version.json`을 ETag로 읽고(처음 보는 높은 versionCode면 바로 확인), 6시간 주기와 앱을 열 때도 확인한다. 네트워크 종류와 상관없이 받고, 가능하면 누르지 않고 설치하며(API 31+, 설치 허용), 아니면 notes(= `docs/UPDATE_NOTE.txt` 첫 줄)를 알림 문구로 보여 준다. 이름은 `docs/VERSION`(사용자에게 보이는 변경마다 0.1씩), 빌드 번호는 업데이트 순서에만 쓴다.
 
 수동 배포(release-apk 수동 실행)는 update-smoke 실행이 없으면 경고만 남기고 진행한다.
@@ -362,6 +362,47 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 계보 파일(`app/signing-lineage.bin`)을 잃었을 때:
 - 6(토큰 새 발급) 전: 아무것도 잃지 않았다. 다음 배포가 같은 두 키로 계보를 다시 만들어 저장한다(인증서가 같아 사슬 검사를 지난다).
 - 6 뒤: 옛 키가 없어 계보를 다시 만들 수 없다. 다음 배포는 새 토큰에서 다른 "옛 키"를 만들어 사슬 검사에서 멈춘다(폰은 안전). 우편함 릴리스(최근 3개) 중 회전 릴리스의 자산 `signing-lineage.bin`을 내려받아 `app/signing-lineage.bin`으로 다시 올린다. 릴리스 자산도 모두 없으면 복구할 수 없으므로 이 파일은 지우지 않는다.
+
+### version.json 서명 (v5.5 K1, 사용자가 할 일 — 이 순서대로만)
+
+왜: 지금은 우편함 토큰(APK 안에 평문)만 있으면 가짜 업데이트를 올릴 수 있다. v5.5부터 `app/version.json`을 토큰과 무관한 키로 서명해 `app/version.signed.json`(봉투)으로 같이 올리고, 폰은 그 서명을 세다가(관찰) 나중에 스위치가 켜지면 서명된 것만 설치한다. 서명은 release-apk의 `sign` 작업 하나만 하고, 그 작업만 비밀 값을 받는다. 비밀 값은 저장소 비밀이 아니라 **환경 비밀**이라 `feature/lean-calls`에서 도는 작업만 읽는다. `IEUM_SIGNING_SEED_V2`(APK 키 회전용)와는 다른 값이다. 섞지 않는다.
+
+모든 걸음은 PC 브라우저(github.com 로그인)에서 한다. 아이폰 Safari도 되지만 설정 화면이 좁다. 1이 맨 먼저, 2와 3은 순서 상관없음, 4는 Claude가 한다.
+
+1. **무작위 값 만들고 보관하기 (아이폰 "암호" 앱).** 이 값은 대화창·메모·파일 어디에도 적지 않는다.
+   1. 아이폰에서 "암호"(Passwords) 앱 > 오른쪽 아래 **+** > 웹사이트 또는 레이블에 `이음 서명 값 (IEUM_MANIFEST_SEED)`, 사용자 이름에 `ieum`.
+   2. 암호 칸을 누르면 아래에 나오는 **강력한 암호**(20자, `abcdef-ghijkl-mnopqr` 꼴)를 고른다. 32자가 안 되므로 같은 칸 끝에 커서를 두고 **강력한 암호를 한 번 더** 붙인다(또는 다른 새 항목에서 하나 더 만들어 복사해 이어 붙인다). 합쳐서 41자 정도면 된다. 저장.
+   3. 이 항목이 사본이다. iCloud 키체인으로 맥·PC(iCloud for Windows)에서도 보인다. **지우지 않는다**: 이 값을 잃으면 강제가 켜진 뒤 폰이 업데이트를 못 받고, 아내 폰에 손으로 설치해야 한다(아래 "강제가 켜진 뒤 업데이트가 막혔을 때").
+   - "강력한 암호" 제안이 안 보이면: 1Password·Bitwarden 같은 비밀번호 관리자의 생성기로 40자를 만들어 거기에 저장한다. 손으로 지어내지 않는다.
+2. **환경과 환경 비밀.** https://github.com/bllue583-commits/ieum-app/settings/environments > **New environment** > 이름 `release-sign` > **Configure environment**.
+   1. **Deployment branches and tags** > "No restriction"을 **Selected branches and tags**로 바꾸고 > **Add deployment branch or tag rule** > Ref type `Branch`, 이름 `feature/lean-calls` > **Add rule**.
+   2. "Required reviewers"와 "Wait timer"는 켜지 않는다(켜면 배포가 사람을 기다리며 멈춘다).
+   3. 같은 화면 아래 **Environment secrets** > **Add environment secret** > Name `IEUM_MANIFEST_SEED`, Value에 1의 값을 아이폰 암호 앱에서 복사해 붙여 넣기 > **Add secret**. (PC면 iCloud 암호 확장/앱에서 복사.) 붙여 넣은 뒤 클립보드에 다른 글자를 한 번 복사해 덮어 둔다.
+3. **feature/lean-calls 보호 규칙.** https://github.com/bllue583-commits/ieum-app/settings/rules > **New ruleset** > **New branch ruleset**.
+   1. Ruleset Name `lean-calls`, Enforcement status **Active**. **Bypass list는 비워 둔다**(관리자도 직접 push 못 하게).
+   2. Target branches > **Add target** > **Include by pattern** > `feature/lean-calls`.
+   3. Branch rules에서 켜는 것: **Restrict deletions**, **Require a pull request before merging**(그 아래 Required approvals는 **0**), **Block force pushes**.
+   4. 끄는 것(기본값 그대로 꺼 둠): Require status checks to pass, Require branches to be up to date, Require linear history, Require signed commits, Require deployments to succeed. 하나라도 켜면 Claude 스레드의 API 병합이 막히거나 늦어진다.
+   5. **Create**.
+   - 효과: 그 뒤로는 사람도 Claude도 `feature/lean-calls`에 직접 push 못 하고 PR 병합으로만 바뀐다. 병합은 지금처럼 PR로 한다(승인 0명이라 같은 계정이 병합 가능). `cleanup-branches`는 lean-calls를 건드리지 않는다.
+4. **공개 키 넣기 (Claude가 함).** 2가 끝나면 Actions > **update-key** > Run workflow(branch `feature/lean-calls`). 요약에 나온 공개 키를 `ops/update-key.pub`에 PR로 넣는다. 공개 키는 비밀이 아니다. 이 파일이 비어 있는 빌드의 폰은 서명을 보지 않는다(잠듦).
+
+확인: 다음 배포의 release-apk에 `build` → `sign` → `publish` 세 작업이 보이고, 우편함에 `app/version.signed.json`이 생긴다. `sign`이 "IEUM_MANIFEST_SEED … is not set"으로 실패하면 2-3이 빠진 것이다(그때는 아무것도 폰에 가지 않는다: 초안 릴리스만 남고 다음 실행이 지운다).
+
+연습 실행(올리지 않음): Actions > release-apk > Run workflow > `dry_run` 체크(lean-calls가 아닌 브랜치는 저절로 연습). 빌드하고 버리는 키로 서명해 검사까지 하고 끝난다. 환경 비밀은 쓰지 않는다.
+
+강제 스위치: 우편함 `app/config.json`에 `"update": {"enforce": true}`. 폰이 이 빌드의 키로 맞는 서명을 한 번 이상 본 뒤에만 켜지고, 한 번 켜지면 설정에서 빼도 꺼지지 않는다(끄는 것은 키가 빈 새 빌드뿐). 하트비트 `update.sig{ok, okCodes, bad, missing, stale, wouldBlock, enforce}`. 켜는 조건은 설계 v5.5 4절(J10).
+
+**강제가 켜진 뒤 업데이트가 막혔을 때(손 설치 복구).** 하트비트 `update.error`가 `SIG_*`로 이어지고 버전이 안 오를 때. 아내 폰을 직접 만져야 한다.
+1. PC에서 https://github.com/bllue583-commits/ieum-inbox/releases 의 맨 위 릴리스 > `ieum.apk` 내려받기 > 카카오톡 "나와의 채팅" 대신 USB나 구글 드라이브로 아내 폰에 옮긴다.
+2. 아내 폰: 설정 > 보안 및 개인정보 보호 > **자동 차단**(보안 위험 자동 차단)을 잠깐 끈다. 파일 앱에서 `ieum.apk`를 눌러 "업데이트" > 설치.
+3. 설치되면 자동 차단을 다시 켠다. 같은 서명 키(지금은 토큰에서 나온 APK 키)라 기록은 그대로 남는다. **APK 키 회전 뒤에는** 회전 값(`IEUM_SIGNING_SEED_V2`)이 있어야 같은 키로 빌드된다.
+
+운영 규칙(K5):
+- 이 GitHub 계정에 다른 GitHub Pages 사이트를 만들지 않는다(확인 요청·보고 페이지와 같은 주소 공간).
+- 공개 저장소 `docs/` 아래에 스크립트(js)를 더하거나 바꿀 때는 독립 검토를 한 번 거친다.
+- `ops/inbox-config.json`과 `ops/`의 어떤 파일에도 비밀을 넣지 않는다(공개 저장소).
+- 비밀 값 사본은 아이폰 암호 앱 한 곳(1-3). 값을 바꾸면 폰이 강제 중일 때 업데이트가 막힌다. 바꿔야 하면 Claude에 먼저 말한다.
 
 ## 6. 문제가 생겼을 때 볼 곳
 
@@ -433,7 +474,9 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 | `ci` | 모든 `feature/**` push | 그대로(약 5분) |
 | `device-test` | **`feature/lean-calls` push**와 수동 | 전에는 모든 `feature/**` push마다 10~40분 돌았고, 에뮬레이터 시험의 기존 실패 1건으로 작업 브랜치마다 빨간불이었다. 작업 브랜치는 필요할 때 수동(`gh api repos/<owner>/<repo>/actions/workflows/device-test.yml/dispatches -f ref=<브랜치>`) |
 | `inbox-e2e` | `feature/lean-calls`에서 자기 파일 push와 수동 | 매시간 cron을 지웠다. GitHub는 예약 실행을 기본 브랜치(`main`)의 파일로만 하는데 `main`에 이 파일이 없어 cron은 한 번도 돌지 않았다(마지막 실행 11/4, push). 한 번 확인 = 수동 실행 두 번(합성 통화를 넣고, 한 시간쯤 뒤 다시 돌리면 결과를 검사하고 새 것을 넣음). 분석이나 파서를 바꿨을 때만 |
-| `release-apk`, `update-smoke` | `feature/lean-calls`·`main` push | 그대로 |
+| `release-apk` | `feature/lean-calls` push(v5.5부터 `main` 뺌)와 수동(`dry_run`) | v5.5: build·sign·publish 세 작업 |
+| `update-smoke` | `feature/lean-calls`·`main` push | 그대로 |
+| `update-key` | 수동(`feature/lean-calls`, 환경 release-sign) | v5.5 새로: 서명 공개 키 출력 |
 | `real-device-test` | 수동(하루 5번 한도) | 그대로 |
 
 저장소가 공개인 동안 Actions 분은 무료다. 비공개로 돌리면(7.4) 무료 분(계정 플랜의 월 한도)에서 빠지므로 `device-test`(분 단위가 가장 큼)는 통합 브랜치에서도 수동으로 돌리는 것을 먼저 검토한다.

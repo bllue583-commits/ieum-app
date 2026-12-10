@@ -78,7 +78,9 @@ internal object PhoneStatus {
         /** v4.1 r22-4: `selfCheck{day, shown[code]}` ([selfCheck]): the self-check notices shown that day, codes only. */
         val selfCheck:JSONObject?=null,
         /** v4.5 r26-1: `weather{ok, ageH, days, cautions, err}` ([kr.callbrief.pipeline.report.Weather.heartbeat]), numbers and codes only. */
-        val weather:JSONObject?=null)
+        val weather:JSONObject?=null,
+        /** v5.5 K1: `update.sig` ([UpdateSig.heartbeat]); null while the build has no key. */
+        val updateSig:JSONObject?=null)
     /** v3.7 r17-3 (DESIGN_V7 3.3, SCORECARD): [latency] goes into `latency` beside the 7-day numbers ({segments{endToText,
      * textToUpload,uploadToApplied}, day{p50Min,p90Min,n,waiting}, over7d}); [window14] into `transcription.window14`
      * {created,failed,failedPermanent,days}; [coverage] is `report.coverage` ([kr.callbrief.pipeline.report.ReportCoverage.snapshot])
@@ -212,6 +214,7 @@ internal object PhoneStatus {
         putV37(o,i.v37)
         o.put("security",i.security ?: JSONObject.NULL)
         o.optJSONObject("update")?.put("certUnknown",i.certUnknown)
+        o.optJSONObject("update")?.put("sig",i.updateSig?.let { kr.callbrief.pipeline.bench.Bench.safe(it) } ?: JSONObject.NULL)
         i.bench?.let { o.put("bench",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.samples?.let { o.put("samples",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.review?.let { o.put("review",kr.callbrief.pipeline.bench.Bench.safe(it)) }
@@ -418,6 +421,7 @@ internal object PhoneStatus {
             powerLedger = runCatching { PowerText.ledger(s) }.getOrNull(),
             v37 = runCatching { v37(app,s,now) }.onFailure { Log.w(TAG,"v3.7 numbers not read: ${it.javaClass.simpleName}") }.getOrDefault(V37()),
             security = runCatching { security(s) }.getOrNull(),certUnknown = UpdateCert.unknownCount(s),
+            updateSig = runCatching { UpdateSig.heartbeat(app,s) }.getOrNull(),
             bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),vad = VadStats.heartbeat(s),
             feedback = TaskFeedback.heartbeat(s),privacy = privacy(s),selfCheck = selfCheck(s),
             weather = runCatching { kr.callbrief.pipeline.report.Weather.heartbeat(s,now) }.getOrNull())

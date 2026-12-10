@@ -355,6 +355,8 @@ internal object Bench {
         // 확인 요청 (DESIGN_V8 10, user 12/4): its switch rides on the same read, then its hourly sweep.
         runCatching { kr.callbrief.pipeline.review.ReviewConfig.apply(settings,text) }
         runCatching { kr.callbrief.pipeline.review.Review.onHeartbeat(app,store) }
+        // v5.5 K1-스위치: update.enforce, on only (a missing file or false never turns it off).
+        runCatching { kr.callbrief.pipeline.UpdateSig.onConfig(app,settings,text) }
         val snap=settings.snapshot()
         val (oldBench,oldSamples)=config(snap)
         val changed=oldBench!=bench || oldSamples!=sample

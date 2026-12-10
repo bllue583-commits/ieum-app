@@ -1,0 +1,33 @@
+# v5.5 K1 (design v5.5, docs/OPERATIONS.md "version.json 서명"): prints the PUBLIC key that signs app/version.json, made from
+# the environment secret IEUM_MANIFEST_SEED (environment release-sign, feature/lean-calls only). Run by hand once, after the
+# secret is in: Actions > update-key > Run workflow (branch feature/lean-calls). The value goes into ops/update-key.pub.
+# Only the public key and its 8-letter label are printed; the secret never is. Nothing is uploaded or written anywhere.
+name: update-key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-key:
+    if: github.ref == 'refs/heads/feature/lean-calls'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-sign
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: tools, sparse-checkout-cone-mode: true}
+      - name: Public key of the version.json signing key
+        env:
+          IEUM_MANIFEST_SEED: ${{ secrets.IEUM_MANIFEST_SEED }}
+        run: |
+          [ -n "$IEUM_MANIFEST_SEED" ] || { echo "::error title=update-key::the environment secret IEUM_MANIFEST_SEED (environment release-sign) is not set"; exit 1; }
+          echo "::add-mask::$IEUM_MANIFEST_SEED"
+          pip install --quiet 'cryptography==50.0.2'
+          key=$(python3 tools/derive_signing_key.py --seed-env IEUM_MANIFEST_SEED --tag ieum-manifest-v1 --public)
+          label=$(printf '%s' "$key" | base64 -d | sha256sum | cut -c1-8)
+          echo "public key (ops/update-key.pub): $key"
+          echo "label: $label"
+          { echo "### version.json signing key"; echo; echo "ops/update-key.pub:"; echo; echo '```'; echo "$key"; echo '```'; echo; echo "label: \`$label\`"; } >> "$GITHUB_STEP_SUMMARY"

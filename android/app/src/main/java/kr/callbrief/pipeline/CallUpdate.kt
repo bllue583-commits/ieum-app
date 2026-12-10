@@ -275,7 +275,14 @@ internal object CallUpdate {
     /** Returns true when a newer verified APK is ready. One at a time: the background check and [지금 받기] share the file. */
     fun check(c:Context,store:CallInboxStore):Boolean = synchronized(lock) {
         if(progress(c)?.optString("phase")!=P_CHECKING) progress(c,P_CHECKING)
-        val info=try { parse(store.get("app/version.json")) }
+        // v5.5 K1: under enforce only the signed envelope is read; otherwise version.json as before, then the envelope is only
+        // counted ([UpdateSig.observe]). [signed]: the version.json the envelope vouches for (null: none or a bad one).
+        val key=UpdateSig.publicKey();val enforce=key!=null && UpdateSig.enforced(c)
+        var signed:String?=null
+        val info=try {
+            val text=if(enforce) UpdateSig.readEnforced(c,store,key!!).also { signed=it } else store.get("app/version.json")
+            if(!enforce && key!=null) signed=UpdateSig.observe(c,store,text)
+            parse(text) }
             catch(e:Exception) {
                 if(fetchState(c).stage==Stage.WAITING) stage(c,Stage.FAILED,reason=failWords(e)) // only when the user is watching
                 noteCheckError(c,checkErrorCode(e))
@@ -286,7 +293,11 @@ internal object CallUpdate {
         if(info.versionCode<=BuildConfig.VERSION_CODE) { saveError(c,null);settleInstalled(c);p.edit().remove(A_CODE).apply();stage(c,Stage.IDLE);progress(c,P_NONE);return false } // up to date: an old install failure is over
         p.edit().putInt(A_CODE,info.versionCode).putString(A_NAME,info.versionName).putString(A_SHA,info.sha256).putString(A_NOTES,info.notes)
             .apply { if(info.size>0) putLong(A_SIZE,info.size) else if(p.getInt(A_CODE,0)!=info.versionCode) remove(A_SIZE) }.apply()
+        val signedSha=UpdateSig.shaOf(signed)?.takeIf { UpdateSig.codeOf(signed)==info.versionCode }
+        // v5.5 K1-설치: a file kept for this build number that is not the one version.json names now is not reused.
+        ready(c)?.takeIf { it.versionCode==info.versionCode && it.sha256!=info.sha256 }?.let { discard(c) }
         if(ready(c)?.versionCode==info.versionCode) {
+            if(signedSha!=null && signedSha==info.sha256) prefs(c).edit().putString(SIG_SHA,signedSha).apply()
             stage(c,Stage.DONE,100);markReady(c,info.versionCode)
             if(progress(c)?.optString("phase")!=P_WAITING_CONFIRM) progress(c,P_READY,info.versionCode)
             when { // an earlier try failed or was lost: once more (never a second session)
@@ -320,7 +331,8 @@ internal object CallUpdate {
             noteCheckError(c,checkErrorCode(e))
             tmp.delete();stage(c,Stage.FAILED,reason=failWords(e))
             progress(c,if(e is java.io.IOException && !online(c)) P_OFFLINE else P_FAILED,info.versionCode);throw e }
-        p.edit().putInt("code",info.versionCode).putString("name",info.versionName).putString("sha",info.sha256).putString("notes",info.notes).putLong("size",f.length()).apply()
+        p.edit().putInt("code",info.versionCode).putString("name",info.versionName).putString("sha",info.sha256).putString("notes",info.notes).putLong("size",f.length())
+            .apply { if(signedSha!=null && signedSha==info.sha256) putString(SIG_SHA,signedSha) else remove(SIG_SHA) }.apply()
         stage(c,Stage.DONE,100)
         progress(c,P_READY,info.versionCode,f.length(),f.length())
         markReady(c,info.versionCode)
@@ -469,7 +481,8 @@ internal object CallUpdate {
     internal fun commitRetry(c:Context,verify:Boolean,wanted:()->Boolean={ true }):Int {
         val app=c.applicationContext
         if(Build.VERSION.SDK_INT<31 || ready(app)==null || !app.packageManager.canRequestPackageInstalls()) return 0
-        if(verify && !verified(app)) return 0
+        // v5.5 K1-설치: the loop skips the check after its first try; under enforce it is checked every time.
+        if((verify || UpdateSig.enforced(app)) && !verified(app)) return 0
         return synchronized(commitLock) { if(!wanted()) 0 else commitRetryLocked(app) } // stopped meanwhile: no session left behind
     }
     private fun commitRetryLocked(app:Context):Int {
@@ -567,13 +580,23 @@ internal object CallUpdate {
      * to this app's ([UpdateCert]). */
     fun verified(c:Context):Boolean {
         val r=ready(c) ?: return false;val f=file(c)
+        // v5.5 K1-설치: under enforce only a file a signed version.json named is installed (every way in comes here; BlockRetry's
+        // unverified retry too, see [commitRetry]).
+        if(UpdateSig.enforced(c) && !signedMark(c)) { noteCheckError(c,UNSIGNED);return false }
         if(!((r.size<=0 || f.length()==r.size) && runCatching { sha256(f) }.getOrNull()==r.sha256)) return false
         // v3.8 r18-lock: also for a file that came another way (an older build's download): a certain mismatch is not installed.
         if(!UpdateCert.allows(UpdateCert.check(c,f,count=false))) { noteCheckError(c,"CERT");return false }
         return true
     }
     /** A file that does not match is deleted and its version forgotten, so it is got again. */
-    internal fun discard(c:Context) { file(c).delete();prefs(c).edit().remove("code").apply() }
+    internal fun discard(c:Context) { file(c).delete();prefs(c).edit().remove("code").remove(SIG_SHA).apply() }
+    /** v5.5 K1-설치: the kept file's record carries the "named by a signed version.json" mark. */
+    private const val SIG_SHA="sig_sha"
+    /** `update.error` when enforce finds a kept file without the mark. */
+    const val UNSIGNED="SIG_UNSIGNED"
+    internal fun signedMark(c:Context):Boolean { val p=prefs(c);val m=p.getString(SIG_SHA,null);return !m.isNullOrEmpty() && m==p.getString("sha","") }
+    /** v5.5 K1-설치: the moment enforce turns on, a kept file without the mark is dropped (got again, signed, at the next check). */
+    internal fun dropUnsigned(c:Context) { runCatching { if(prefs(c).getInt("code",0)!=0 && !signedMark(c)) discard(c) } }
 
     private fun notifyReady(c:Context,info:Info) {
         val m=channel(c) ?: return

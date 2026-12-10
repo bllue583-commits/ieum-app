@@ -83,7 +83,11 @@ class WorkflowStepTest(unittest.TestCase):
 
     def test_release(self):
         text = self.step("release-apk.yml", "release-build.log")
-        self.assertNotIn("upload-artifact", text, "the release log is never uploaded as a file")
+        # v5.5 K1: the only files that go between jobs are version.json and its envelope; the release log never.
+        uploads = re.findall(r"upload-artifact@v4\n\s+with: \{name: [\w-]+, path: '?([^,']+)'?,", text)
+        self.assertEqual(text.count("upload-artifact"), len(uploads), "every upload names its one file")
+        for path in uploads:
+            self.assertRegex(path, r"manifest/version(\.signed)?\.json$", "the release log is never uploaded as a file")
 
     def test_ci(self):
         self.step("android-ci.yml", "ci-gradle.log")

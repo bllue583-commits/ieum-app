@@ -15,13 +15,25 @@ name: release-apk
 # its APK (the native build and the bench libraries' fetch, run_gradle.py, third_party, the public test audio in tools/audio), the routines and the two tools this
 # workflow copies to the mailbox, and the version files. Other tools (score.py, the simulator, the eval scripts) no longer
 # send a new build to the phone; their tests still run in ci (android-ci.yml). tools/release/test_release_paths.py checks it.
+# v5.5 K1 (design v5.5): version.json is signed by a key that has nothing to do with the mailbox token, in a job of its own.
+#   release (build): everything as before up to the APK, then the APK goes up as a DRAFT release (no phone sees a draft: nothing
+#     points to it yet) and version.json is written; only version.json goes on to the next job.
+#   sign: a fresh runner, environment release-sign (its secret IEUM_MANIFEST_SEED, allowed on feature/lean-calls only), no
+#     Gradle; writes the envelope app/version.signed.json. No secret = the job fails and nothing reaches the phone.
+#   publish: checks the envelope (tools/release/check_envelope.py, the phone's rules), publishes the draft, then the routines,
+#     version.json and the envelope, in that order.
+#   A dry run (manual input dry_run, and every run off feature/lean-calls) builds and signs with a throwaway key (job
+#   sign-dry, no environment) and uploads nothing. main no longer releases (its code is from October; a release from it
+#   would install an older app over the phone's).
 on:
   push:
-    branches: ['feature/lean-calls', 'main']
-    paths: ['android/**', 'ops/review-key.pub', 'run_gradle.py', 'third_party/**', 'tools/build_android_whisper.py', 'tools/fetch_sherpa_onnx.py', 'tools/audio/**',
+    branches: ['feature/lean-calls']
+    paths: ['android/**', 'ops/review-key.pub', 'ops/update-key.pub', 'run_gradle.py', 'third_party/**', 'tools/build_android_whisper.py', 'tools/fetch_sherpa_onnx.py', 'tools/audio/**',
             'docs/routines/**', 'tools/inbox/watchdog.py', 'tools/report_check.py', 'docs/VERSION', 'docs/UPDATE_NOTE.txt',
             '.github/workflows/release-apk.yml']
   workflow_dispatch:
+    inputs:
+      dry_run: {description: 'Build and sign with a throwaway key, upload nothing (always so off feature/lean-calls)', type: boolean, default: false}
 
 concurrency:
   group: release-apk
@@ -33,10 +45,16 @@ permissions:
 
 jobs:
   release:
+    name: build
     runs-on: ubuntu-latest
     timeout-minutes: 130
     env:
       INBOX: bllue583-commits/ieum-inbox
+      DRY: ${{ (github.ref != 'refs/heads/feature/lean-calls' || inputs.dry_run == true) && '1' || '0' }}
+    outputs:
+      dry: ${{ env.DRY }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+      tag: ${{ steps.draft.outputs.tag }}
     steps:
       # Nothing reaches the phone unless the unit tests and lint passed on this very commit (ci, android-ci.yml).
       - name: Wait for ci on this commit
@@ -218,25 +236,37 @@ jobs:
             echo "::error title=release::signing certificate differs from the previous release (old $old, new $new): not publishing, phones could not update"; exit 1
           fi
           echo "signing certificate unchanged ($new)"
-      - name: Publish to the inbox repo
+      - name: APK up as a draft release, version.json written (nothing points to it yet)
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
           ROTATE: ${{ vars.IEUM_ROTATE }}
         run: |
           code=$((1000 + GITHUB_RUN_NUMBER)); tag="v$code"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           sha=$(sha256sum "$RUNNER_TEMP/ieum.apk" | cut -d' ' -f1)
           # The phone shows this to the user: plain Korean from docs/UPDATE_NOTE.txt, never the developer commit message.
           # Cut by characters, not bytes: a byte cut breaks Korean text in the middle of a letter.
           notes=$(head -n 1 docs/UPDATE_NOTE.txt 2>/dev/null | python3 -c "import sys; sys.stdout.write(sys.stdin.buffer.read().decode('utf-8','ignore').strip()[:120])")
           [ -n "$notes" ] || notes="더 안정적으로 고쳤어요"
-          # An empty repository cannot hold releases: give it a first file.
-          gh api "repos/$INBOX/contents/README.md" >/dev/null 2>&1 || gh api -X PUT "repos/$INBOX/contents/README.md" -f message="init" \
-            -f content="$(printf '# ieum-inbox\n\n이음 앱의 통화 분석 우편함과 업데이트 파일 (자동 관리)\n' | base64 -w0)" >/dev/null
-          gh release delete "$tag" --repo "$INBOX" --yes --cleanup-tag 2>/dev/null || true
-          # r18-lock: a rotated release carries its lineage file too (a second copy beside app/signing-lineage.bin).
-          extra=(); [ "$ROTATE" != "1" ] || extra=("$RUNNER_TEMP/signing-lineage.bin#signing-lineage.bin")
-          gh release create "$tag" "$RUNNER_TEMP/ieum.apk#ieum.apk" "${extra[@]}" --repo "$INBOX" --title "이음 $tag" --notes "$notes"
-          asset=$(gh api "repos/$INBOX/releases/tags/$tag" --jq '.assets[] | select(.name=="ieum.apk") | .id')
+          if [ "$DRY" = "1" ]; then
+            asset=0; echo "::notice title=release::dry run: nothing goes up (the APK is built, version.json is signed with a throwaway key)"
+          else
+            # An empty repository cannot hold releases: give it a first file.
+            gh api "repos/$INBOX/contents/README.md" >/dev/null 2>&1 || gh api -X PUT "repos/$INBOX/contents/README.md" -f message="init" \
+              -f content="$(printf '# ieum-inbox\n\n이음 앱의 통화 분석 우편함과 업데이트 파일 (자동 관리)\n' | base64 -w0)" >/dev/null
+            # v5.5: drafts a stopped run left (sign failed) go first; only this workflow makes drafts there.
+            for id in $(gh api "repos/$INBOX/releases?per_page=100" --jq '.[] | select(.draft) | .id'); do
+              gh api -X DELETE "repos/$INBOX/releases/$id" >/dev/null && echo "left-over draft release $id deleted"
+            done
+            gh release delete "$tag" --repo "$INBOX" --yes --cleanup-tag 2>/dev/null || true
+            # r18-lock: a rotated release carries its lineage file too (a second copy beside app/signing-lineage.bin).
+            extra=(); [ "$ROTATE" != "1" ] || extra=("$RUNNER_TEMP/signing-lineage.bin#signing-lineage.bin")
+            gh release create "$tag" "$RUNNER_TEMP/ieum.apk#ieum.apk" "${extra[@]}" --repo "$INBOX" --title "이음 $tag" --notes "$notes" --draft
+            rel=$(gh api "repos/$INBOX/releases?per_page=100" --jq ".[] | select(.draft and .tag_name==\"$tag\")")
+            echo "release_id=$(echo "$rel" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")" >> "$GITHUB_OUTPUT"
+            asset=$(echo "$rel" | python3 -c "import json,sys; print([a['id'] for a in json.load(sys.stdin)['assets'] if a['name']=='ieum.apk'][0])")
+          fi
           size=$(stat -c %s "$RUNNER_TEMP/ieum.apk")
           python3 - "$code" "$asset" "$sha" "$notes" "$size" > version.json <<'EOF'
           import json, sys
@@ -252,7 +282,7 @@ jobs:
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner" python3 tools/release/version_fields.py --root . --apk "$RUNNER_TEMP/ieum.apk" \
             --build-type release "${rot[@]}" --merge version.json
           # r18-lock: the lineage goes up before version.json, so no run ever sees a rotated release without its lineage.
-          if [ "$ROTATE" = "1" ]; then
+          if [ "$ROTATE" = "1" ] && [ "$DRY" != "1" ]; then
             prev_lin=$(gh api "repos/$INBOX/contents/app/signing-lineage.bin" --jq .sha 2>/dev/null || true)
             if [ -z "$prev_lin" ] || [ "$(git hash-object "$RUNNER_TEMP/signing-lineage.bin")" != "$prev_lin" ]; then
               gh api -X PUT "repos/$INBOX/contents/app/signing-lineage.bin" -f message="signing lineage for $tag" \
@@ -260,6 +290,99 @@ jobs:
               echo "::notice title=release::key lineage stored in the mailbox (app/signing-lineage.bin)"
             fi
           fi
+          mkdir -p "$RUNNER_TEMP/manifest" && cp version.json "$RUNNER_TEMP/manifest/version.json" && cat version.json
+      # Only version.json goes on to the signing job (never the APK, the tools or the build's files).
+      - uses: actions/upload-artifact@v4
+        with: {name: version-json, path: '${{ runner.temp }}/manifest/version.json', retention-days: 3, if-no-files-found: error}
+
+  # v5.5 K1: the only job that sees IEUM_MANIFEST_SEED. A fresh runner: no Gradle ran here, it gets version.json only.
+  sign:
+    needs: release
+    if: needs.release.outputs.dry == '0' && github.ref == 'refs/heads/feature/lean-calls'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-sign
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: tools, sparse-checkout-cone-mode: true}
+      - uses: actions/download-artifact@v4
+        with: {name: version-json, path: manifest}
+      - name: Sign version.json
+        env:
+          IEUM_MANIFEST_SEED: ${{ secrets.IEUM_MANIFEST_SEED }}
+        run: |
+          [ -n "$IEUM_MANIFEST_SEED" ] || { echo "::error title=release::the environment secret IEUM_MANIFEST_SEED (environment release-sign) is not set: not releasing. docs/OPERATIONS.md \"version.json 서명\""; exit 1; }
+          echo "::add-mask::$IEUM_MANIFEST_SEED"
+          pip install --quiet 'cryptography==50.0.2'
+          python3 tools/derive_signing_key.py --seed-env IEUM_MANIFEST_SEED --tag ieum-manifest-v1 --sign manifest/version.json manifest/version.signed.json
+      - uses: actions/upload-artifact@v4
+        with: {name: version-signed, path: manifest/version.signed.json, retention-days: 3, if-no-files-found: error}
+
+  # The same steps with a throwaway key (not a secret: it is written here), for a dry run: it shows the jobs and the files fit.
+  sign-dry:
+    needs: release
+    if: needs.release.outputs.dry == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: tools, sparse-checkout-cone-mode: true}
+      - uses: actions/download-artifact@v4
+        with: {name: version-json, path: manifest}
+      - name: Sign version.json with the throwaway key
+        env:
+          DRY_MANIFEST_SEED: dry-run-only-not-a-secret-0123456789abcdef
+        run: |
+          pip install --quiet 'cryptography==50.0.2'
+          python3 tools/derive_signing_key.py --seed-env DRY_MANIFEST_SEED --tag ieum-manifest-v1 --sign manifest/version.json manifest/version.signed.json
+      - uses: actions/upload-artifact@v4
+        with: {name: version-signed, path: manifest/version.signed.json, retention-days: 3, if-no-files-found: error}
+
+  publish:
+    needs: [release, sign, sign-dry]
+    if: always() && needs.release.result == 'success' && (needs.sign.result == 'success' || needs.sign-dry.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      INBOX: bllue583-commits/ieum-inbox
+      DRY: ${{ needs.release.outputs.dry }}
+      TAG: ${{ needs.release.outputs.tag }}
+      RELEASE_ID: ${{ needs.release.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the secret scan below reads the whole history
+      - uses: actions/download-artifact@v4
+        with: {name: version-json, path: manifest}
+      - uses: actions/download-artifact@v4
+        with: {name: version-signed, path: manifest}
+      # The phone's own rules (UpdateSig): the payload is version.json's bytes and the build's key (ops/update-key.pub) signed it.
+      - name: Check the envelope
+        env:
+          DRY_MANIFEST_SEED: dry-run-only-not-a-secret-0123456789abcdef
+        run: |
+          pip install --quiet 'cryptography==50.0.2'
+          if [ "$DRY" = "1" ]; then
+            key=$(python3 tools/derive_signing_key.py --seed-env DRY_MANIFEST_SEED --tag ieum-manifest-v1 --public)
+          else
+            key=$(tr -d ' \n\r' < ops/update-key.pub 2>/dev/null || true)
+          fi
+          if [ -z "$key" ]; then
+            # ops/update-key.pub still empty: the phones of this build do not check yet; the payload must still be version.json.
+            python3 -c "import base64,json,sys; e=json.load(open(sys.argv[1])); sys.exit(0 if base64.b64decode(e['payload'])==open(sys.argv[2],'rb').read() else 'payload is not version.json')" manifest/version.signed.json manifest/version.json
+            echo "::warning title=release::ops/update-key.pub is empty: the envelope goes up, phones of this build do not check it yet"
+          else
+            python3 tools/release/check_envelope.py manifest/version.signed.json manifest/version.json "$key"
+          fi
+          echo "### version.json envelope: key \`$(python3 -c "import json; print(json.load(open('manifest/version.signed.json'))['key'])")\` $([ "$DRY" = "1" ] && echo '(dry run, throwaway key)')" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish to the inbox repo
+        if: env.DRY != '1'
+        env:
+          GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
+        run: |
+          tag="$TAG"
+          [ -n "$RELEASE_ID" ] || { echo "::error title=release::no draft release from the build job"; exit 1; }
+          gh api -X PATCH "repos/$INBOX/releases/$RELEASE_ID" -F draft=false > /dev/null
           # v3.4: the scheduled tasks read their instructions and the watchdog from the inbox, so the copies go up with the app
           # (before version.json, so a routine never meets a newer app with older instructions).
           for pair in "docs/routines/hourly.md:routines/hourly.md" "docs/routines/tidy.md:routines/tidy.md" "tools/inbox/watchdog.py:tools/watchdog.py" "tools/report_check.py:tools/report_check.py"; do
@@ -269,16 +392,21 @@ jobs:
             gh api -X PUT "repos/$INBOX/contents/$dst" -f message="$dst for $tag" -f content="$(base64 -w0 "$src")" ${prev:+-f sha="$prev"} > /dev/null
           done
           old=$(gh api "repos/$INBOX/contents/app/version.json" --jq .sha 2>/dev/null || true)
-          gh api -X PUT "repos/$INBOX/contents/app/version.json" -f message="app $tag" -f content="$(base64 -w0 version.json)" ${old:+-f sha="$old"} > /dev/null
+          gh api -X PUT "repos/$INBOX/contents/app/version.json" -f message="app $tag" -f content="$(base64 -w0 manifest/version.json)" ${old:+-f sha="$old"} > /dev/null
+          # v5.5 K1: the envelope last. Until it is up a phone that observes counts "stale"; one that enforces keeps the last
+          # signed version, so it never sees this release without its signature.
+          olds=$(gh api "repos/$INBOX/contents/app/version.signed.json" --jq .sha 2>/dev/null || true)
+          gh api -X PUT "repos/$INBOX/contents/app/version.signed.json" -f message="app $tag signed" -f content="$(base64 -w0 manifest/version.signed.json)" ${olds:+-f sha="$olds"} > /dev/null
           # Keep the three newest releases. The new release is already out: a failed clean-up only warns (the API sometimes answers 500).
-          old_tags=$(gh release list --repo "$INBOX" --limit 50 --json tagName --jq '.[3:][].tagName' 2>/dev/null) || { echo "::warning title=release::old releases could not be listed: not cleaned up"; old_tags=""; }
+          old_tags=$(gh release list --repo "$INBOX" --exclude-drafts --limit 50 --json tagName --jq '.[3:][].tagName' 2>/dev/null) || { echo "::warning title=release::old releases could not be listed: not cleaned up"; old_tags=""; }
           for t in $old_tags; do
             gh release delete "$t" --repo "$INBOX" --yes --cleanup-tag > /dev/null 2>&1 || echo "::warning title=release::old release $t could not be deleted (left for the next run)"
           done
-          echo "::notice title=release::$tag published ($sha)"
+          echo "::notice title=release::$tag published ($(python3 -c "import json; print(json.load(open('manifest/version.json'))['sha256'])"))"
       # r18-lock (DESIGN_V7 4.2): gitleaks over the whole history, the count to the mailbox for the scorecard (item 8). After the
       # release, never in its way: ci (android-ci.yml) already failed on a finding for this commit.
       - name: Secret scan to the mailbox
+        if: env.DRY != '1'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
