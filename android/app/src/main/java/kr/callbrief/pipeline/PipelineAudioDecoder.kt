@@ -44,7 +44,7 @@ internal class PipelineAudioDecoder(
             raw++
         }
         plan.verifyCount(raw);assembler?.finish()
-        return PipelineAudioInfo(first.durationMs,vad,index)
+        return PipelineAudioInfo(first.durationMs,vad,index,runCatching { VadStats.Counts.of(plan) }.getOrNull())
     }
 
     /** One pass without silence skipping: raw two-minute chunks as they are decoded (device tests measure the old way with it). */

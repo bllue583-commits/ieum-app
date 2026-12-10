@@ -70,11 +70,11 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
     // S26 (DESIGN_V6 1.1): a 2-minute piece took 223 s cold and 330-470 s hot on 6 threads in the background (111-195 s per
     // audio minute, not the 85 s/min measured in the foreground on 10/30); 8 threads ~3x slower.
     private fun threads()=threadCount ?: threadSource?.invoke() ?: (Runtime.getRuntime().availableProcessors()-1).coerceIn(1,6)
-    private fun segmentsOf(raw:ByteArray):List<CallTranscript.Segment> {
+    private fun segmentsOf(raw:ByteArray,samples:Int):List<CallTranscript.Segment> {
         val output=AndroidWhisperEngine.decodeOutput(raw) // no segments = silence; a malformed segment is dropped alone
         if(output.dropped>0)android.util.Log.w("ieum.stt","dropped ${output.dropped} malformed segment(s) of ${output.dropped+output.segments.length()}")
         val segments=segmentsOf(output)
-        runCatching { pieceStats(SttPieceStats.of(output,segments)) }
+        runCatching { pieceStats(SttPieceStats.of(output,segments,samples*1000L/PipelineAudioMath.TARGET_RATE)) }
         return segments
     }
     override fun transcribe(model:File,pcm:FloatArray,stopped:()->Boolean):List<CallTranscript.Segment> = open(model,stopped).use { it.transcribe(pcm,stopped) }
@@ -85,7 +85,7 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
             private val base by lazy { promptNames?.let { SttPrompt.sentence(it,count=session::countTokens) } ?: prompt }
             override fun transcribe(pcm:FloatArray,stopped:()->Boolean):List<CallTranscript.Segment> {
                 val hint=if(!carryContext) base else SttPrompt.join(SttPrompt.context(previous,count=session::countTokens),base,count=session::countTokens)
-                val out=segmentsOf(session.transcribe(pcm,"ko",deadlineSeconds,hint,decode,stopped))
+                val out=segmentsOf(session.transcribe(pcm,"ko",deadlineSeconds,hint,decode,stopped),pcm.size)
                 if(carryContext) previous=out.joinToString(" ") { it.text.trim() }.trim()
                 return out
             }
@@ -103,22 +103,39 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
 }
 
 /** v3.3 (DESIGN_V4 3.2-1): the numbers of one finished piece. Never its text. */
-internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?) {
+internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?,
+    /** v5.4 B2: the piece's audio (ms), -1 unknown. */
+    val audioMs:Long=-1,
+    /** v5.4 B3-B6: the piece's [SttCounts] (numbers only). */
+    val counts:JSONObject?=null) {
     companion object {
-        fun of(o:kr.callbrief.AndroidWhisperOutput,segments:List<CallTranscript.Segment>)=
-            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings)
+        fun of(o:kr.callbrief.AndroidWhisperOutput,segments:List<CallTranscript.Segment>,audioMs:Long=-1)=
+            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings,audioMs,o.counts)
         /** Running totals under [PhoneStatus.STT_DECODE] for the heartbeat's transcription.decode: {"pieces","segments",
          * "repaired","dropped","uncertainNumbers","timed","encodeMs","decodeMs","batchdMs","promptMs","sampleMs",
-         * "fallbackP","fallbackH","last":{the timings of the last piece}}. Numbers only. */
+         * "fallbackP","fallbackH","last":{the timings of the last piece}}; v5.4: "encodeRuns","encExpect","audioS" (B2) and
+         * "counts" ([SttCounts.add]; the heartbeat spreads it out, [SttCounts.heartbeat]). Numbers only. */
+        /** v5.4 B5: [r]'s removals by kind added to the running totals' "clean" {phrase,repeat,inside}. */
+        fun cleaned(previous:JSONObject?,r:TranscriptClean.Result):JSONObject {
+            val o=previous?.let { JSONObject(it.toString()) } ?: JSONObject()
+            val c=o.optJSONObject("clean") ?: JSONObject().also { o.put("clean",it) }
+            c.put("phrase",c.optLong("phrase",0)+r.phrase).put("repeat",c.optLong("repeat",0)+r.repeat).put("inside",c.optLong("inside",0)+r.inside)
+            return o
+        }
         fun add(previous:JSONObject?,s:SttPieceStats):JSONObject {
             val o=previous?.let { JSONObject(it.toString()) } ?: JSONObject()
             fun plus(k:String,v:Number) { o.put(k,if(v is Long||v is Int) o.optLong(k,0)+v.toLong() else Math.round((o.optDouble(k,0.0).takeIf { it.isFinite() } ?: 0.0)*10+v.toDouble()*10)/10.0) }
             plus("pieces",1);plus("segments",s.segments);plus("repaired",s.repaired);plus("dropped",s.dropped);plus("uncertainNumbers",s.uncertainNumbers)
             s.timings?.let { t ->
                 plus("timed",1)
-                for(k in kr.callbrief.AndroidWhisperEngine.TIMING_KEYS) if(t.has(k)) { if(k.startsWith("fallback")) plus(k,t.getLong(k)) else plus(k,t.getDouble(k)) }
+                for(k in kr.callbrief.AndroidWhisperEngine.TIMING_KEYS) if(t.has(k)) { if(k in kr.callbrief.AndroidWhisperEngine.TIMING_COUNTS) plus(k,t.getLong(k)) else plus(k,t.getDouble(k)) }
                 o.put("last",JSONObject(t.toString()))
+                // v5.4 B2: what the encoder runs are compared with, over the same pieces (those that reported their runs):
+                // ceil(audio s / 30) a piece (whisper.cpp stops a window 100 ms before the end; 0 runs print as 1).
+                if(t.has("encodeRuns") && s.audioMs>=0) plus("encExpect",(s.audioMs+29_999)/30_000)
             }
+            if(s.audioMs>=0) plus("audioS",s.audioMs/1000.0)
+            s.counts?.let { c -> val into=o.optJSONObject("counts") ?: JSONObject().also { o.put("counts",it) };SttCounts.add(into,c) }
             return o
         }
     }
@@ -140,6 +157,10 @@ internal class CallTranscriptionRunner(
     private val speed:(Long)->Unit={},
     /** Segments and sentences that [TranscriptClean] removed from one transcript (added up in the settings). */
     private val cleanedCount:(Int)->Unit={},
+    /** v5.4 B1: what set the silence threshold of a recording whose transcription ended (DONE or no speech), once. */
+    private val speechDone:(VadStats.Counts)->Unit={},
+    /** v5.4 B5: the same removals by kind (phrase, repeat, inside), once per finished transcript. */
+    private val cleanKinds:(TranscriptClean.Result)->Unit={},
     /** True for an old recording (처음 정리) that has to wait for the charger or more battery. */
     private val holdOld:(CallTranscriptionStore.Candidate)->Boolean={false},
     /** The start of the live window while the first pass runs: older recordings are done after newer ones, oldest first. */
@@ -328,13 +349,15 @@ internal class CallTranscriptionRunner(
                 if(decoded.durationMs>0)store.noteLength(c.key,decoded.durationMs)
                 val cleaned=TranscriptClean.clean(segments) // A9: just before saving; the pieces kept in the store stay raw
                 if(cleaned.removed>0)cleanedCount(cleaned.removed)
+                if(cleaned.removed>0)runCatching { cleanKinds(cleaned) }
                 // One line per recognised piece (prompt rule 2); quotes are checked on bare text, so the line ends change nothing there.
                 val text=cleaned.segments.map{it.text.trim()}.filter{it.isNotEmpty()}.joinToString("\n")
                 skipReason(c)?.let { store.finish(c.key,"SKIPPED",it);return@repeat }
-                if(text.isEmpty()){store.finish(c.key,"SKIPPED","NO_SPEECH");return@repeat}
+                if(text.isEmpty()){store.finish(c.key,"SKIPPED","NO_SPEECH");decoded.speech?.let { v -> runCatching { speechDone(v) } };return@repeat}
                 target.onTranscript(CallTranscript(c.key.recordingId,c.key.sourceVersion,c.key.audioSha,c.startedAtMs,decoded.durationMs,
                     counterpart(c.displayName),text,cleaned.segments,model.modelName,model.modelSha256,decoded.vadApplied))
                 store.finish(c.key,"DONE","")
+                decoded.speech?.let { v -> runCatching { speechDone(v) } }
                 if(decoded.durationMs>0)speed((now()-started)*60000/decoded.durationMs)
                 done++
             } catch(e:Stopped) { endStopped(c.key);return Pass("STOPPED",done,failed,pieces) }
@@ -542,6 +565,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     sink={ CallTranscriptSinks.factory?.invoke(applicationContext) ?: CallSinkImpl(applicationContext) },
                     stopped={ isStopped || plugDropStop },
                     cleanedCount={ n -> settings.update{ it.put(PipelineSettingsKeys.TRANSCRIPT_CLEANED,it.optLong(PipelineSettingsKeys.TRANSCRIPT_CLEANED,0)+n) } },
+                    speechDone={ v -> settings.update { VadStats.accumulate(it,v) } },
+                    cleanKinds={ r -> settings.update { o -> o.put(PhoneStatus.STT_DECODE,SttPieceStats.cleaned(runCatching { JSONObject(o.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),r).toString()) } },
                     speed={ ms -> settings.update{ it.put(PipelineSettingsKeys.LAST_MS_PER_AUDIO_MINUTE,ms).put(PipelineSettingsKeys.LAST_TRANSCRIBED_MS,System.currentTimeMillis()) } },
                     // v3.6: old recordings (처음 정리) go only on a plugged-in run; a battery run takes today's calls only (in SQL).
                     holdOld={ false },

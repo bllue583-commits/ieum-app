@@ -186,13 +186,17 @@ internal class CallRecordAnalysisRunner(
             fun request(r:CallRecord,old:Boolean)=db.request(r,old).copy(user=user)
             // Live = the last 7 days (r7-1): one file each, whenever the first pass started; older ones wait for its batches.
             val (old,live)=db.pending().partition { FirstPass.isOld(it.dayMs,s,clock()) }
+            // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted after the pass.
+            val resent=LinkedHashMap<String,Long>()
             for(record in live) {
                 // One transaction for what the phone decides about the record (state, ledger id), sealed once (review data #2);
                 // a record whose state does not change writes nothing. Sending marks it in one more, after the upload.
                 if(!db.inTransaction { due(record).also { go -> if(go) db.ledgerIdFor(record) } }) continue
                 // atMs: the task works in call-time order. A late old recording keeps the old-record marker.
                 store.put(CallInbox.INBOX+"/"+CallInbox.fileName(record.recordId),CallInbox.job(CallInbox.recordKey(record.recordId),request(record,FirstPass.stale(record.dayMs,clock())),clock(),record.dayMs))
+                val before=runCatching { db.sentMs(record.recordId) }.getOrNull() // v5.4 D1: read before it is overwritten
                 db.markSent(record.recordId,clock());sent++;sentNow(record.recordId)
+                if(before!=null) resent[record.recordingId]=before
             }
             val liveFrom=FirstPass.liveFrom(s,clock())
             if(liveFrom!=null) {
@@ -215,7 +219,9 @@ internal class CallRecordAnalysisRunner(
                     if(slots<=0 || (chunk.size<FirstPass.BATCH && bound!=null && !overdue)) break
                     val items=db.inTransaction { chunk.map { r -> db.ledgerIdFor(r);CallInbox.recordKey(r.recordId) to request(r,true) } }
                     store.put(CallInbox.INBOX+"/"+CallInbox.batchName(chunk.first().dayMs,items.map { it.first }),CallInbox.batch(items,clock(),chunk.map { it.dayMs }))
+                    val before=chunk.mapNotNull { r -> runCatching { db.sentMs(r.recordId) }.getOrNull()?.let { r.recordingId to it } } // v5.4 D1
                     db.inTransaction { chunk.forEach { db.markSent(it.recordId,clock()) } };sent++;sentBatches++;chunk.forEach { sentNow(it.recordId) }
+                    resent.putAll(before)
                     val today=kstDay()
                     save { it.put(PipelineSettingsKeys.FIRST_PASS_BATCHES_TODAY,(if(it.optString(PipelineSettingsKeys.FIRST_PASS_BATCH_DAY)==today) it.optInt(PipelineSettingsKeys.FIRST_PASS_BATCHES_TODAY,0) else 0)+1)
                         .put(PipelineSettingsKeys.FIRST_PASS_BATCH_DAY,today) }
@@ -240,6 +246,7 @@ internal class CallRecordAnalysisRunner(
                     clock()-since>=12*3_600_000L -> save { it.put(PipelineSettingsKeys.FIRST_PASS_DONE,true) }
                 }
             }
+            if(resent.isNotEmpty()) runCatching { save { FirstUpload.note(it,resent,clock()) } }
           } finally {
             db.takePrivacyNotes().forEach { (k,n) -> privacyCounts[k]=(privacyCounts[k] ?: 0)+n }
             if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) } } }

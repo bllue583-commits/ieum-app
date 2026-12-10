@@ -1983,7 +1983,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
      * (recordings.first_seen_ms), its text stored (created_ms), the request sent (call_inbox_sent.sent_ms), the result applied
      * (analyzed_ms). Recordings of such calls still waiting for their text (no record yet) come too, with what is known.
      * [textStart]: the recording id to when its text was first begun ([PipelineSettingsKeys.TRACE_TEXT_START]). */
-    fun stageRows(sinceEndMs:Long,textStart:(String)->Long?={ null }):List<Telemetry.Stage> {
+    fun stageRows(sinceEndMs:Long,textStart:(String)->Long?={ null }):List<Telemetry.Stage> = stageRowsById(sinceEndMs,textStart).values.toList()
+    /** [stageRows] by recording id (v5.4 D1: [FirstUpload] keys its map by it). Read only. */
+    fun stageRowsById(sinceEndMs:Long,textStart:(String)->Long?={ null }):Map<String,Telemetry.Stage> {
         val found=hasTable("recordings")
         val out=LinkedHashMap<String,Telemetry.Stage>()
         rows("""SELECT c.recording_id,c.started_ms+c.duration_ms AS end_ms,c.duration_ms,c.created_ms,c.analyzed_ms,c.state,
@@ -2012,7 +2014,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                 out[id]=Telemetry.Stage(end,len,r.long("first_seen_ms"),textStart(id),null,null,null,false)
             }
         }
-        return out.values.toList()
+        return out
     }
     /** `transcription.window14` (SCORECARD item 9): recordings whose call is from [fromMs] on and that entered the transcription
      * queue (not skipped before it, a recording with no speech counts), and how many different ones of them are FAILED now

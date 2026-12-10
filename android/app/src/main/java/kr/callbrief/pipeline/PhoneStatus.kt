@@ -68,6 +68,8 @@ internal object PhoneStatus {
         val bench:JSONObject?=null,val samples:JSONObject?=null,
         /** 확인 요청 (DESIGN_V8 10): `review` ([kr.callbrief.pipeline.review.Review.heartbeat]), counts only; left out while never on. */
         val review:JSONObject?=null,
+        /** v5.4 B1: `vad` ([VadStats]), what set the silence threshold of transcribed recordings; left out before the first. */
+        val vad:JSONObject?=null,
         /** v3.9 r20-2 (DESIGN_V7 6): `feedback{wrong, undone}` ([TaskFeedback.heartbeat]), counts only; zeros when null. */
         val feedback:JSONObject?=null,
         /** v4.1 r22-1: `privacy{keptByName, keptByLink, uploadedUnlinked}` ([privacy]; v5.0 r31-1: keptByTime, heldAmbiguous,
@@ -213,6 +215,7 @@ internal object PhoneStatus {
         i.bench?.let { o.put("bench",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.samples?.let { o.put("samples",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.review?.let { o.put("review",kr.callbrief.pipeline.bench.Bench.safe(it)) }
+        i.vad?.let { o.put("vad",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         o.put("feedback",TaskFeedback.heartbeat(i.feedback?.let { JSONObject().put(TaskFeedback.KEY,it) }))
         o.put("privacy",i.privacy ?: JSONObject.NULL)
         o.put("selfCheck",i.selfCheck ?: JSONObject.NULL)
@@ -415,7 +418,7 @@ internal object PhoneStatus {
             powerLedger = runCatching { PowerText.ledger(s) }.getOrNull(),
             v37 = runCatching { v37(app,s,now) }.onFailure { Log.w(TAG,"v3.7 numbers not read: ${it.javaClass.simpleName}") }.getOrDefault(V37()),
             security = runCatching { security(s) }.getOrNull(),certUnknown = UpdateCert.unknownCount(s),
-            bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),
+            bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),vad = VadStats.heartbeat(s),
             feedback = TaskFeedback.heartbeat(s),privacy = privacy(s),selfCheck = selfCheck(s),
             weather = runCatching { kr.callbrief.pipeline.report.Weather.heartbeat(s,now) }.getOrNull())
     }
@@ -446,8 +449,11 @@ internal object PhoneStatus {
         val starts=jsonOf(s,PipelineSettingsKeys.TRACE_TEXT_START)
         var latency:JSONObject?=null;var trace:org.json.JSONArray?=null;var window:JSONObject?=null
         runCatching { kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app)).let { db ->
-            val rows=db.stageRows(now-LATENCY_DAYS*Telemetry.DAY_MS) { id -> starts?.optLong(id,0)?.takeIf { it>0 } }
+            val byId=db.stageRowsById(now-LATENCY_DAYS*Telemetry.DAY_MS) { id -> starts?.optLong(id,0)?.takeIf { it>0 } }
+            val rows=byId.values.toList()
             latency=JSONObject().put("segments",Telemetry.segments(rows)).put("day",Telemetry.dayLatency(rows,now)).put("over7d",Telemetry.over7d(rows))
+            // v5.4 D1: the first upload of calls sent again (textToUpload above stays, one version beside it).
+            runCatching { val f=FirstUpload.latency(byId.toList(),FirstUpload.firsts(s),now);for(k in f.keys()) latency?.put(k,f.get(k)) }
             trace=Telemetry.trace(rows)
             db.transcriptionWindow(now-14*Telemetry.DAY_MS)?.let { (c,f,p) -> window=Telemetry.window14(c,f,p) }
         } }.onFailure { Log.w(TAG,"stages not read: ${it.javaClass.simpleName}") }
@@ -500,7 +506,19 @@ internal object PhoneStatus {
         val runs=jsonOf(s,PipelineSettingsKeys.TRANSCRIPTION_RUNS)
         val decode=jsonOf(s,STT_DECODE)
         if(o==null && runs==null && decode==null) return null
-        return (o ?: JSONObject()).apply { runs?.let { put("runs",it) };decode?.let { put("decode",it) } }
+        return (o ?: JSONObject()).apply { runs?.let { put("runs",it) };decode?.let { put("decode",runCatching { decodeOut(it) }.getOrDefault(it)) } }
+    }
+    /** v5.4: the running totals of [STT_DECODE] as the heartbeat carries them: "counts" spread into numbers, flagsWould,
+     * numP and clean (with the clean-up kinds kept beside them). Numbers only. */
+    internal fun decodeOut(d:JSONObject):JSONObject {
+        val o=JSONObject(d.toString())
+        val kinds=o.optJSONObject("clean");o.remove("clean")
+        val counts=o.optJSONObject("counts");o.remove("counts")
+        val h=SttCounts.heartbeat(counts ?: JSONObject())
+        val clean=h.getJSONObject("clean")
+        for(k in listOf("phrase","repeat","inside")) clean.put(k,kinds?.optLong(k,0) ?: 0L)
+        for(k in h.keys()) o.put(k,h.get(k))
+        return o
     }
     /** What is actually granted now (r12-2, design 2.2-1): phone state, drawing over apps, the call redirection role, installs. */
     internal fun permissions(app:Context):Permissions? = runCatching {
