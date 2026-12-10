@@ -135,8 +135,9 @@ internal object NumberGuard {
             while(k<native.size && native[k].to<=i) k++
             if(k<native.size && native[k].from<=i) { out+=native[k];i=native[k].to;continue }
             val c=t[i]
-            if(c.isDigit()) {
-                val m=ARABIC_RUN.matchAt(t,i)!!;val end=m.range.last+1
+            if(c in '0'..'9') {
+                val m=ARABIC_RUN.matchAt(t,i) ?: run { i++;null } ?: continue
+                val end=m.range.last+1
                 val lastRun=i+(m.value.indexOfLast { it=='.' || it==',' }+1)
                 val p=if(end<t.length && (t[end] in MULT || t[end] in BIG)) parse(t,lastRun) else null
                 val span=if(p!=null && p.korean && p.end>end) NumberSpan(UNIT,i,p.end) else NumberSpan(ARABIC,i,end)

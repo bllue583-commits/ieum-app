@@ -78,6 +78,8 @@ internal class CallRecordAnalysisRunner(
           // Review L: unpaired calls are counted once they really went up (after markSent).
           val unsentUnlinked=HashSet<String>()
           fun sentNow(id:String) { if(unsentUnlinked.remove(id)) note(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED) }
+          // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted at its end.
+          val resent=LinkedHashMap<String,Long>()
           // Review M1: the exclusion rules kept on the phone, for a number or a name of a file name (exact, PrivacyRules).
           val rules=kr.callbrief.LocalPrivacy.rules(settings())
           val excludedRule:(String?,String?)->Boolean={ name,phone -> if(phone!=null) rules.excluded(phone,phone) else name!=null && rules.excluded(name) }
@@ -186,8 +188,6 @@ internal class CallRecordAnalysisRunner(
             fun request(r:CallRecord,old:Boolean)=db.request(r,old).copy(user=user)
             // Live = the last 7 days (r7-1): one file each, whenever the first pass started; older ones wait for its batches.
             val (old,live)=db.pending().partition { FirstPass.isOld(it.dayMs,s,clock()) }
-            // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted after the pass.
-            val resent=LinkedHashMap<String,Long>()
             for(record in live) {
                 // One transaction for what the phone decides about the record (state, ledger id), sealed once (review data #2);
                 // a record whose state does not change writes nothing. Sending marks it in one more, after the upload.
@@ -246,8 +246,9 @@ internal class CallRecordAnalysisRunner(
                     clock()-since>=12*3_600_000L -> save { it.put(PipelineSettingsKeys.FIRST_PASS_DONE,true) }
                 }
             }
-            if(resent.isNotEmpty()) runCatching { save { FirstUpload.note(it,resent,clock()) } }
           } finally {
+            // v5.4 D1: noted even when the pass broke off after some sends (their sent_ms is already overwritten).
+            if(resent.isNotEmpty()) runCatching { save { FirstUpload.note(it,resent,clock()) } }
             db.takePrivacyNotes().forEach { (k,n) -> privacyCounts[k]=(privacyCounts[k] ?: 0)+n }
             if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) } } }
             if(consent) runCatching { warnIfStalled(db) } // from data on the phone, whatever failed above

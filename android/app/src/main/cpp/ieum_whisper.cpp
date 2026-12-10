@@ -119,7 +119,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_kr_callbrief_AndroidWhisperNative_open(J
 // {temperature_inc (<0: library default 0.2), best_of (<1: default 5), beam_size (<2: greedy as before), suppress_nst (>0.5: on)}.
 // Output (v3.3, 3.2-1): each segment also carries "tokens":[[text,p,t0ms,t1ms],...] (special tokens left out, token-level
 // timestamps on) and the piece carries "timings" (ms and fallback counts of this piece). Old readers ignore both keys.
-// v5.4: segments also carry "nsp" (no-speech probability, -1 if not finite), each token a 5th element (its byte
+// v5.4: segments also carry "nsp" (no-speech probability, %.9g so neighbouring windows stay apart; -1 if not finite), each token a 5th element (its byte
 // length) and timings "encodeRuns" (-1 if the log line was not read). Readers before v5.4 ignore all three.
 extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_transcribeChunk(
         JNIEnv * env, jobject, jlong handle, jfloatArray pcm, jstring language, jint seconds, jstring prompt, jfloatArray options) {
@@ -169,7 +169,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_t
         json += ",\"to\":" + std::to_string(whisper_full_get_segment_t1(h->ctx,i)*10);
         json += "},\"text\":" + quote(whisper_full_get_segment_text(h->ctx,i));
         const float nsp = whisper_full_get_segment_no_speech_prob(h->ctx,i); // v5.4: read by the counts only
-        json += ",\"nsp\":" + (std::isfinite(nsp) ? fixed(nsp,"%.4f") : std::string("-1"));
+        json += ",\"nsp\":" + (std::isfinite(nsp) ? fixed(nsp,"%.9g") : std::string("-1"));
         json += ",\"tokens\":[";
         const int tokens = whisper_full_n_tokens(h->ctx,i); bool first = true;
         for (int j=0; j<tokens; ++j) {

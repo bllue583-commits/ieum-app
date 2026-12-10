@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** v5.4 D1 (design v5.4 2, 3): the first upload time of the calls that were sent again. `call_inbox_sent.sent_ms` keeps
  * its meaning (the last upload: resend decisions, the first pass and the home screen read it), so the first time is kept
- * here, in the settings, only when a call is sent again: {recordId: [first ms, times sent]}. Entries older than
+ * here, in the settings, only when a call is sent again: {recording id: [first ms, times sent]}. Entries older than
  * [KEEP_MS] go and at most [MAX] stay (the settings are encrypted whole at every change). Only the latency numbers read it. */
 internal object FirstUpload {
     const val KEY="firstUpload"
@@ -13,7 +13,7 @@ internal object FirstUpload {
     const val MAX=300
     const val STUCK_MS=86_400_000L
 
-    /** [resent] (record id → its sent_ms before this upload) into the map [s] (in place); old entries pruned at [now]. */
+    /** [resent] (recording id → its sent_ms before this upload) into the map [s] (in place); old entries pruned at [now]. */
     fun note(s:JSONObject,resent:Map<String,Long>,now:Long):JSONObject {
         val m=runCatching { JSONObject(s.optString(KEY,"{}")) }.getOrNull() ?: JSONObject()
         for((id,before) in resent) {
@@ -36,7 +36,8 @@ internal object FirstUpload {
      * [rows], those sent more than once; `stuck24h`: not applied, first upload a day or more before [now]. */
     fun latency(rows:List<Pair<String,Telemetry.Stage>>,firsts:Map<String,Long>,now:Long):JSONObject {
         val live=rows.filter { !it.second.firstPass }
-        fun first(id:String,r:Telemetry.Stage)=firsts[id]?.let { f -> r.uploadMs?.let { minOf(f,it) } ?: f } ?: r.uploadMs
+        // A first time before this version's text was stored belongs to an older version of the recording: not this one's.
+        fun first(id:String,r:Telemetry.Stage)=firsts[id]?.takeIf { f -> r.textEndMs==null || f>=r.textEndMs }?.let { f -> r.uploadMs?.let { minOf(f,it) } ?: f } ?: r.uploadMs
         var over=0;val m=ArrayList<Long>()
         for((id,r) in live) { if(!r.applied) continue
             val a=r.textEndMs ?: continue;val b=first(id,r) ?: continue

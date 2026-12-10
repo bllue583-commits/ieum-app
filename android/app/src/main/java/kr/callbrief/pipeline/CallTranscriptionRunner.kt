@@ -132,7 +132,7 @@ internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:
                 o.put("last",JSONObject(t.toString()))
                 // v5.4 B2: what the encoder runs are compared with, over the same pieces (those that reported their runs):
                 // ceil(audio s / 30) a piece (whisper.cpp stops a window 100 ms before the end; 0 runs print as 1).
-                if(t.has("encodeRuns") && s.audioMs>=0) plus("encExpect",(s.audioMs+29_999)/30_000)
+                if(t.has("encodeRuns") && s.audioMs>=0) plus("encExpect",maxOf(1L,(s.audioMs-100+29_999)/30_000))
             }
             if(s.audioMs>=0) plus("audioS",s.audioMs/1000.0)
             s.counts?.let { c -> val into=o.optJSONObject("counts") ?: JSONObject().also { o.put("counts",it) };SttCounts.add(into,c) }
@@ -159,7 +159,7 @@ internal class CallTranscriptionRunner(
     private val cleanedCount:(Int)->Unit={},
     /** v5.4 B1: what set the silence threshold of a recording whose transcription ended (DONE or no speech), once. */
     private val speechDone:(VadStats.Counts)->Unit={},
-    /** v5.4 B5: the same removals by kind (phrase, repeat, inside), once per finished transcript. */
+    /** v5.4 B5: the same removals by kind (phrase, repeat, inside), once per transcript that ended DONE. */
     private val cleanKinds:(TranscriptClean.Result)->Unit={},
     /** True for an old recording (처음 정리) that has to wait for the charger or more battery. */
     private val holdOld:(CallTranscriptionStore.Candidate)->Boolean={false},
@@ -349,7 +349,6 @@ internal class CallTranscriptionRunner(
                 if(decoded.durationMs>0)store.noteLength(c.key,decoded.durationMs)
                 val cleaned=TranscriptClean.clean(segments) // A9: just before saving; the pieces kept in the store stay raw
                 if(cleaned.removed>0)cleanedCount(cleaned.removed)
-                if(cleaned.removed>0)runCatching { cleanKinds(cleaned) }
                 // One line per recognised piece (prompt rule 2); quotes are checked on bare text, so the line ends change nothing there.
                 val text=cleaned.segments.map{it.text.trim()}.filter{it.isNotEmpty()}.joinToString("\n")
                 skipReason(c)?.let { store.finish(c.key,"SKIPPED",it);return@repeat }
@@ -358,6 +357,7 @@ internal class CallTranscriptionRunner(
                     counterpart(c.displayName),text,cleaned.segments,model.modelName,model.modelSha256,decoded.vadApplied))
                 store.finish(c.key,"DONE","")
                 decoded.speech?.let { v -> runCatching { speechDone(v) } }
+                if(cleaned.removed>0)runCatching { cleanKinds(cleaned) }
                 if(decoded.durationMs>0)speed((now()-started)*60000/decoded.durationMs)
                 done++
             } catch(e:Stopped) { endStopped(c.key);return Pass("STOPPED",done,failed,pieces) }
