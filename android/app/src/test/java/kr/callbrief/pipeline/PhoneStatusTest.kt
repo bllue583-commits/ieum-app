@@ -94,7 +94,7 @@ class PhoneStatusHealthTest {
         assertEquals(0L,none.getLong("lateRuleRows"));assertEquals(0L,none.getLong("lateRuleUnlinked"));assertTrue(none.isNull("lateRuleLast"))
         val s=org.json.JSONObject().put(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS,3L).put(CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED,1L)
             .put(CallRecordStore.PRIVACY_LATE_RULE_LAST,org.json.JSONObject().put("ms",5_000L).put("rows",2L).put("unlinked",1L).put("x","01012345678").toString())
-        val o=PhoneStatus.build(input().copy(privacy=PhoneStatus.privacy(s))).getJSONObject("privacy")
+        val o=PhoneStatus.build(base().copy(privacy=PhoneStatus.privacy(s))).getJSONObject("privacy")
         assertEquals(3L,o.getLong("lateRuleRows"));assertEquals(1L,o.getLong("lateRuleUnlinked"))
         val last=o.getJSONObject("lateRuleLast");assertEquals(5_000L,last.getLong("ms"));assertEquals(2L,last.getLong("rows"));assertFalse(last.has("x"))
     }
