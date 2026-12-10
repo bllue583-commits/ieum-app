@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<!-- v5.5 K1 (docs/OPERATIONS.md "version.json 서명"): makes the value of the environment secret IEUM_MANIFEST_SEED in this
+     browser (crypto.getRandomValues, 32 bytes as 64 hex letters). Nothing is stored or sent: no request can leave this page
+     (CSP default-src 'none', only this inline script by its hash). The value is never shown, only copied. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0RXu+8tEG254uVK4sAaB3FNqpYujDAKcCGstapGlLHU='; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>이음 서명 값 만들기</title>
+<style>
+body { font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
+button { font-size: 1.05rem; padding: .6rem 1.2rem; margin: .4rem .4rem .4rem 0; }
+#shown { font-family: monospace; margin: .8rem 0; min-height: 1.4em; }
+#said { color: #0a6; min-height: 1.4em; }
+</style>
+</head>
+<body>
+<h1>이음 서명 값 만들기</h1>
+<p>[값 만들기]를 누른 뒤 [복사]를 눌러 GitHub 환경 비밀(<code>IEUM_MANIFEST_SEED</code>) 칸에 붙여 넣으세요.</p>
+<p>값은 이 화면에만 잠깐 있고 저장되거나 어디로도 보내지지 않아요. 붙여 넣은 뒤 이 창을 닫으면 됩니다.</p>
+<button id="make" type="button">값 만들기</button>
+<button id="copy" type="button" disabled>복사</button>
+<div id="shown"></div>
+<div id="said" role="status"></div>
+<script>
+(function () {
+  var value = "";
+  var make = document.getElementById("make"), copy = document.getElementById("copy"), shown = document.getElementById("shown"), said = document.getElementById("said");
+  make.addEventListener("click", function () {
+    var b = new Uint8Array(32);
+    crypto.getRandomValues(b);
+    value = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+    shown.textContent = "●".repeat(16) + " (64자, 가려 둠)";
+    copy.disabled = false;
+    said.textContent = "";
+  });
+  copy.addEventListener("click", function () {
+    if (!value) return;
+    navigator.clipboard.writeText(value).then(function () {
+      said.textContent = "복사했어요. GitHub 환경 비밀 칸에 붙여 넣으세요.";
+    }, function () {
+      said.textContent = "복사하지 못했어요. 다시 눌러 주세요.";
+    });
+  });
+  window.addEventListener("pagehide", function () { value = ""; });
+})();
+</script>
+</body>
+</html>
