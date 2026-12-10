@@ -46,6 +46,9 @@ internal interface PipelineAudioSource {
     /** Streams [input] as 16 kHz mono pieces to [sink] while holding about one piece of PCM (never the whole recording).
      * The sink may run Whisper on each piece before the next is decoded. */
     fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink):PipelineAudioInfo
+    /** v5.4 C1: [software] true after a codec failure: a software-only decoder by name, where there is one. Sources without a
+     * choice decode as above. */
+    fun decode(input:PipelineAudioInput,mime:String,software:Boolean,sink:PipelineChunkSink):PipelineAudioInfo = decode(input,mime,sink)
 }
 /** A short recording fully in memory (tests, the settings screen check): (original start ms, samples) pieces. */
 internal class PipelineDecodedAudio(val durationMs:Long, val chunks:List<Pair<Long,FloatArray>>, val vadApplied:Boolean)

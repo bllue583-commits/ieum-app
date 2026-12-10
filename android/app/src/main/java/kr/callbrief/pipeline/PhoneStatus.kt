@@ -502,7 +502,9 @@ internal object PhoneStatus {
     }
     /** r12-8: the queue's numbers from the job ledger plus the day's runs from settings; null when neither could be read. */
     private fun transcription(app:Context,s:JSONObject):JSONObject? {
-        val o=runCatching { CallTranscriptionStore(app).use { it.heartbeat() } }.onFailure { Log.w(TAG,"transcription not read: ${it.javaClass.simpleName}") }.getOrNull()
+        val o=runCatching { CallTranscriptionStore(app).use { st -> st.heartbeat().also { h ->
+            // v5.4 C1: where the decoder failed, and how many of the revived recordings went through.
+            runCatching { CodecFails.heartbeat(s) { ids -> st.finishedOf(ids) } }.getOrNull()?.let { h.put("codecFail",it) } } } }.onFailure { Log.w(TAG,"transcription not read: ${it.javaClass.simpleName}") }.getOrNull()
         val runs=jsonOf(s,PipelineSettingsKeys.TRANSCRIPTION_RUNS)
         val decode=jsonOf(s,STT_DECODE)
         if(o==null && runs==null && decode==null) return null

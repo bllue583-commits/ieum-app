@@ -33,6 +33,8 @@ internal object CallLogReport {
         CallLog.Calls.REJECTED_TYPE -> "거절";else -> "기타" }
     private fun length(sec:Long)="통화 ${sec/60}분 ${sec%60}초"
     /** Record ids may hold a number; the 8 characters are those of the record's mailbox file name (inbox/, results/). */
+    /** v5.4 C1: the recording column of a call whose recording failed to become text. */
+    const val TEXT_FAILED="글자 실패"
     fun shortId(recordId:String?)=recordId?.let { CallInbox.fileName(it).take(8) } ?: "-"
     private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -41,17 +43,21 @@ internal object CallLogReport {
 
     /** The whole file. [device] null: no permission to read the call log. The first line (time made) is left out of [Report.hash]. */
     fun render(now:Long,appVersion:String,device:List<DeviceCall>?,stored:List<CallRecordStore.StoredLog>,personalKeys:Set<String>,
-               full:Boolean,lastFullMs:Long,excluded:(number:String?,name:String?)->Boolean={ _,_ -> false }):Report {
+               full:Boolean,lastFullMs:Long,excluded:(number:String?,name:String?)->Boolean={ _,_ -> false },
+               /** v5.4 C1: call times of the recordings whose text failed, and the day's skipped recordings by reason. */
+               failedAt:List<Long> =emptyList(),skips24h:Map<String,Int>?=null):Report {
         val byId=stored.associateBy { it.logId }
         val calls=(device ?: emptyList()).sortedWith(compareByDescending<DeviceCall> { it.startMs }.thenByDescending { it.id })
         val deviceIds=calls.map { it.id }.toSet()
         fun personal(c:DeviceCall)=c.excluded || c.numberKey?.let { it in personalKeys }==true || byId[c.id]?.business==false
         fun analysis(c:DeviceCall):String { val s=byId[c.id]
             return when { personal(c) -> "개인";s?.recordId==null -> "없음";s.state==CallRecordStore.ANALYZED -> "완료";else -> "대기" } }
+        // v5.4 C1: a recording was found for the call but could not be turned into text (not "no recording").
+        fun textFailed(c:DeviceCall)=failedAt.any { it>=c.startMs-CallTranscriptionStore.LOG_BEFORE_MS && it<=c.startMs+c.durationSec*1000+CallTranscriptionStore.LOG_AFTER_MS }
         fun line(c:DeviceCall):String { val s=byId[c.id]
             return listOf(DAY_TIME.format(Instant.ofEpochMilli(c.startMs)),kind(c.type),length(c.durationSec),
                 if(c.excluded) HIDDEN else c.name?.trim()?.takeIf { it.isNotEmpty() } ?: "-",if(c.excluded) HIDDEN else c.number.ifBlank { "-" },
-                if(s!=null) "O" else "X",if(s?.recordId!=null) "O" else "X",analysis(c),shortId(s?.recordId)).joinToString(" | ") }
+                if(s!=null) "O" else "X",if(s?.recordId!=null) "O" else if(textFailed(c)) TEXT_FAILED else "X",analysis(c),shortId(s?.recordId)).joinToString(" | ") }
         fun storedLine(s:CallRecordStore.StoredLog,excluded:Boolean)=listOf(DAY_TIME.format(Instant.ofEpochMilli(s.startMs)),kind(s.type),length(s.durationMs/1000),
             if(excluded) HIDDEN else s.name ?: "-",if(excluded) HIDDEN else s.numberKey ?: "-","O",if(s.recordId!=null) "O" else "X",
             when { excluded || s.business==false || s.numberKey in personalKeys -> "개인";s.recordId==null -> "없음";s.state==CallRecordStore.ANALYZED -> "완료";else -> "대기" },
@@ -70,6 +76,8 @@ internal object CallLogReport {
         if(device==null) body.append("폰 통화 기록을 읽을 권한이 없어요. 앱 저장 ${stored.size}건만 보여요.\n")
         else body.append("폰 기록 ${calls.size}건, 앱 저장 ${stored.size}건, 빠진 ${missing.size}건, 앱에만 ${appOnly.size}건, 중복 ${doubled.size}건 (10/1 이후)\n")
         body.append("줄 형식: 날짜 시각 | 종류 | 통화 시간 | 전화부 이름 | 번호 | 앱 저장 | 녹음 | 분석 | 기록 id\n")
+        body.append("녹음 칸: O 이어짐, X 녹음 없음, ").append(TEXT_FAILED).append(" 녹음은 있으나 글자로 바꾸지 못함 (").append(failedAt.size).append("건)\n")
+        skips24h?.let { m -> body.append("최근 24시간 건너뛴 녹음: ").append(if(m.isEmpty()) "없음" else m.entries.sortedBy { it.key }.joinToString(", ") { "${it.key} ${it.value}" }).append('\n') }
         fun section(title:String,lines:List<String>) { body.append("\n[").append(title).append("]\n");if(lines.isEmpty()) body.append("(없음)\n") else lines.forEach { body.append(it).append('\n') } }
         if(device!=null) {
             section("빠진 통화 (폰에 있고 앱에 없음)",missing.map(::line))
@@ -112,7 +120,8 @@ internal object CallLogReport {
             val full=calls!=null && fullDue(s.optString(FULL_DAY),now)
             val (stored,personal)=kr.callbrief.IeumApplication.store(app).let { db -> db.callLogRows(FirstPass.FROM_MS) to db.personalNumbers().map { it.first }.toSet() }
             val rules=kr.callbrief.LocalPrivacy.rules(s)
-            val r=render(now,appVersion,calls,stored,personal,full,s.optLong(FULL_MS,0L)) { n,name -> n!=null && rules.excluded(n,n) || name!=null && rules.excluded(name) }
+            val (failedAt,skips)=runCatching { CallTranscriptionStore(app).use { t -> t.failedCallTimes(FirstPass.FROM_MS) to t.skippedSince(now-86_400_000L) } }.getOrNull() ?: (emptyList<Long>() to null)
+            val r=render(now,appVersion,calls,stored,personal,full,s.optLong(FULL_MS,0L),{ n,name -> n!=null && rules.excluded(n,n) || name!=null && rules.excluded(name) },failedAt,skips)
             if(r.hash==s.optString(HASH)) return
             store.replace(PATH,r.text)
             settings.update { it.put(HASH,r.hash).apply { if(r.full) put(FULL_DAY,CallRecordStore.kstDay(now).toString()).put(FULL_MS,now) } }

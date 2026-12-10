@@ -290,8 +290,10 @@ internal class CallTranscriptionRunner(
         }
         pieceWorkMs=0L;workStart=0L
         val decodeBegan=now()
+        // v5.4 C1: after a codec failure (this row's last try, or a revived row) a software decoder is asked for by name.
+        val software=runCatching { store.reason(key)==CODEC }.getOrDefault(false)
         try {
-            val info=audio.decode(input,mime) { index,offset,pcm ->
+            val info=audio.decode(input,mime,software) { index,offset,pcm ->
                 val kept=finished[index]
                 if(kept!=null) segments+=kept
                 else if(pcm.size>=MIN_SPLIT_SAMPLES && (store.splitAsked(key,index) || store.stalls(key,index)>=SPLIT_AFTER_STOPS ||
@@ -369,6 +371,9 @@ internal class CallTranscriptionRunner(
                 if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
                 if(stopped()){endStopped(c.key);return Pass("STOPPED",done,failed,pieces)}
                 val code=e.message?.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))} ?: e.javaClass.simpleName
+                // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
+                // back to the queue and this run ends, so the next hourly run (a new codec, then a software one) tries it again.
+                if(code==CODEC && store.attempts(c.key)<MAX_ATTEMPTS) { store.finish(c.key,"QUEUED",code);return Pass(CODEC_RETRY,done,failed,pieces) }
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
@@ -380,6 +385,9 @@ internal class CallTranscriptionRunner(
 
     companion object {
         const val MAX_ATTEMPTS=3
+        /** v5.4 C1: the failure code of a MediaCodec.CodecException, and the run's end when it sent the recording back. */
+        const val CODEC="CodecException"
+        const val CODEC_RETRY="CODEC_RETRY"
         /** The native run ends by itself after this long (the work limit is 10 minutes; one piece must not outlast it). */
         const val NATIVE_DEADLINE_SECONDS=540
         /** From this many stops on one recording the stopped attempt is no longer refunded, so it ends in FAILED instead of looping. */
@@ -553,11 +561,15 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             GeneralLocalStore(storage).use { local -> CallTranscriptionStore(storage).use { store ->
                 // v3.6 W5: failed rows get their new-build try only while plugged in.
                 if(run.mode==PowerPolicy.Mode.PLUGGED) runCatching { store.requeueFailed() }
+                // v5.4 C1: the recordings a codec error had failed for good in the last 14 days get one more chance, once.
+                runCatching { if(!settings.snapshot().has(CodecFails.REVIVE)) { val t=System.currentTimeMillis()
+                    val ids=store.reviveCodecFailures(t-CodecFails.REVIVE_MS);settings.update { CodecFails.noteRevival(it,ids,t) } } }
                 // v5.0 r31-1 (DESIGN_V8 11-6 H2): a night run takes the next morning report's calls, the shortest first.
                 val window=when(run.mode) { PowerPolicy.Mode.BATTERY -> CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs())
                     PowerPolicy.Mode.NIGHT -> CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(now),store.bytesPerMs(),night=true)
                     PowerPolicy.Mode.PLUGGED -> null }
-                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
+                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } },
+                    codecFail={ f -> val b=runCatching { BatterySnapshot.read(storage) }.getOrNull();settings.update { CodecFails.add(it,f,b?.inCall,b?.isPlugged) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
                         pieceStats={ st -> runCatching { settings.update { s -> s.put(PhoneStatus.STT_DECODE,SttPieceStats.add(runCatching { JSONObject(s.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),st).toString()) } } }),
                     read={ c -> readAudio(local,c) },
                     skipReason={ c -> skipReason(c,settings) },

@@ -85,6 +85,30 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         }
         return n
     }
+    /** v5.4 C1 (design v5.4 10): recordings failed for good by a codec error (reason CodecException, permanent) whose failure
+     * is from [fromMs] on go back to the queue once, attempts 0, their saved pieces kept. The caller keeps a settings mark so
+     * this runs once ([CodecFails.REVIVE]). Returns their recording ids. */
+    fun reviveCodecFailures(fromMs:Long):List<String> = db.transaction {
+        val where="state='FAILED' AND permanent=1 AND reason='CodecException' AND updated_ms>=CAST(? AS INTEGER)"
+        val ids=db.query("SELECT recording_id FROM call_transcription_jobs WHERE $where",fromMs).map { it["recording_id"].toString() }.distinct()
+        if(ids.isNotEmpty()) db.execute("UPDATE call_transcription_jobs SET state='QUEUED',attempts=0,permanent=0,deadline_count=0,updated_ms=?,queued_ms=? WHERE $where",now(),now(),fromMs)
+        ids
+    }
+    /** v5.4 C1: how many of [ids] went through (a transcript, or no speech). */
+    fun finishedOf(ids:List<String>):Int = if(ids.isEmpty()) 0 else
+        db.query("SELECT count(DISTINCT recording_id) AS n FROM call_transcription_jobs WHERE (state='DONE' OR state='SKIPPED' AND reason='NO_SPEECH') AND recording_id IN(${ids.joinToString(",") { "?" }})",*ids.toTypedArray())
+            .single()["n"].let { (it as Number).toInt() }
+    /** v5.4 C1: the reason the row carries now (before a run: why its last try ended). */
+    fun reason(k:Key):String? = db.query("SELECT reason FROM call_transcription_jobs WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)
+        .singleOrNull()?.get("reason")?.toString()
+    /** v5.4 C1 (for the call list file): the call time of each recording whose text failed (FAILED now), from [fromMs] on. */
+    fun failedCallTimes(fromMs:Long):List<Long> = db.query("SELECT coalesce(r.original_started_at_ms,l.filename_time_candidate_ms) AS at FROM call_transcription_jobs j "+
+        "JOIN recordings r ON r.recording_id=j.recording_id LEFT JOIN local_files l ON l.recording_id=j.recording_id "+
+        "WHERE j.state='FAILED' AND coalesce(r.original_started_at_ms,l.filename_time_candidate_ms)>=CAST(? AS INTEGER)",fromMs)
+        .mapNotNull { (it["at"] as? Number)?.toLong() }
+    /** v5.4 C1: recordings skipped since [fromMs] by reason (counts only). */
+    fun skippedSince(fromMs:Long):Map<String,Int> = db.query("SELECT reason,count(*) AS n FROM call_transcription_jobs WHERE state='SKIPPED' AND updated_ms>=CAST(? AS INTEGER) GROUP BY reason",fromMs)
+        .associate { PhoneStatus.code(it["reason"].toString()).ifEmpty { "NONE" } to (it["n"] as Number).toInt() }
     /** v3.6 W5: [requeueFailedOnce] for the running build; called at the start of a plugged-in run. */
     fun requeueFailed()=requeueFailedOnce(buildCode())
     /** Recordings whose text failed (FAILED now): the "글자로 바꾸기" light. */
