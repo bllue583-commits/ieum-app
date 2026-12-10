@@ -367,18 +367,15 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 
 왜: 지금은 우편함 토큰(APK 안에 평문)만 있으면 가짜 업데이트를 올릴 수 있다. v5.5부터 `app/version.json`을 토큰과 무관한 키로 서명해 `app/version.signed.json`(봉투)으로 같이 올리고, 폰은 그 서명을 세다가(관찰) 나중에 스위치가 켜지면 서명된 것만 설치한다. 서명은 release-apk의 `sign` 작업 하나만 하고, 그 작업만 비밀 값을 받는다. 비밀 값은 저장소 비밀이 아니라 **환경 비밀**이라 `feature/lean-calls`에서 도는 작업만 읽는다. `IEUM_SIGNING_SEED_V2`(APK 키 회전용)와는 다른 값이다. 섞지 않는다.
 
-모든 걸음은 PC 브라우저(github.com 로그인)에서 한다. 아이폰 Safari도 되지만 설정 화면이 좁다. 1이 맨 먼저, 2와 3은 순서 상관없음, 4는 Claude가 한다.
+모든 걸음은 PC 한 대의 브라우저(github.com 로그인)에서 한다. 1과 2는 이어서, 3은 Claude가 API로 먼저 해 보고 막히면 사용자가 한다, 4는 Claude가 한다.
 
-1. **무작위 값 만들고 보관하기 (아이폰 "암호" 앱).** 이 값은 대화창·메모·파일 어디에도 적지 않는다.
-   1. 아이폰에서 "암호"(Passwords) 앱 > 오른쪽 아래 **+** > 웹사이트 또는 레이블에 `이음 서명 값 (IEUM_MANIFEST_SEED)`, 사용자 이름에 `ieum`.
-   2. 암호 칸을 누르면 아래에 나오는 **강력한 암호**(20자, `abcdef-ghijkl-mnopqr` 꼴)를 고른다. 32자가 안 되므로 같은 칸 끝에 커서를 두고 **강력한 암호를 한 번 더** 붙인다(또는 다른 새 항목에서 하나 더 만들어 복사해 이어 붙인다). 합쳐서 41자 정도면 된다. 저장.
-   3. 이 항목이 사본이다. iCloud 키체인으로 맥·PC(iCloud for Windows)에서도 보인다. **지우지 않는다**: 이 값을 잃으면 강제가 켜진 뒤 폰이 업데이트를 못 받고, 아내 폰에 손으로 설치해야 한다(아래 "강제가 켜진 뒤 업데이트가 막혔을 때").
-   - "강력한 암호" 제안이 안 보이면: 1Password·Bitwarden 같은 비밀번호 관리자의 생성기로 40자를 만들어 거기에 저장한다. 손으로 지어내지 않는다.
-2. **환경과 환경 비밀.** https://github.com/bllue583-commits/ieum-app/settings/environments > **New environment** > 이름 `release-sign` > **Configure environment**.
+1. **무작위 값 만들기.** https://bllue583-commits.github.io/ieum-app/review/seed.html 을 열어 **[값 만들기]** > **[복사]**. 값은 화면에 보이지 않고, 저장되거나 어디로도 보내지지 않는다(페이지가 바깥으로 요청을 못 하게 막혀 있다). 바로 2-3에 붙여 넣고 이 창을 닫는다. 사본은 두지 않아도 된다: 이 값은 APK 서명 키와 따로라, 잃으면 새 값을 넣고 아내 폰에 한 번 손으로 설치하면 된다(아래 "강제가 켜진 뒤 업데이트가 막혔을 때"). 대화창·메모·파일에 붙여 넣지 않는다.
+2. **환경과 환경 비밀.** https://github.com/bllue583-commits/ieum-app/settings/environments 에 `release-sign`이 이미 있으면 그것을 누른다(update-key 워크플로가 처음 돌 때 GitHub가 제한 없이 저절로 만든다). 없으면 **New environment** > 이름 `release-sign` > **Configure environment**.
    1. **Deployment branches and tags** > "No restriction"을 **Selected branches and tags**로 바꾸고 > **Add deployment branch or tag rule** > Ref type `Branch`, 이름 `feature/lean-calls` > **Add rule**.
    2. "Required reviewers"와 "Wait timer"는 켜지 않는다(켜면 배포가 사람을 기다리며 멈춘다).
-   3. 같은 화면 아래 **Environment secrets** > **Add environment secret** > Name `IEUM_MANIFEST_SEED`, Value에 1의 값을 아이폰 암호 앱에서 복사해 붙여 넣기 > **Add secret**. (PC면 iCloud 암호 확장/앱에서 복사.) 붙여 넣은 뒤 클립보드에 다른 글자를 한 번 복사해 덮어 둔다.
-3. **feature/lean-calls 보호 규칙.** https://github.com/bllue583-commits/ieum-app/settings/rules > **New ruleset** > **New branch ruleset**.
+   3. 같은 화면 아래 **Environment secrets** > **Add environment secret** > Name `IEUM_MANIFEST_SEED`, Value에 1에서 복사한 값을 붙여 넣기(Ctrl+V) > **Add secret**. 붙여 넣은 뒤 아무 글자나 한 번 복사해 클립보드를 덮어 둔다.
+   - 1의 "제한" 설정(Selected branches)이 비밀보다 먼저다. 저절로 만들어진 환경은 제한이 없으니 꼭 바꾼다.
+3. **feature/lean-calls 보호 규칙 (Claude가 API로 먼저 만들어 본다. 막히면 아래대로).** https://github.com/bllue583-commits/ieum-app/settings/rules > **New ruleset** > **New branch ruleset**.
    1. Ruleset Name `lean-calls`, Enforcement status **Active**. **Bypass list는 비워 둔다**(관리자도 직접 push 못 하게).
    2. Target branches > **Add target** > **Include by pattern** > `feature/lean-calls`.
    3. Branch rules에서 켜는 것: **Restrict deletions**, **Require a pull request before merging**(그 아래 Required approvals는 **0**), **Block force pushes**.
@@ -402,7 +399,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - 이 GitHub 계정에 다른 GitHub Pages 사이트를 만들지 않는다(확인 요청·보고 페이지와 같은 주소 공간).
 - 공개 저장소 `docs/` 아래에 스크립트(js)를 더하거나 바꿀 때는 독립 검토를 한 번 거친다.
 - `ops/inbox-config.json`과 `ops/`의 어떤 파일에도 비밀을 넣지 않는다(공개 저장소).
-- 비밀 값 사본은 아이폰 암호 앱 한 곳(1-3). 값을 바꾸면 폰이 강제 중일 때 업데이트가 막힌다. 바꿔야 하면 Claude에 먼저 말한다.
+- `IEUM_MANIFEST_SEED`를 바꾸면 공개 키도 바뀌어 강제 중인 폰은 업데이트를 못 받는다(release-apk가 막아 준다: 키가 바뀐 배포는 `IEUM_UPDATE_KEY_CHANGE=1` 없이 나가지 않는다). 바꿔야 하면 Claude에 먼저 말한다.
 
 ## 6. 문제가 생겼을 때 볼 곳
 
