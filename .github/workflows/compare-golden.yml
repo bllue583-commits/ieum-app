@@ -1,0 +1,57 @@
+# v5.4 (design v5.4 4절 대안): are the golden calls' texts the same in two device-test runs (golden=base, same model)?
+# Run by hand with two run ids. Downloads both runs' device-results and prints, per variant and call, same/different,
+# lengths, cleaned counts and the first differing position. The golden set is the public test audio (tools/audio), not a
+# real call. Nothing is uploaded.
+name: compare-golden
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_a: {description: 'device-test run id (before)', required: true}
+      run_b: {description: 'device-test run id (after)', required: true}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: device-results, run-id: '${{ inputs.run_a }}', github-token: '${{ github.token }}', path: a}
+      - uses: actions/download-artifact@v4
+        with: {name: device-results, run-id: '${{ inputs.run_b }}', github-token: '${{ github.token }}', path: b}
+      - name: Compare
+        run: |
+          python3 - <<'EOF'
+          import glob, hashlib, json, os
+          def texts(root):
+              out = {}
+              for f in glob.glob(os.path.join(root, "**", "*"), recursive=True):
+                  if not os.path.isfile(f): continue
+                  for line in open(f, encoding="utf-8", errors="replace"):
+                      i = line.find("golden_text ")
+                      if i < 0: continue
+                      try: x = json.loads(line[i + len("golden_text "):].strip())
+                      except Exception: continue
+                      out[(x.get("variant"), x.get("id"))] = x
+              return out
+          a, b = texts("a"), texts("b")
+          same = diff = 0
+          for k in sorted(set(a) | set(b), key=str):
+              x, y = a.get(k), b.get(k)
+              if not x or not y:
+                  print(f"{k}: only in {'b' if not x else 'a'}"); diff += 1; continue
+              s, t = x.get("text", ""), y.get("text", "")
+              if s == t:
+                  same += 1; print(f"{k}: SAME len {len(s)} sha {hashlib.sha256(s.encode()).hexdigest()[:8]} cleaned {x.get('cleaned')}/{y.get('cleaned')}")
+              else:
+                  diff += 1
+                  at = next((i for i, (p, q) in enumerate(zip(s, t)) if p != q), min(len(s), len(t)))
+                  print(f"{k}: DIFFERENT len {len(s)} vs {len(t)}, first at {at}, cleaned {x.get('cleaned')}/{y.get('cleaned')}")
+          print(f"same {same}, different {diff}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(f"### golden texts: same {same}, different {diff}\n")
+          if diff or not same: raise SystemExit(1)
+          EOF
