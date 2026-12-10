@@ -92,7 +92,7 @@ WEIGHTED = [
     {"meta": W2("w_3", 0.2, [T("견적서 보내기", "them", due="2026-12-12"), T("자재 반입", due="2026-12-11")]),
      "answer": A2([{"status": "ok"}, {"status": "fixed", "text": "견적서는 목요일까지 보내 주세요"}, {"status": "ok"}],
                   ["ok", "date"], ["현장 방문 3시"])},
-    {"meta": W2("w_4", 0.1 * 0.37, [T("계약금 30만원 송금")]),  # a thinned whole call: pi times the kept share
+    {"meta": W2("w_4", 0.1 * 0.37, [T("계약금 30만원 송금")], pi0=0.1),  # a thinned whole call: pi times the kept share
      "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "fixed", "text": "단단 이엔씨에 오늘 물어볼게요"}], ["owner"])},
     {"meta": {**W2("w_5", 0.05, [T("샘플 5개 발송", "them")]), "schema": "ieum.review.v1", "pi": None},  # v5.2: apart
      "answer": A2([{"status": "ok"}, {"status": "ok"}, {"status": "ok"}], ["ok"])},
@@ -172,6 +172,17 @@ class ReviewParityTest(unittest.TestCase):
         self.assertNotEqual(want["commit"]["commitRecall"], plain["commitRecall"])
         # Plain counts (what was seen) stay whole numbers next to the weighted rates.
         self.assertTrue(all(isinstance(got["commit"][k], int) for k in ("tp", "fp", "fn")))
+
+    def test_the_draw_chance_is_carried_not_weighted(self):
+        hj = load('hajek_parity', HERE / 'hajek.py')
+        outs = {o["id"]: o for o in self.js["weighted"]["outcomes"]}
+        self.assertEqual(outs["w_4"]["pi0"], 0.1)
+        self.assertEqual(hj.drawn_pi(outs["w_4"]), 0.1)
+        self.assertTrue(all("pi0" in o for o in outs.values()))
+        self.assertIsNone(hj.drawn_pi(outs["w_5"]))
+        # The weights stay on pi: changing pi0 alone changes no estimate.
+        bumped = [{**o, "pi0": 0.9} for o in outs.values()]
+        self.assertEqual(hj.aggregate(bumped), hj.aggregate(list(outs.values())))
 
     def test_equal_chances_give_the_plain_numbers(self):
         hj = load('hajek_parity', HERE / 'hajek.py')
