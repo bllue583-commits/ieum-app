@@ -83,7 +83,7 @@ internal class PipelineAudioDecoder(
             var floatPcm=false
             var stream:PipelineAudioStream?=null
             val soft=if(software) runCatching { softwareDecoder(mime) }.getOrNull() else null
-            val made=soft?.let { MediaCodec.createByCodecName(it) } ?: MediaCodec.createDecoderByType(mime)
+            val made=soft?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() } ?: MediaCodec.createDecoderByType(mime)
             codec=made
             isSoftware=runCatching { isSoftwareCodec(made.name) }.getOrDefault(false)
             call("cfg");codec.configure(format,null,null,0)

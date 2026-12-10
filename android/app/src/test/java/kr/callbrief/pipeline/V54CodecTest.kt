@@ -34,7 +34,7 @@ class V54CodecTest:ProtectedTextHostTestBase() {
     private val seqOf=HashMap<String,Int>()
     @Before fun setup() {
         context=RuntimeEnvironment.getApplication()
-        CallTranscriptionStore(context){ clock }.close()
+        CallTranscriptionStore(context,{ clock }).close()
         port().use { p -> p.transaction {
             p.execute("INSERT OR IGNORE INTO board_state(owner_key,revision) VALUES(?,0)",GeneralLocalStore.OWNER)
             p.execute("INSERT OR IGNORE INTO folder_grants VALUES('g1',?,'content://generated/tree',1,1,1)",GeneralLocalStore.OWNER);null } }
@@ -113,7 +113,7 @@ class V54CodecTest:ProtectedTextHostTestBase() {
             assertEquals(listOf("recent"),s.reviveCodecFailures(clock-CodecFails.REVIVE_MS))
             assertEquals("QUEUED" to ("CodecException" to 0),state(s,"recent"))
             assertEquals("FAILED",state(s,"old").first);assertEquals("FAILED",state(s,"stalled").first)
-            assertEquals("CodecException",s.reason(key("recent")))
+            assertEquals(setOf(key("recent")),s.codecQueued())
         }
         // The settings mark makes it once; the heartbeat says how many and how many went through. Numbers only.
         val st=CodecFails.noteRevival(JSONObject(),listOf("recent"),clock)

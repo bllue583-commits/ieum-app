@@ -91,24 +91,30 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     fun reviveCodecFailures(fromMs:Long):List<String> = db.transaction {
         val where="state='FAILED' AND permanent=1 AND reason='CodecException' AND updated_ms>=CAST(? AS INTEGER)"
         val ids=db.query("SELECT recording_id FROM call_transcription_jobs WHERE $where",fromMs).map { it["recording_id"].toString() }.distinct()
-        if(ids.isNotEmpty()) db.execute("UPDATE call_transcription_jobs SET state='QUEUED',attempts=0,permanent=0,deadline_count=0,updated_ms=?,queued_ms=? WHERE $where",now(),now(),fromMs)
+        if(ids.isNotEmpty()) {
+            // As a build's revival does: the stop counts start again; a halving mark whose halves are saved stays.
+            for(t in listOf("call_transcription_stalls","call_transcription_splits"))
+                db.execute("DELETE FROM $t WHERE EXISTS(SELECT 1 FROM call_transcription_jobs WHERE call_transcription_jobs.recording_id=$t.recording_id AND call_transcription_jobs.source_version=$t.source_version AND call_transcription_jobs.audio_sha=$t.audio_sha AND $where)"+
+                    (if(t=="call_transcription_splits") " AND NOT EXISTS(SELECT 1 FROM call_transcription_parts p WHERE p.recording_id=$t.recording_id AND p.source_version=$t.source_version AND p.audio_sha=$t.audio_sha AND p.chunk IN(-(2*$t.chunk+1),-(2*$t.chunk+2)))" else ""),fromMs)
+            db.execute("UPDATE call_transcription_jobs SET state='QUEUED',attempts=0,permanent=0,deadline_count=0,updated_ms=?,queued_ms=? WHERE $where",now(),now(),fromMs)
+        }
         ids
     }
     /** v5.4 C1: how many of [ids] went through (a transcript, or no speech). */
     fun finishedOf(ids:List<String>):Int = if(ids.isEmpty()) 0 else
         db.query("SELECT count(DISTINCT recording_id) AS n FROM call_transcription_jobs WHERE (state='DONE' OR state='SKIPPED' AND reason='NO_SPEECH') AND recording_id IN(${ids.joinToString(",") { "?" }})",*ids.toTypedArray())
             .single()["n"].let { (it as Number).toInt() }
-    /** v5.4 C1: the reason the row carries now (before a run: why its last try ended). */
-    fun reason(k:Key):String? = db.query("SELECT reason FROM call_transcription_jobs WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)
-        .singleOrNull()?.get("reason")?.toString()
+    /** v5.4 C1: rows waiting after a codec error (read before the offer pass, which resets a queued row's reason). */
+    fun codecQueued():Set<Key> = db.query("SELECT recording_id,source_version,audio_sha FROM call_transcription_jobs WHERE state='QUEUED' AND reason='CodecException'")
+        .map { Key(it["recording_id"].toString(),(it["source_version"] as Number).toLong(),it["audio_sha"].toString()) }.toSet()
     /** v5.4 C1 (for the call list file): the call time of each recording whose text failed (FAILED now), from [fromMs] on. */
-    fun failedCallTimes(fromMs:Long):List<Long> = db.query("SELECT coalesce(r.original_started_at_ms,l.filename_time_candidate_ms) AS at FROM call_transcription_jobs j "+
+    fun failedCallTimes(fromMs:Long):List<Long> = db.query("SELECT DISTINCT j.recording_id,coalesce(r.original_started_at_ms,l.filename_time_candidate_ms) AS at FROM call_transcription_jobs j "+
         "JOIN recordings r ON r.recording_id=j.recording_id LEFT JOIN local_files l ON l.recording_id=j.recording_id "+
         "WHERE j.state='FAILED' AND coalesce(r.original_started_at_ms,l.filename_time_candidate_ms)>=CAST(? AS INTEGER)",fromMs)
         .mapNotNull { (it["at"] as? Number)?.toLong() }
     /** v5.4 C1: recordings skipped since [fromMs] by reason (counts only). */
     fun skippedSince(fromMs:Long):Map<String,Int> = db.query("SELECT reason,count(*) AS n FROM call_transcription_jobs WHERE state='SKIPPED' AND updated_ms>=CAST(? AS INTEGER) GROUP BY reason",fromMs)
-        .associate { PhoneStatus.code(it["reason"].toString()).ifEmpty { "NONE" } to (it["n"] as Number).toInt() }
+        .groupingBy { PhoneStatus.code(it["reason"].toString()).ifEmpty { "NONE" } }.fold(0) { a,r -> a+(r["n"] as Number).toInt() }
     /** v3.6 W5: [requeueFailedOnce] for the running build; called at the start of a plugged-in run. */
     fun requeueFailed()=requeueFailedOnce(buildCode())
     /** Recordings whose text failed (FAILED now): the "글자로 바꾸기" light. */

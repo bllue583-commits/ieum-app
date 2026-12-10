@@ -232,6 +232,8 @@ internal class CallTranscriptionRunner(
     /** v3.7 (T3): work ms of the pieces of the recording being decoded, and the start of the piece under way (0: none). */
     private var pieceWorkMs=0L
     private var workStart=0L
+    /** v5.4 C1: rows waiting after a codec error, read at the start of [run] (the offer pass resets their reason). */
+    private var codecKeys:Set<CallTranscriptionStore.Key> = emptySet()
     private fun closeShared() { runCatching { shared?.close() };shared=null }
 
     /** One recording through the model. F6: pieces come one at a time from the decoder and each is transcribed before the
@@ -291,7 +293,7 @@ internal class CallTranscriptionRunner(
         pieceWorkMs=0L;workStart=0L
         val decodeBegan=now()
         // v5.4 C1: after a codec failure (this row's last try, or a revived row) a software decoder is asked for by name.
-        val software=runCatching { store.reason(key)==CODEC }.getOrDefault(false)
+        val software=key in codecKeys
         try {
             val info=audio.decode(input,mime,software) { index,offset,pcm ->
                 val kept=finished[index]
@@ -325,6 +327,8 @@ internal class CallTranscriptionRunner(
     fun run(maxJobs:Int=10):Pass = try { runJobs(maxJobs) } finally { closeShared() }
     private fun runJobs(maxJobs:Int):Pass {
         store.recoverRunning(MAX_ATTEMPTS);store.skipSuperseded()
+        codecKeys=runCatching { store.codecQueued() }.getOrDefault(emptySet())
+        val codecBack=HashSet<CallTranscriptionStore.Key>() // v5.4 C1: sent back in this run, not tried again in it
         store.offerAll(store.candidates(),skipReason,stopped) // one transaction for the whole list (r7-1)
         if(stopped())return Pass(if(yieldStop()) "YIELD" else "STOPPED",0,0)
         val target=sink() ?: return Pass("NO_SINK",0,0)
@@ -340,6 +344,8 @@ internal class CallTranscriptionRunner(
             if(taken>0 && !keepGoing())return Pass("YIELD",done,failed,pieces)
             val job=store.nextQueued(oldBefore(),battery) ?: return Pass("IDLE",done,failed,pieces)
             val c=job.candidate
+            // v5.4 C1: the row a codec error sent back comes first again: the run ends here and the next one (a new codec) takes it.
+            if(c.key in codecBack) return Pass(CODEC_RETRY,done,failed,pieces)
             if(holdOld(c))return Pass("WAIT_POWER",done,failed) // new ones come first: everything after this is old too
             if(!store.claim(c.key))return@repeat
             lastStopHarmless=false;laterInRun=taken++>0
@@ -372,8 +378,9 @@ internal class CallTranscriptionRunner(
                 if(stopped()){endStopped(c.key);return Pass("STOPPED",done,failed,pieces)}
                 val code=e.message?.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))} ?: e.javaClass.simpleName
                 // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
-                // back to the queue and this run ends, so the next hourly run (a new codec, then a software one) tries it again.
-                if(code==CODEC && store.attempts(c.key)<MAX_ATTEMPTS) { store.finish(c.key,"QUEUED",code);return Pass(CODEC_RETRY,done,failed,pieces) }
+                // back to the queue, not tried again in this run (the next hourly run: a new codec, then a software one); the
+                // rest of the queue goes on.
+                if(codecError(e,code) && store.attempts(c.key)<MAX_ATTEMPTS) { store.finish(c.key,"QUEUED",CODEC);codecBack+=c.key;return@repeat }
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
@@ -388,6 +395,7 @@ internal class CallTranscriptionRunner(
         /** v5.4 C1: the failure code of a MediaCodec.CodecException, and the run's end when it sent the recording back. */
         const val CODEC="CodecException"
         const val CODEC_RETRY="CODEC_RETRY"
+        fun codecError(e:Throwable,code:String)=code==CODEC || generateSequence(e) { it.cause }.take(5).any { it is android.media.MediaCodec.CodecException }
         /** The native run ends by itself after this long (the work limit is 10 minutes; one piece must not outlast it). */
         const val NATIVE_DEADLINE_SECONDS=540
         /** From this many stops on one recording the stopped attempt is no longer refunded, so it ends in FAILED instead of looping. */

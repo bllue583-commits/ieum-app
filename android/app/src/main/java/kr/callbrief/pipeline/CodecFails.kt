@@ -31,7 +31,7 @@ internal object CodecFails {
         inc(null,"n")
         inc("stage",if(f.stage in STAGES) f.stage else "other")
         inc("pass","p${f.pass.coerceIn(0,2)}")
-        val pos=o.optJSONArray("pos") ?: JSONArray().also { a -> repeat(11) { a.put(0) };o.put("pos",it) }
+        val pos=o.optJSONArray("pos") ?: JSONArray().also { a -> repeat(11) { a.put(0) };o.put("pos",a) }
         val i=if(f.posTenth in 0..9) f.posTenth else 10 // the 11th: unknown
         pos.put(i,pos.optLong(i,0)+1)
         inc("gap",gapBucket(f.gapMs));inc("chunks",chunkBucket(f.chunks));inc("code",codeKey(f.code))

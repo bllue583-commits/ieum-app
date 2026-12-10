@@ -32,9 +32,9 @@ internal object CallLogReport {
     fun kind(type:Int)=when(type) { CallLog.Calls.INCOMING_TYPE -> "받은";CallLog.Calls.OUTGOING_TYPE -> "건";CallLog.Calls.MISSED_TYPE -> "부재중"
         CallLog.Calls.REJECTED_TYPE -> "거절";else -> "기타" }
     private fun length(sec:Long)="통화 ${sec/60}분 ${sec%60}초"
-    /** Record ids may hold a number; the 8 characters are those of the record's mailbox file name (inbox/, results/). */
     /** v5.4 C1: the recording column of a call whose recording failed to become text. */
     const val TEXT_FAILED="글자 실패"
+    /** Record ids may hold a number; the 8 characters are those of the record's mailbox file name (inbox/, results/). */
     fun shortId(recordId:String?)=recordId?.let { CallInbox.fileName(it).take(8) } ?: "-"
     private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -53,7 +53,7 @@ internal object CallLogReport {
         fun analysis(c:DeviceCall):String { val s=byId[c.id]
             return when { personal(c) -> "개인";s?.recordId==null -> "없음";s.state==CallRecordStore.ANALYZED -> "완료";else -> "대기" } }
         // v5.4 C1: a recording was found for the call but could not be turned into text (not "no recording").
-        fun textFailed(c:DeviceCall)=failedAt.any { it>=c.startMs-CallTranscriptionStore.LOG_BEFORE_MS && it<=c.startMs+c.durationSec*1000+CallTranscriptionStore.LOG_AFTER_MS }
+        fun textFailed(c:DeviceCall)=failedAt.any { FirstPass.inWindow(it,c.startMs) } // the pairing window of recordings and calls
         fun line(c:DeviceCall):String { val s=byId[c.id]
             return listOf(DAY_TIME.format(Instant.ofEpochMilli(c.startMs)),kind(c.type),length(c.durationSec),
                 if(c.excluded) HIDDEN else c.name?.trim()?.takeIf { it.isNotEmpty() } ?: "-",if(c.excluded) HIDDEN else c.number.ifBlank { "-" },
