@@ -4,7 +4,11 @@
 # real call. Nothing is uploaded.
 name: compare-golden
 
+# A dispatch-only workflow that is not on main cannot be started (404), so it also runs when this file is pushed, with the
+# default run ids below (12/10: #11 branch 48442146433 vs v5.4 branch 48442143243).
 on:
+  push:
+    paths: ['.github/workflows/compare-golden.yml']
   workflow_dispatch:
     inputs:
       run_a: {description: 'device-test run id (before)', required: true}
@@ -20,9 +24,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
-        with: {name: device-results, run-id: '${{ inputs.run_a }}', github-token: '${{ github.token }}', path: a}
+        with: {name: device-results, run-id: "${{ inputs.run_a || '48442146433' }}", github-token: '${{ github.token }}', path: a}
       - uses: actions/download-artifact@v4
-        with: {name: device-results, run-id: '${{ inputs.run_b }}', github-token: '${{ github.token }}', path: b}
+        with: {name: device-results, run-id: "${{ inputs.run_b || '48442143243' }}", github-token: '${{ github.token }}', path: b}
       - name: Compare
         run: |
           python3 - <<'EOF'
