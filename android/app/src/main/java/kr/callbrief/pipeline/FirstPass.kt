@@ -276,6 +276,15 @@ internal object FirstPass {
 
     /** The phone's call log since [FROM_MS], every kind (missed, rejected, unanswered, answered); numbers the user's
      * exclusion rule keeps off are marked [LogEntry.excluded]. Stays on the phone. */
+    /** v5.4 (E9): the one test of a call-log entry against the user's exclusion rules: its number, or its phone-book name.
+     * The phone's list ([readCallLog]) and the stored call log ([CallRecordStore.reconcileCallLog]) both use it. */
+    fun excludedBy(rules:kr.callbrief.core.PrivacyRules):(number:String?,name:String?)->Boolean =
+        { number,name -> number!=null && number.isNotBlank() && rules.excluded(number,number) || name!=null && rules.excluded(name) }
+    /** [readCallLog] with [excludedBy]. */
+    fun readCallLog(context:Context,rules:kr.callbrief.core.PrivacyRules):List<LogEntry> {
+        val rule=excludedBy(rules)
+        return readCallLog(context,{ name -> rule(null,name) }) { n -> rule(n,null) }
+    }
     fun readCallLog(context:Context,excludedName:(String)->Boolean={ false },excluded:(String)->Boolean):List<LogEntry> {
         if(context.checkSelfPermission(Manifest.permission.READ_CALL_LOG)!=PackageManager.PERMISSION_GRANTED) return emptyList()
         val out=mutableListOf<LogEntry>()
@@ -294,7 +303,6 @@ internal object FirstPass {
     }
     /** [readCallLog] with the exclusion rules saved on this phone. */
     fun readCallLog(context:Context,settings:JSONObject):List<LogEntry> {
-        val rules=kr.callbrief.LocalPrivacy.rules(settings)
-        return readCallLog(context,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) }
+        return readCallLog(context,kr.callbrief.LocalPrivacy.rules(settings))
     }
 }

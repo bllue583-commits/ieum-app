@@ -181,6 +181,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
          * sent then). */
         const val PRIVACY_N_KEPT_BY_TIME="privacyKeptByTime";const val PRIVACY_N_HELD_AMBIGUOUS="privacyHeldAmbiguous"
         const val PRIVACY_N_TIME_CHECK_FAILED="privacyTimeCheckFailed"
+        /** v5.4 (E9): stored call-log entries the phone no longer lists, removed because a rule added later excludes them, and
+         * the recordings unlinked by it; [PRIVACY_LATE_RULE_LAST] the last pass that removed any ({ms, rows, unlinked}). */
+        const val PRIVACY_N_LATE_RULE_ROWS="privacyLateRuleRows";const val PRIVACY_N_LATE_RULE_UNLINKED="privacyLateRuleUnlinked"
+        const val PRIVACY_LATE_RULE_LAST="privacyLateRuleLast"
         /** v5.0 r31-1 (11-6 L11): a recording this much longer than the excluded entry near it is not forgotten but held. */
         const val TIME_LONGER_MS=120_000L
         /** v5.0 r31-1 (DESIGN_V8 11-3): what the time alone says of a call recording without its entry. */
@@ -1418,9 +1422,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     // ---- 처음 정리 -------------------------------------------------------------------------------------------------
     /** Stores the call log and ties each recorded call to its entry. A call known only by a phone-book name gets
      * the entry's number as its key, so it reaches the same person as calls named by number. */
-    fun reconcileCallLog(log:List<FirstPass.LogEntry>):TimeCheck {
+    fun reconcileCallLog(log:List<FirstPass.LogEntry>,
+                         /** v5.4 (E9): [FirstPass.excludedBy] for the stored entries the phone no longer lists (null: left alone). */
+                         storedExcluded:((number:String?,name:String?)->Boolean)?=null):TimeCheck {
         var stats:FirstPass.MatchStats?=null
-        val (open,pairedExcluded)=reconcileInTransaction(log) { stats=it }
+        val (open,pairedExcluded)=reconcileInTransaction(log,storedExcluded) { stats=it }
         // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2): the time check in a transaction of its own, so its failure keeps the pairing
         // and the forgotten excluded calls above (a nested transaction that throws rolls the outer one back); a failed check
         // tells the hourly pass to send no call without its entry this time.
@@ -1434,13 +1440,17 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** v5.0 r31-1 (11-6 H2, M3, M4): whether this pass's time check ran through, and the excluded entries paired this pass
      * (their calls are forgotten; they are no candidates for another recording). */
     data class TimeCheck(val ok:Boolean,val pairedExcluded:Set<Long>)
-    private fun reconcileInTransaction(log:List<FirstPass.LogEntry>,onStats:(FirstPass.MatchStats)->Unit):Pair<List<MatchRecord>,Set<Long>> =port.transaction {
+    private fun reconcileInTransaction(log:List<FirstPass.LogEntry>,storedExcluded:((String?,String?)->Boolean)?,onStats:(FirstPass.MatchStats)->Unit):Pair<List<MatchRecord>,Set<Long>> =port.transaction {
         // Every call since 10/1 is kept (missed, rejected, unrecorded, numbers found personal); only the user's own
         // exclusion rule keeps an entry out, and one stored before the rule was added goes now.
         for(e in log) {
             if(e.excluded) { port.execute("DELETE FROM call_record_log WHERE log_id=?",e.id);port.execute("DELETE FROM call_log WHERE log_id=?",e.id) }
             else port.execute("INSERT OR REPLACE INTO call_log VALUES(?,?,?,?,?,?)",e.id,e.numberKey,e.name,e.startMs,e.durationMs,e.type)
         }
+        // v5.4 (E9): the phone keeps only its newest calls (a Galaxy 2000) and drops the oldest; the app keeps them. A rule
+        // added after an entry left the phone is held against the stored entry here, by the same test ([FirstPass.excludedBy]).
+        // Its link goes too, so the recording is unlinked and meets the send gate as above. A rule that fails: nothing goes.
+        val lateKeys=removeLateExcluded(log,storedExcluded)
         // r12-7 (DESIGN_V4 2-2): the time held against the log is the recording's own (the recorder's file name), not what the
         // record kept: COALESCE(original_started_at_ms, filename_time_candidate_ms, modified_at_ms), the record's started_ms
         // only where the recording row is gone. A record without a start time gets it here too. Every record not yet tied
@@ -1461,7 +1471,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         for(m in open) { val r=m.r;if(r.recordId in paired) continue
             val key=r.counterpartKey ?: continue;if(isContact(key)) continue
             val numbers=names.filter { (n,_) -> NameKey.sameName(n,r.counterpart ?: key) }.map { it.second }.distinct()
-            if(numbers.size!=1 || numbers[0] in excludedKeys(log)) continue
+            if(numbers.size!=1 || numbers[0] in excludedKeys(log) || numbers[0] in lateKeys) continue
             // v4.1 r22 review H2: a personal number only by exactly the same name ("대표님" is not "김대표"): with it the call
             // is kept as personal and its words wiped, so a name inside another must not give it.
             if(isPersonal(numbers[0]) && names.none { (n,k) -> k==numbers[0] && samePrivacyName(n,r.counterpart ?: key) }) continue
@@ -1528,7 +1538,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
      * hourly pass takes them ([takePrivacyNotes]) and adds them to the settings with its own (one writer of the counters). */
     private val privacyNotes=HashMap<String,Long>()
     fun takePrivacyNotes():Map<String,Long> =synchronized(privacyNotes) { HashMap(privacyNotes).also { privacyNotes.clear() } }
-    private fun privacyNote(key:String) { synchronized(privacyNotes) { privacyNotes[key]=(privacyNotes[key] ?: 0)+1 } }
+    private fun privacyNote(key:String,n:Long=1) { synchronized(privacyNotes) { privacyNotes[key]=(privacyNotes[key] ?: 0)+n } }
     /** v4.1 r22-1 (design E9): a call without its call-log entry whose file name's person is a personal number: the number
      * in the file name, or the alias's number found on the phone — an earlier call of the same alias tied to its entry,
      * an entry of that name in the usual window of this call ([FirstPass.inWindow]), the stored call log's or the people's
@@ -1602,6 +1612,23 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private fun linkedSince(fromMs:Long):Int=(rows("SELECT COUNT(*) AS n FROM call_record_log x JOIN call_log l ON l.log_id=x.log_id WHERE l.start_ms>=CAST(? AS INTEGER)",fromMs)
         .single().long("n") ?: 0).toInt()
     private fun excludedKeys(log:List<FirstPass.LogEntry>):Set<String> =log.filter { it.excluded }.mapNotNull { it.numberKey }.toSet()
+    /** v5.4 (E9): removes the stored entries the phone no longer lists that [rule] now excludes, with their links; returns
+     * their numbers (excluded like [excludedKeys]). Counted for the heartbeat's `privacy` ([PRIVACY_N_LATE_RULE_ROWS],
+     * [PRIVACY_N_LATE_RULE_UNLINKED]). The rule is tested on every row first: one that throws removes nothing. */
+    private fun removeLateExcluded(log:List<FirstPass.LogEntry>,rule:((String?,String?)->Boolean)?):Set<String> {
+        if(rule==null) return emptySet()
+        val onPhone=log.mapTo(HashSet()) { it.id }
+        val hit=runCatching { rows("SELECT log_id,number_key,name FROM call_log").filter { r -> r.long("log_id")!! !in onPhone && rule(r.str("number_key"),r.str("name")) }
+            .map { r -> r.long("log_id")!! to r.str("number_key") } }.getOrNull() ?: return emptySet()
+        if(hit.isEmpty()) return emptySet()
+        var unlinked=0
+        for((id,_) in hit) {
+            unlinked+=rows("SELECT COUNT(*) AS n FROM call_record_log WHERE log_id=?",id).single().long("n")?.toInt() ?: 0
+            port.execute("DELETE FROM call_record_log WHERE log_id=?",id);port.execute("DELETE FROM call_log WHERE log_id=?",id)
+        }
+        privacyNote(PRIVACY_N_LATE_RULE_ROWS,hit.size.toLong());if(unlinked>0) privacyNote(PRIVACY_N_LATE_RULE_UNLINKED,unlinked.toLong())
+        return hit.mapNotNull { it.second }.toSet()
+    }
     /** Time of the oldest recording before [old] (the start of the live window) still waiting for its transcript, or null
      * when none is left. Old records earlier than this are complete and can go to the task in time order. Skipped rows,
      * recordings before 10/1 ([FirstPass.FROM_MS]) and ones with no known time never count (r7-1): one such row held

@@ -238,4 +238,65 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
         val inbox=run(s,emptyList())
         assertEquals(0,sentJobs(inbox));CallRecordStore(context){ now }.use { assertNull(it.record(rid("x"))) }
     }
+
+    // ---- v5.4 (E9): a rule added after the phone dropped the entry ------------------------------------------------------
+    private val day=86_400_000L
+    private fun phoneRule(number:String)=kr.callbrief.core.PrivacyRules(setOf(kr.callbrief.core.PrivacyRules.hash(number)),emptyList())
+    private fun aliasRule(name:String)=kr.callbrief.core.PrivacyRules.normalizeAlias(name).let { a ->
+        kr.callbrief.core.PrivacyRules(emptySet(),listOf(kr.callbrief.core.ExcludedAlias(kr.callbrief.core.PrivacyRules.hash(a),a.length))) }
+    private fun stored(db:CallRecordStore)=db.callLogRows(FirstPass.FROM_MS).map { it.logId }.toSet()
+
+    @Test fun aRuleAddedAfterThePhoneDroppedTheEntryRemovesTheStoredEntryAndItsLink() {
+        val at=now-40*day
+        seed("x",file("010-2000-9003",at),3*min)
+        CallRecordStore(context){ now }.use { db ->
+            db.reconcileCallLog(listOf(entry(1,family,"우리집",at,3*min),entry(2,work,"현장",at-day,2*min)))
+            assertTrue(db.linked(rid("x")));assertEquals(setOf(1L,2L),stored(db))
+            db.takePrivacyNotes()
+            // The phone now lists only a newer call; the user excludes the family number.
+            val rules=phoneRule(family)
+            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),FirstPass.excludedBy(rules))
+            assertEquals("the excluded entry goes, the other dropped one stays",setOf(2L,3L),stored(db))
+            assertFalse(db.linked(rid("x")))
+            // Unlinked, the recording meets the send gate: the same rule forgets it.
+            val gate:(String?,String?)->Boolean={ name,phone -> if(phone!=null) rules.excluded(phone,phone) else name!=null && rules.excluded(name) }
+            assertTrue(db.forgetIfExcluded(db.record(rid("x"))!!,gate));assertNull(db.record(rid("x")))
+            assertEquals(mapOf(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS to 1L,CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED to 1L),
+                db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") })
+            // Nothing left to remove: no count on the next pass.
+            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),FirstPass.excludedBy(rules))
+            assertTrue(db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") }.isEmpty())
+        }
+    }
+
+    @Test fun aNumberOfADroppedEntryExcludedByNameIsNotGivenByThePhoneBook() {
+        // Two old calls of one number under two names; the phone lists neither now. The first name is excluded later.
+        val log=listOf(entry(1,friend,"우리집",now-40*day,2*min),entry(2,friend,"박반장",now-39*day,2*min))
+        CallRecordStore(context){ now }.use { it.reconcileCallLog(log) }
+        seed("p",file("박반장",now-3*3_600_000L),2*min)
+        CallRecordStore(context){ now }.use { db ->
+            db.reconcileCallLog(listOf(entry(3,work,null,now-10*3_600_000L,min)),FirstPass.excludedBy(aliasRule("우리집")))
+            assertEquals(setOf(2L,3L),stored(db))
+            assertNotEquals("the phone-book name must not give the excluded entry's number",friend,db.record(rid("p"))!!.counterpartKey)
+        }
+        // Without the rule the same stored name does give it (what the line above holds back).
+        seed("q",file("박반장",now-2*3_600_000L),2*min)
+        CallRecordStore(context){ now }.use { db ->
+            db.reconcileCallLog(listOf(entry(3,work,null,now-10*3_600_000L,min)))
+            assertEquals(friend,db.record(rid("q"))!!.counterpartKey)
+        }
+    }
+
+    @Test fun aRuleThatFailsRemovesNothing() {
+        CallRecordStore(context){ now }.use { db ->
+            db.reconcileCallLog(listOf(entry(1,family,"우리집",now-40*day,2*min),entry(2,work,"현장",now-39*day,2*min)))
+            db.takePrivacyNotes()
+            var calls=0
+            db.reconcileCallLog(emptyList()) { n,_ -> if(++calls==2) error("rules unreadable") else n==family }
+            assertEquals(setOf(1L,2L),stored(db))
+            assertTrue(db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") }.isEmpty())
+            // No rule given (not read): left alone too.
+            db.reconcileCallLog(emptyList(),null);assertEquals(setOf(1L,2L),stored(db))
+        }
+    }
 }

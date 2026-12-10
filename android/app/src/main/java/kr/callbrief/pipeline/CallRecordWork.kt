@@ -21,8 +21,7 @@ internal class CallRecordAnalysisRunner(
     /** The inbox of the scheduled Claude task; without it (a build with no token) nothing is sent. */
     private val inbox:CallInboxStore?=CallInboxConfig.store(),
     private val save:((JSONObject)->Unit)->Unit={ edit -> runCatching { SecureSettings(context).update { edit(it) } } },
-    private val callLog:()->List<FirstPass.LogEntry> ={ val rules=kr.callbrief.LocalPrivacy.rules(settings())
-        FirstPass.readCallLog(context,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) } },
+    private val callLog:()->List<FirstPass.LogEntry> ={ FirstPass.readCallLog(context,kr.callbrief.LocalPrivacy.rules(settings())) },
     private val smsAllowed:()->Boolean={ context.checkSelfPermission(android.Manifest.permission.READ_SMS)==android.content.pm.PackageManager.PERMISSION_GRANTED },
     /** Runs after a pass that sent something: the result chain starts again, its first round 10 minutes on (r10-3). */
     private val afterSend:()->Unit={ ResultChain.start(context) },
@@ -87,7 +86,9 @@ internal class CallRecordAnalysisRunner(
             // v5.0 r31-1 (DESIGN_V8 11-6 M3): this pass's read of the call log is kept for the time check before sending; not
             // read (null): the calls go up as before (11-3, review H2 of 11/19).
             val logRead=runCatching { callLog() }.getOrNull()
-            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l) }.getOrNull() }
+            // v5.4 (E9): the same rule for the stored entries the phone no longer lists; unread, they are left as they are.
+            val storedRule=runCatching { FirstPass.excludedBy(rules) }.getOrNull()
+            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,storedRule) }.getOrNull() }
             var timeFailNoted=timeCheck?.ok==false // the store counted that pass's failure
             // Each edit goes up first; those that went are then taken off in one transaction (review data #2).
             val sentEdits=mutableListOf<String>()
@@ -250,7 +251,11 @@ internal class CallRecordAnalysisRunner(
             // v5.4 D1: noted even when the pass broke off after some sends (their sent_ms is already overwritten).
             if(resent.isNotEmpty()) runCatching { save { FirstUpload.note(it,resent,clock()) } }
             db.takePrivacyNotes().forEach { (k,n) -> privacyCounts[k]=(privacyCounts[k] ?: 0)+n }
-            if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) } } }
+            if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) }
+                // v5.4 (E9): the last pass that removed stored entries by a rule added after the phone dropped them.
+                val late=privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_ROWS] ?: 0
+                if(late>0) o.put(CallRecordStore.PRIVACY_LATE_RULE_LAST,JSONObject().put("ms",clock()).put("rows",late)
+                    .put("unlinked",privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED] ?: 0).toString()) } }
             if(consent) runCatching { warnIfStalled(db) } // from data on the phone, whatever failed above
             if(sent>0) runCatching { afterSend() }
           }

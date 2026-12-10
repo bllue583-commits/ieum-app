@@ -95,14 +95,14 @@ internal object CallLogReport {
     /** The phone's call log since 10/1 straight from the provider, with the user's exclusion rules applied. Null without the permission. */
     fun readDevice(context:Context,settings:org.json.JSONObject):List<DeviceCall>? {
         if(context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG)!=android.content.pm.PackageManager.PERMISSION_GRANTED) return null
-        val rules=kr.callbrief.LocalPrivacy.rules(settings)
+        val rule=FirstPass.excludedBy(kr.callbrief.LocalPrivacy.rules(settings))
         val out=mutableListOf<DeviceCall>()
         context.contentResolver.query(CallLog.Calls.CONTENT_URI,
             arrayOf(CallLog.Calls._ID,CallLog.Calls.NUMBER,CallLog.Calls.CACHED_NAME,CallLog.Calls.DATE,CallLog.Calls.DURATION,CallLog.Calls.TYPE),
             "${CallLog.Calls.DATE}>=?",arrayOf(FirstPass.FROM_MS.toString()),"${CallLog.Calls.DATE} ASC")?.use { c ->
             while(c.moveToNext() && out.size<20_000) {
                 val number=c.getString(1).orEmpty();val name=c.getString(2)?.trim()?.takeIf { it.isNotEmpty() }
-                val excluded=number.isNotBlank() && rules.excluded(number,number) || name!=null && rules.excluded(name)
+                val excluded=rule(number,name)
                 out+=DeviceCall(c.getLong(0),number,name,c.getLong(3),c.getLong(4),c.getInt(5),excluded)
             }
         }
