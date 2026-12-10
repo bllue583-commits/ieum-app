@@ -436,6 +436,11 @@ internal object PhoneStatus {
         // v5.0 r31-1 (DESIGN_V8 11-3, 11-6): the time check's forgotten and held calls, and its failed passes.
         .put("keptByTime",s.optLong(CallRecordStore.PRIVACY_N_KEPT_BY_TIME,0)).put("heldAmbiguous",s.optLong(CallRecordStore.PRIVACY_N_HELD_AMBIGUOUS,0))
         .put("timeCheckFailed",s.optLong(CallRecordStore.PRIVACY_N_TIME_CHECK_FAILED,0))
+        // v5.4 (E9): stored entries removed by a rule added after the phone dropped them, the recordings that lost their link,
+        // and the last pass that removed any (numbers and a time only).
+        .put("lateRuleRows",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS,0)).put("lateRuleUnlinked",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED,0))
+        .put("lateRuleLast",runCatching { JSONObject(s.optString(CallRecordStore.PRIVACY_LATE_RULE_LAST)).let { l ->
+            JSONObject().put("ms",l.optLong("ms")).put("rows",l.optLong("rows")).put("unlinked",l.optLong("unlinked")) } }.getOrNull() ?: JSONObject.NULL)
     /** v3.8 r18-lock: the certificate check and the number hash salt, yes/no and counts only (never the salt). */
     internal fun security(s:JSONObject):JSONObject { val o=UpdateCert.heartbeat(s);val p=kr.callbrief.LocalPrivacy.heartbeat(s)
         for(k in p.keys()) o.put(k,p.get(k));return o }
@@ -553,7 +558,7 @@ internal object PhoneStatus {
         val allowed=app.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG)==android.content.pm.PackageManager.PERMISSION_GRANTED
         val rules=kr.callbrief.LocalPrivacy.rules(s)
         // Read like the hourly pass reads it; the numbers stay in this function and only counts leave it.
-        val entries=if(allowed) FirstPass.readCallLog(app,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) } else emptyList()
+        val entries=if(allowed) FirstPass.readCallLog(app,rules) else emptyList()
         val today=java.time.Instant.ofEpochMilli(now).atZone(CallRecordStore.KST).toLocalDate().atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli()
         val from=FirstPass.FROM_MS
         kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app)).let { db ->
