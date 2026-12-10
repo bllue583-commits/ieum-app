@@ -596,7 +596,14 @@ internal object CallUpdate {
     const val UNSIGNED="SIG_UNSIGNED"
     internal fun signedMark(c:Context):Boolean { val p=prefs(c);val m=p.getString(SIG_SHA,null);return !m.isNullOrEmpty() && m==p.getString("sha","") }
     /** v5.5 K1-설치: the moment enforce turns on, a kept file without the mark is dropped (got again, signed, at the next check). */
-    internal fun dropUnsigned(c:Context) { runCatching { if(prefs(c).getInt("code",0)!=0 && !signedMark(c)) discard(c) } }
+    internal fun dropUnsigned(c:Context) { runCatching {
+        if(prefs(c).getInt("code",0)==0 || signedMark(c)) return
+        // A session already holds the file's bytes (waiting for the tap, or not answered yet): it goes too, with its notification.
+        synchronized(commitLock) { sessionId(c).takeIf { it!=0 }?.let { id -> runCatching { c.packageManager.packageInstaller.abandonSession(id) };sessionDone(c,id) } }
+        runCatching { (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFY_TAG,NOTIFY_ID) }
+        if(progress(c)?.optString("phase")==P_WAITING_CONFIRM) progress(c,P_NONE)
+        discard(c)
+    } }
 
     private fun notifyReady(c:Context,info:Info) {
         val m=channel(c) ?: return

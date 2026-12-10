@@ -77,5 +77,16 @@ class ManifestSignTest(unittest.TestCase):
         self.assertNotEqual(0, run(self.SEED, "--sign", self.version, os.path.join(self.dir, "x.json")).returncode)
 
 
+class ShapeTest(unittest.TestCase):
+    def test_only_this_runs_version_json(self):
+        import check_envelope
+        good = {"versionCode": 1200, "apk": "releases/assets/77", "sha256": "ab" * 32, "size": 3}
+        self.assertIsNone(check_envelope.shape_problem(json.dumps(good).encode(), 1200))
+        self.assertEqual("versionCode is not 1201", check_envelope.shape_problem(json.dumps(good).encode(), 1201))
+        for k, v in (("apk", "https://evil/x.apk"), ("sha256", "AB" * 32), ("size", 0), ("size", "3")):
+            self.assertIsNotNone(check_envelope.shape_problem(json.dumps(dict(good, **{k: v})).encode(), 1200), k)
+        self.assertEqual("not JSON", check_envelope.shape_problem(b"x", 1200))
+
+
 if __name__ == "__main__":
     unittest.main()

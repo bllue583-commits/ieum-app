@@ -4,7 +4,12 @@
 # Only the public key and its 8-letter label are printed; the secret never is. Nothing is uploaded or written anywhere.
 name: update-key
 
+# It also runs once by itself when this file reaches feature/lean-calls (a manual run needs the file on the default branch,
+# main, which it is not): so merging it is enough; after the secret is in, a manual run (API dispatch, ref lean-calls) repeats it.
 on:
+  push:
+    branches: ['feature/lean-calls']
+    paths: ['.github/workflows/update-key.yml']
   workflow_dispatch:
 
 permissions:
@@ -23,7 +28,11 @@ jobs:
         env:
           IEUM_MANIFEST_SEED: ${{ secrets.IEUM_MANIFEST_SEED }}
         run: |
-          [ -n "$IEUM_MANIFEST_SEED" ] || { echo "::error title=update-key::the environment secret IEUM_MANIFEST_SEED (environment release-sign) is not set"; exit 1; }
+          if [ -z "$IEUM_MANIFEST_SEED" ]; then
+            # The run on merge may come before the secret: that is expected, not a failure.
+            [ "$GITHUB_EVENT_NAME" = "push" ] && { echo "::warning title=update-key::IEUM_MANIFEST_SEED is not set yet (environment release-sign): run this again after it is"; exit 0; }
+            echo "::error title=update-key::the environment secret IEUM_MANIFEST_SEED (environment release-sign) is not set"; exit 1
+          fi
           echo "::add-mask::$IEUM_MANIFEST_SEED"
           pip install --quiet 'cryptography==50.0.2'
           key=$(python3 tools/derive_signing_key.py --seed-env IEUM_MANIFEST_SEED --tag ieum-manifest-v1 --public)

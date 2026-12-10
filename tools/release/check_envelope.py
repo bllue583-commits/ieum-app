@@ -4,8 +4,32 @@
   python3 tools/release/check_envelope.py version.signed.json version.json PUBLIC_KEY_B64
 
 PUBLIC_KEY_B64 is base64 SPKI (ops/update-key.pub). Exit 0 and one line when good; exit 1 and the reason otherwise.
+
+  python3 tools/release/check_envelope.py --shape version.json CODE
+
+The sign jobs' gate before signing: version.json is this run's (versionCode CODE, apk releases/assets/<n>, a 64-hex sha256,
+size > 0), so a build step that went wrong cannot get anything else signed.
 """
-import base64, hashlib, json, sys
+import base64, hashlib, json, re, sys
+
+
+def shape_problem(version_bytes, code):
+    """None when version.json has this run's shape, else a short reason."""
+    try:
+        v = json.loads(version_bytes)
+    except Exception:
+        return "not JSON"
+    if not isinstance(v, dict):
+        return "not an object"
+    if v.get("versionCode") != code:
+        return "versionCode is not %d" % code
+    if not re.fullmatch(r"releases/assets/\d+", str(v.get("apk", ""))):
+        return "apk is not releases/assets/<n>"
+    if not re.fullmatch(r"[0-9a-f]{64}", str(v.get("sha256", ""))):
+        return "sha256 is not 64 hex"
+    if not isinstance(v.get("size"), int) or v["size"] <= 0:
+        return "size is not a positive whole number"
+    return None
 
 
 def problem(envelope_bytes, version_bytes, public_b64):
@@ -36,6 +60,12 @@ def problem(envelope_bytes, version_bytes, public_b64):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--shape":
+        why = shape_problem(open(sys.argv[2], "rb").read(), int(sys.argv[3]))
+        if why:
+            sys.exit("version.json not signed: " + why)
+        print("version.json has this run's shape")
+        sys.exit(0)
     if len(sys.argv) != 4:
         sys.exit("usage: check_envelope.py version.signed.json version.json PUBLIC_KEY_B64")
     why = problem(open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), sys.argv[3])

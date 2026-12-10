@@ -156,6 +156,20 @@ class UpdateSigTest:ProtectedTextHostTestBase() {
         assertTrue(File(app.noBackupFilesDir,UpdateSig.MARK_FILE).isFile);assertTrue(s().optBoolean(UpdateSig.ENFORCE))
         assertEquals(true,UpdateSig.heartbeat(app,s())!!.getBoolean("enforce"))
     }
+    @Test fun countsOfAnotherKeyDoNotOpenTheSwitch() {
+        CallUpdate.check(app,Store());assertEquals(1L,sig().optLong("ok"))
+        UpdateSig.keyHook={ b64(other.public.encoded) } // a build with another key
+        UpdateSig.onConfig(app,SecureSettings(app),on);assertFalse(UpdateSig.enforced(app))
+        assertEquals(0L,UpdateSig.heartbeat(app,s())!!.getLong("ok"))
+    }
+    @Test fun turningOnDropsASessionWaitingForTheTap() {
+        CallUpdate.check(app,Store(env=null))
+        SecureSettings(app).update { it.put(PipelineSettingsKeys.AUTO_INSTALL,true) }
+        assertTrue(CallUpdate.installInBackground(app));assertEquals(1,app.packageManager.packageInstaller.allSessions.size)
+        SecureSettings(app).update { it.put(UpdateSig.KEY,JSONObject().put("ok",1).put("okKey",UpdateSig.fingerprint(pair.public)).toString()) }
+        UpdateSig.onConfig(app,SecureSettings(app),on)
+        assertTrue(UpdateSig.enforced(app));assertNull(CallUpdate.ready(app));assertFalse(CallUpdate.sessionInProgress(app))
+    }
     @Test fun switchStaysOnWhenTheConfigDropsIt() {
         CallUpdate.check(app,Store());UpdateSig.onConfig(app,SecureSettings(app),on);assertTrue(UpdateSig.enforced(app))
         UpdateSig.onConfig(app,SecureSettings(app),"""{"update":{"enforce":false}}""");assertTrue(UpdateSig.enforced(app))
@@ -178,7 +192,7 @@ class UpdateSigTest:ProtectedTextHostTestBase() {
     // ---- the install ----
     @Test fun anUnsignedKeptFileIsDroppedWhenEnforceLocks() {
         CallUpdate.check(app,Store(env=null));assertNotNull(CallUpdate.ready(app));assertFalse(CallUpdate.signedMark(app))
-        SecureSettings(app).update { it.put(UpdateSig.KEY,JSONObject().put("ok",1).toString()) }
+        SecureSettings(app).update { it.put(UpdateSig.KEY,JSONObject().put("ok",1).put("okKey",UpdateSig.fingerprint(pair.public)).toString()) }
         UpdateSig.onConfig(app,SecureSettings(app),on)
         assertTrue(UpdateSig.enforced(app));assertNull("dropped",CallUpdate.ready(app));assertFalse(CallUpdate.file(app).exists())
     }

@@ -103,7 +103,13 @@ internal object UpdateSig {
     fun shaOf(text:String?)=runCatching { JSONObject(text!!).getString("sha256").lowercase().takeIf { it.isNotEmpty() } }.getOrNull()
 
     private fun settings(c:Context)=SecureSettings(CallPipelineStartup.storage(c))
-    private fun counts(s:JSONObject)=runCatching { JSONObject(s.optString(KEY,"{}")) }.getOrElse { JSONObject() }
+    /** The counts belong to one key: a build with another key ([fingerprint] ≠ okKey) starts from nothing, so "ok ≥ 1" and
+     * okCodes always mean this build's key. */
+    private fun counts(s:JSONObject):JSONObject {
+        val o=runCatching { JSONObject(s.optString(KEY,"{}")) }.getOrElse { JSONObject() }
+        val fp=publicKey()?.let(::fingerprint) ?: return o
+        return if(o.optString("okKey")==fp) o else JSONObject().put("okKey",fp)
+    }
     private fun add(o:JSONObject,k:String)=o.put(k,o.optLong(k,0)+1)
     private fun bumpOnly(c:Context,k:String) { runCatching { settings(c).update { s -> s.put(KEY,add(counts(s),k).toString()) } } }
 
