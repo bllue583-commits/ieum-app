@@ -32,8 +32,9 @@ internal object ReviewLedger {
     const val KEEP_DONE_MS=45*86_400_000L
     /** Thrown marks outlive the calls the sweep can see ([Review.KEEP_MS], 7 days). */
     const val THROWN_KEEP_MS=9*86_400_000L
-    /** The published file (12/8 review B5): the items of the last 14 days and those still open, at most [PUBLISH_MAX]. The
-     * mailbox's git history keeps the rest; the file the phone rewrites stays small. */
+    /** The published file (12/8 review B5): every item still open (queued or sent, never cut), then the newest items that
+     * ended in the last 14 days, as many as fit under [PUBLISH_MAX] together with the open ones. More open items than that
+     * are all published (G2). The mailbox's git history keeps the rest; the file the phone rewrites stays small. */
     const val PUBLISH_MS=14*86_400_000L
     const val PUBLISH_MAX=600
     const val WHOLE="whole"
@@ -62,6 +63,9 @@ internal object ReviewLedger {
         val d=dayOf(now)
         val p=s.optJSONObject("pop")
         // Never back to an earlier day (12/8 review G1): a count stamped with an older time goes to today.
+        // A day more than one ahead of today (the clock once ran into the future) comes back to today, else the day's room
+        // would stay used up until that date (12/10 review 1).
+        if(p!=null && p.optInt("day")>dayOf(now+86_400_000L)) { p.put("day",d);return p }
         if(p!=null && p.optInt("day")>=d) return p
         if(p!=null) { p.put("eligibleN",p.optJSONArray("eligible")?.length() ?: 0);p.remove("eligible");s.put("pop1",p) }
         return JSONObject().put("day",d).put("eligible",JSONArray()).also { s.put("pop",it) }

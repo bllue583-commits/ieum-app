@@ -373,7 +373,8 @@ class ReviewWork(context:Context,params:WorkerParameters):Worker(context,params)
         val byHash=pairs.associateBy { Review.hash(it.second.key) }
         // 12/8 review B7: an item whose clip is already up (the run died between the upload and the ledger) is marked sent
         // first, before expiry and thinning (which would drop it or multiply its pi again), and counted as sent.
-        val up=runCatching { hub.list("clips").map { it.first.removeSuffix(".bin") }.toSet() }.getOrDefault(emptySet())
+        // 12/10 review 2: a listing that failed is not "nothing up" (that would expire or thin what is already up): try later.
+        val up=runCatching { hub.list("clips").map { it.first.removeSuffix(".bin") }.toSet() }.getOrElse { return Result.retry() }
         val liveUp=Review.live(s0).filter { it.optString("id") in up && it.optString("h").isNotEmpty() }.associate { it.optString("h") to it.optLong("atMs",now) }
         val (recovered,queue)=ReviewFiles.edit(dir) { s -> ReviewLedger.prepare(s,liveUp,byHash.keys,left,now,SecureRandom()) }
         if(recovered.isNotEmpty()) settings.update { o -> val c=Review.parse(o.optString(Review.KEY))

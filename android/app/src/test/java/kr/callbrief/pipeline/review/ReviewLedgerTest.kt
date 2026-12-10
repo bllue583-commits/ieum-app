@@ -309,8 +309,36 @@ class ReviewLedgerTest {
         // Room 3 with one recovered: two go, the rest thinned.
         val (back2,q2)=ReviewLedger.prepare(s,mapOf(hs[2] to today),avail,3,today,java.util.Random(4))
         assertEquals(1,back2.size);assertEquals(2,q2.size);assertEquals(1,st(s).count { it=="thinned" })
-        // An earlier time never moves the day back.
-        ReviewLedger.pop(s,now-2*day);assertEquals(ReviewLedger.dayOf(today),ReviewLedger.heartbeat(s).getJSONObject("pop").getInt("day"))
+        // An earlier time (within a day) never moves the day back.
+        ReviewLedger.pop(s,today-12*3_600_000L);assertEquals(ReviewLedger.dayOf(today),ReviewLedger.heartbeat(s).getJSONObject("pop").getInt("day"))
+    }
+
+    /** 12/10 review 5: more recovered than the room (room below 0) and nothing recovered. */
+    @Test fun prepareWithNegativeRoomOrNothingRecovered() {
+        val s=ReviewLedger.fresh()
+        ReviewLedger.throwCoins(s,listOf(long("b",now),long("c",now)),now,0.0,1.0,java.util.Random(1))
+        val hs=ReviewLedger.queued(s).map { it.getString("h") }
+        val avail=setOf(ReviewLedger.hash("b"),ReviewLedger.hash("c"))
+        // Three clips up, room 1: all three recovered (they are up whatever the room), nothing else goes, nothing thinned.
+        val (back,q)=ReviewLedger.prepare(s,hs.take(3).associateWith { now },avail,1,now,java.util.Random(2))
+        assertEquals(3,back.size);assertTrue(q.isEmpty())
+        assertEquals(0,st(s).count { it=="thinned" });assertEquals(hs.size-3,ReviewLedger.queued(s).size)
+        // Nothing up, room 1: one goes, the rest thinned; nothing recovered.
+        val (back2,q2)=ReviewLedger.prepare(s,emptyMap(),avail,1,now,java.util.Random(2))
+        assertTrue(back2.isEmpty());assertEquals(1,q2.size);assertEquals(hs.size-4,st(s).count { it=="thinned" })
+    }
+
+    /** 12/10 review 1: a day stamped far ahead (the clock once ran into the future) comes back to today; its counts stay. */
+    @Test fun aPopDayFromTheFutureComesBackToToday() {
+        val s=ReviewLedger.fresh()
+        ReviewLedger.skip(s,now+10*day,"skipBusy")
+        assertEquals(ReviewLedger.dayOf(now+10*day),ReviewLedger.heartbeat(s).getJSONObject("pop").getInt("day"))
+        ReviewLedger.skip(s,now,"skipBusy")
+        val pop=ReviewLedger.heartbeat(s).getJSONObject("pop")
+        assertEquals(ReviewLedger.dayOf(now),pop.getInt("day"));assertEquals(2,pop.getInt("skipBusy"))
+        // Tomorrow (a day ahead at most, a run that began before midnight) is left alone.
+        val t=ReviewLedger.fresh();ReviewLedger.skip(t,now+day,"skipBusy");ReviewLedger.skip(t,now,"skipBusy")
+        assertEquals(ReviewLedger.dayOf(now+day),ReviewLedger.heartbeat(t).getJSONObject("pop").getInt("day"))
     }
 
     /** G2: the cap never cuts an open item; G3: turning off clears the seed; G4: the published file says seeded and resets. */
