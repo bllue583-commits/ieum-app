@@ -463,11 +463,20 @@ class CallTranscriptionPlug(context:Context,params:WorkerParameters):Worker(cont
      * the run (the hourly tick, a delayed retry, new recordings) arms it, a minute late ([CallTranscriptionWork.PLUG_DELAY_MS]). */
     override fun doWork():Result {
         fire(runCatching { BatterySnapshot.read(applicationContext) }.getOrNull(),{ CallTranscriptionWork.enqueue(applicationContext) }) {
+            // 12/11: whether the system itself still says charging (BatteryManager.isCharging, the state of ACTION_CHARGING and
+            // ACTION_DISCHARGING) tells a stuck system state from a missed broadcast on the trigger's side.
+            val sys=runCatching { applicationContext.getSystemService(android.os.BatteryManager::class.java)?.isCharging }.getOrNull()
             SecureSettings(applicationContext).update { s -> s.put(PipelineSettingsKeys.TRANSCRIPTION_POWER,
-                PowerStats.add(PowerStats.parse(s.optString(PipelineSettingsKeys.TRANSCRIPTION_POWER)),System.currentTimeMillis(),"plugStale").toString()) } }
+                staleCounts(PowerStats.parse(s.optString(PipelineSettingsKeys.TRANSCRIPTION_POWER)),System.currentTimeMillis(),sys).toString()) } }
         return Result.success()
     }
     internal companion object {
+        /** A stale fire into the ledger: plugStale, and plugStaleSysCharging or plugStaleSysNot by the system's charging state
+         * ([sysCharging] null: unknown, only plugStale). */
+        fun staleCounts(o:JSONObject,now:Long,sysCharging:Boolean?):JSONObject {
+            val x=PowerStats.add(o,now,"plugStale")
+            return when(sysCharging) { true -> PowerStats.add(x,now,"plugStaleSysCharging");false -> PowerStats.add(x,now,"plugStaleSysNot");null -> x }
+        }
         /** Queues the run only when [battery] says a plug is in (unread: as before, it queues); else [stale] counts it. */
         fun fire(battery:BatterySnapshot?,enqueue:()->Unit,stale:()->Unit):Boolean {
             val plugged=battery?.isPlugged ?: true

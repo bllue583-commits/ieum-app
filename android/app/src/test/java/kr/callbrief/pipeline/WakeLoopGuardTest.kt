@@ -56,4 +56,13 @@ class WakeLoopGuardTest {
         val d=PowerText.dayBlock(o.optJSONObject("today"),0)
         assertEquals(2,d.getLong("wakeBurstMin"));assertEquals(1,d.getLong("plugStale"))
     }
+
+    /** A stale fire is split by whether the system itself still says charging (unknown: only the total). */
+    @Test fun staleFiresAreSplitByTheSystemsChargingState() {
+        var o=JSONObject()
+        o=CallTranscriptionPlug.staleCounts(o,t0,true);o=CallTranscriptionPlug.staleCounts(o,t0+1,true)
+        o=CallTranscriptionPlug.staleCounts(o,t0+2,false);o=CallTranscriptionPlug.staleCounts(o,t0+3,null)
+        val d=PowerText.dayBlock(o.optJSONObject("today"),0)
+        assertEquals(4,d.getLong("plugStale"));assertEquals(2,d.getLong("plugStaleSysCharging"));assertEquals(1,d.getLong("plugStaleSysNot"))
+    }
 }

@@ -73,7 +73,7 @@ internal object PowerText {
         // r23 review: pieces stopped because the plug went away and the rest did not fit in the day's battery budget.
         "plugDropStops",
         // 12/11: minutes with more than PowerStats.BURST_WAKES wakes that only decided; the charger trigger fired off the plug.
-        "wakeBurstMin","plugStale")
+        "wakeBurstMin","plugStale","plugStaleSysCharging","plugStaleSysNot")
     /** v3.6.1 (T1): the causes counted under today's `hot` ([PowerStats.noteHot]). */
     val HOT_WHY=listOf("headroom","temp","slow","severe")
     private fun n(o:JSONObject?,k:String)=(o?.opt(k) as? Number)?.toLong()?.coerceAtLeast(0) ?: 0L
