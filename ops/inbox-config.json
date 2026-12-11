@@ -1,1 +1,1 @@
-{"bench": {"on": false}, "samples": {"on": false}, "power": {"budgetMin": 40, "budgetPct": 10, "nightMin": 150}, "kakao": {"webMax": 5900}, "review": {"on": false, "perDay": 6, "randomShare": 0.2}}
+{"bench": {"on": false}, "samples": {"on": false}, "power": {"budgetMin": 40, "budgetPct": 10, "nightMin": 150}, "kakao": {"webMax": 5900}, "review": {"on": true, "perDay": 6, "randomShare": 0.2}}

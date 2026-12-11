@@ -43,17 +43,28 @@ class CallLogReportTest:ProtectedTextHostTestBase() {
         val device=listOf(call(1,at(4,10,0)),call(2,at(4,10,0)), // same number, second and length: doubled
             call(3,at(3,9,0)),call(4,at(2,9,0)),call(5,at(1,9,0)))
         val st=listOf(stored(1,at(4,10,0)),stored(2,at(4,10,0)),stored(3,at(3,9,0),"rA","TRANSCRIBED","recX"),stored(4,at(2,9,0),"rB","ANALYZED","recX"), // one recording, two calls
-            stored(9,at(30,9,0)))
+            stored(9,at(2,12,0)))
         val t=CallLogReport.render(now,"2.4",device,st,emptySet(),full=true,lastFullMs=0).text
         assertTrue(t.lines()[1],t.lines()[1].startsWith("폰 기록 5건, 앱 저장 5건, 빠진 1건, 앱에만 1건, 중복 4건"))
+        assertTrue(t.lines()[2],t.lines()[2].startsWith("줄 형식")) // nothing older than the phone's oldest: no extra line
         val missing=t.substringAfter("[빠진 통화 (폰에 있고 앱에 없음)]\n").substringBefore("\n\n")
         assertTrue(missing,missing.startsWith("11-01 09:00"))
-        assertTrue(t.substringAfter("[앱에만 있는 기록]\n").startsWith("10-30 09:00"))
+        assertTrue(t.substringAfter("[앱에만 있는 기록]\n").startsWith("11-02 12:00"))
         val doubled=t.substringAfter("[중복]\n").substringBefore("\n\n").lines()
         assertEquals(4,doubled.size)
         // Full section filled: all five calls, newest first; the recent one has only the last 48 hours.
         assertEquals(5,t.substringAfter("[10/1 이후 전체]\n").trim().lines().size)
         assertEquals(2+1,t.substringAfter("[최근 48시간]\n").substringBefore("\n\n").lines().size) // 11/4 x2, 11/3 09:00 is within 48h of 11/4 21:00
+    }
+
+    /** v5.3: the phone keeps only its newest calls and drops the oldest; the app keeps them. Those are counted apart, not "app only". */
+    @Test fun entriesThePhoneDroppedAreNotAppOnly() {
+        val device=listOf(call(1,at(4,10,0)),call(2,at(3,10,0)))
+        val st=listOf(stored(1,at(4,10,0)),stored(2,at(3,10,0)),stored(7,at(30,9,0)),stored(8,at(31,9,0)),stored(9,at(3,12,0)))
+        val t=CallLogReport.render(now,"2.4",device,st,emptySet(),full=false,lastFullMs=0).text
+        assertEquals("폰 기록 2건, 앱 저장 5건, 빠진 0건, 앱에만 1건, 중복 0건 (10/1 이후)",t.lines()[1])
+        assertEquals("폰은 11-03 10:00부터만 들고 있어요. 그 전 앱 저장 2건은 폰에서 밀려난 기록이라 대조하지 않아요.",t.lines()[2])
+        assertEquals("11-03 12:00",t.substringAfter("[앱에만 있는 기록]\n").substringBefore("\n\n").lines().single().take(11))
     }
 
     @Test fun personalAndExcludedNumbers() {

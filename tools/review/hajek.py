@@ -17,6 +17,13 @@ def estimable(o):
             and isinstance(pi, (int, float)) and not isinstance(pi, bool) and 0 < pi <= 1)
 
 
+def drawn_pi(o):
+    """The chance at the draw, before thinning (outcome pi0, score.js outcomeOf), or None. Carried for a later reading;
+    the weights use pi, the chance after thinning."""
+    pi0 = o.get("pi0")
+    return pi0 if isinstance(pi0, (int, float)) and not isinstance(pi0, bool) else None
+
+
 def weights(outs):
     if not outs:
         return []
