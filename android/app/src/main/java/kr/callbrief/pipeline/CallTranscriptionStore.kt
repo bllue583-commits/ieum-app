@@ -86,16 +86,20 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         return n
     }
     /** v5.4 C1 (design v5.4 10): recordings failed for good by a codec error (reason CodecException, permanent) whose failure
-     * is from [fromMs] on go back to the queue once, attempts 0, their saved pieces kept. The caller keeps a settings mark so
-     * this runs once ([CodecFails.REVIVE]). Returns their recording ids. */
-    fun reviveCodecFailures(fromMs:Long):List<String> = db.transaction {
+     * is from [fromMs] on go back to the queue once, attempts 0. Their saved pieces go (review 12/11 (b): the revived row is
+     * done by a software decoder from the start; pieces of another decoder could end at other samples); [cleared] gets how
+     * many of the rows had some. The caller keeps a settings mark so this runs once ([CodecFails.REVIVE]). Returns their
+     * recording ids. */
+    fun reviveCodecFailures(fromMs:Long,cleared:(Int)->Unit={}):List<String> = db.transaction {
         val where="state='FAILED' AND permanent=1 AND reason='CodecException' AND updated_ms>=CAST(? AS INTEGER)"
         val ids=db.query("SELECT recording_id FROM call_transcription_jobs WHERE $where",fromMs).map { it["recording_id"].toString() }.distinct()
         if(ids.isNotEmpty()) {
-            // As a build's revival does: the stop counts start again; a halving mark whose halves are saved stays.
-            for(t in listOf("call_transcription_stalls","call_transcription_splits"))
-                db.execute("DELETE FROM $t WHERE EXISTS(SELECT 1 FROM call_transcription_jobs WHERE call_transcription_jobs.recording_id=$t.recording_id AND call_transcription_jobs.source_version=$t.source_version AND call_transcription_jobs.audio_sha=$t.audio_sha AND $where)"+
-                    (if(t=="call_transcription_splits") " AND NOT EXISTS(SELECT 1 FROM call_transcription_parts p WHERE p.recording_id=$t.recording_id AND p.source_version=$t.source_version AND p.audio_sha=$t.audio_sha AND p.chunk IN(-(2*$t.chunk+1),-(2*$t.chunk+2)))" else ""),fromMs)
+            val withParts=db.query("SELECT count(*) AS n FROM call_transcription_jobs j WHERE $where AND EXISTS(SELECT 1 FROM call_transcription_parts p WHERE p.recording_id=j.recording_id AND p.source_version=j.source_version AND p.audio_sha=j.audio_sha)",fromMs)
+                .single()["n"].let { (it as Number).toInt() }
+            // Like [clearParts] for each: the pieces, the stop counts and the halving marks go.
+            for(t in listOf("call_transcription_parts","call_transcription_stalls","call_transcription_splits"))
+                db.execute("DELETE FROM $t WHERE EXISTS(SELECT 1 FROM call_transcription_jobs WHERE call_transcription_jobs.recording_id=$t.recording_id AND call_transcription_jobs.source_version=$t.source_version AND call_transcription_jobs.audio_sha=$t.audio_sha AND $where)",fromMs)
+            if(withParts>0) runCatching { cleared(withParts) }
             db.execute("UPDATE call_transcription_jobs SET state='QUEUED',attempts=0,permanent=0,deadline_count=0,updated_ms=?,queued_ms=? WHERE $where",now(),now(),fromMs)
         }
         ids
@@ -302,6 +306,9 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     fun savePart(k:Key,chunk:Int,segments:List<CallTranscript.Segment>,chunkMs:Long=PipelineAudioMath.MAX_CHUNK_MS)=db.execute(
         "INSERT OR REPLACE INTO call_transcription_parts(recording_id,source_version,audio_sha,chunk,segments_json,chunk_ms) VALUES(?,?,?,?,?,?)",
         k.recordingId,k.sourceVersion,k.audioSha,chunk,org.json.JSONArray().apply { segments.forEach { put(org.json.JSONArray().put(it.startMs).put(it.endMs).put(it.text)) } }.toString(),chunkMs)
+    /** v5.4 C1 (review 12/11 (b)): how many pieces of [k] are saved. */
+    fun partCount(k:Key):Int = db.query("SELECT count(*) AS n FROM call_transcription_parts WHERE recording_id=? AND source_version=? AND audio_sha=?",
+        k.recordingId,k.sourceVersion,k.audioSha).single()["n"].let { (it as Number).toInt() }
     fun clearParts(k:Key)=db.transaction {
         db.execute("DELETE FROM call_transcription_parts WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)
         db.execute("DELETE FROM call_transcription_stalls WHERE recording_id=? AND source_version=? AND audio_sha=?",k.recordingId,k.sourceVersion,k.audioSha)

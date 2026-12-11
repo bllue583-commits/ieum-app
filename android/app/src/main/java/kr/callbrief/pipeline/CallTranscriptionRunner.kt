@@ -204,6 +204,8 @@ internal class CallTranscriptionRunner(
         fun pieceAborted() {}
         /** v3.7 r17-3: a recording's text is begun (claimed), for the heartbeat's trace[].textStartS. */
         fun begun(recordingId:String) {}
+        /** v5.4 C1 (review 12/11 (b)): a codec error sent back a row whose pieces a hardware decoder had made; they were cleared. */
+        fun codecPartsCleared() {}
         companion object { val NONE=object:Events {} }
     }
     data class Pass(val state:String,val done:Int,val failed:Int,val pieces:Int=0)
@@ -383,7 +385,11 @@ internal class CallTranscriptionRunner(
                 // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
                 // back to the queue, not tried again in this run (the next hourly run: a new codec, then a software one); the
                 // rest of the queue goes on.
-                if(codecError(e,code) && store.attempts(c.key)<MAX_ATTEMPTS) { store.finish(c.key,"QUEUED",CODEC);codecBack+=c.key;return@repeat }
+                // Review 12/11 (b): the next try is in software from the start; pieces a hardware decoder made go, as their ends
+                // could fall on other samples. A row already in software keeps its pieces (the same decoder goes on with them).
+                if(codecError(e,code) && store.attempts(c.key)<MAX_ATTEMPTS) {
+                    if(c.key !in codecKeys && runCatching { store.partCount(c.key) }.getOrDefault(0)>0) { store.clearParts(c.key);runCatching { events.codecPartsCleared() } }
+                    store.finish(c.key,"QUEUED",CODEC);codecBack+=c.key;return@repeat }
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
@@ -539,6 +545,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             override fun pieceStart(audioMs:Long,expectedMs:Long) { pieceExpect=expectedMs;pieceBegan=System.currentTimeMillis()
                 if(battery) savePower(settings) { PowerStats.noteBatteryAlive(it,pieceBegan,expectedMs) } }
             override fun pieceAborted() { pieceBegan=0L }
+            override fun codecPartsCleared() { runCatching { settings.update { CodecFails.cleared(it,1) } } }
             override fun started() { if(run.mode==PowerPolicy.Mode.BATTERY) { val t=System.currentTimeMillis();ownStart=t;savePower(settings) { PowerStats.noteBatteryStart(it,t) } } }
             override fun killed(ms:Long) { savePower(settings) { PowerStats.add(it,System.currentTimeMillis(),"killedChunkMs",ms) } }
             override fun deadline(ms:Long) { savePower(settings) { PowerStats.add(it,System.currentTimeMillis(),"deadlineMs",ms) } }
@@ -574,7 +581,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 if(run.mode==PowerPolicy.Mode.PLUGGED) runCatching { store.requeueFailed() }
                 // v5.4 C1: the recordings a codec error had failed for good in the last 14 days get one more chance, once.
                 runCatching { if(!settings.snapshot().has(CodecFails.REVIVE)) { val t=System.currentTimeMillis()
-                    val ids=store.reviveCodecFailures(t-CodecFails.REVIVE_MS);settings.update { CodecFails.noteRevival(it,ids,t) } } }
+                    var cleared=0;val ids=store.reviveCodecFailures(t-CodecFails.REVIVE_MS) { cleared=it }
+                    settings.update { CodecFails.cleared(CodecFails.noteRevival(it,ids,t),cleared) } } }
                 // v5.0 r31-1 (DESIGN_V8 11-6 H2): a night run takes the next morning report's calls, the shortest first.
                 val window=when(run.mode) { PowerPolicy.Mode.BATTERY -> CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs())
                     PowerPolicy.Mode.NIGHT -> CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(now),store.bytesPerMs(),night=true)

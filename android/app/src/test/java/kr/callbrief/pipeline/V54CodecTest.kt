@@ -71,31 +71,34 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         }
     }
 
-    @Test fun aCodecErrorIsTriedAgainOnLaterRunsAndKeepsItsPieces() {
+    @Test fun aCodecErrorIsTriedAgainOnLaterRunsInSoftware() {
         rec("long",base-3_600_000)
         val src=Source();var pieces=0
         val t=CallTranscriber { _,_,_ -> pieces++;listOf(CallTranscript.Segment(0,900,"네 견적 보냈어요")) }
         CallTranscriptionStore(context,{ clock },{}).use { s ->
             fun runner()=CallTranscriptionRunner(s,model,src,t,read={ PipelineBytesInput(ByteArray(10)) },skipReason={null},sink={sink},now={clock})
-            // Tries 1 and 2: back to the queue, the run ends there (the next hourly run takes it), the first piece saved.
+            // Tries 1 and 2: back to the queue, the run ends there (the next hourly run takes it).
             for(n in 1..2) {
                 assertEquals(CallTranscriptionRunner.CODEC_RETRY,runner().run().state)
                 assertEquals("QUEUED" to ("CodecException" to n),state(s,"long"))
             }
-            assertEquals("the first piece was made once and kept",1,pieces)
+            // Review 12/11 (b): the hardware try's piece went with it; the software try made it again and keeps it.
+            assertEquals(2,pieces);assertEquals(1,s.partCount(key("long")))
             assertEquals("a software decoder from the second try",listOf(false,true),src.software)
             // Try 3, the last: failed for good, as before v5.4.
             runner().run()
             assertEquals("FAILED","${state(s,"long").first}")
             assertEquals(1,port().use { p -> (p.query("SELECT permanent FROM call_transcription_jobs WHERE recording_id='long'").single()["permanent"] as Number).toInt() })
-            // Revived once (a later fix of the decoder): it goes through, the saved piece taken as it is.
-            clock+=86_400_000L
-            assertEquals(listOf("long"),s.reviveCodecFailures(clock-CodecFails.REVIVE_MS))
+            assertEquals("try 3 went on with the software try's piece",2,pieces)
+            // Revived once (a later fix of the decoder): from the start in software, its saved piece cleared.
+            clock+=86_400_000L;var cleared=0
+            assertEquals(listOf("long"),s.reviveCodecFailures(clock-CodecFails.REVIVE_MS) { cleared=it })
+            assertEquals(1,cleared);assertEquals(0,s.partCount(key("long")))
             assertEquals("the same row is not revived twice by the store's own rule",emptyList<String>(),s.reviveCodecFailures(clock-CodecFails.REVIVE_MS))
             src.failing=false
             assertEquals("IDLE",runner().run().state.let { if(it=="MORE") runner().run().state else it })
             assertEquals("DONE",state(s,"long").first);assertEquals(listOf("long"),sunk)
-            assertEquals("only the second piece was new",2,pieces)
+            assertEquals("both pieces made again",4,pieces);assertEquals(listOf(false,true,true,true),src.software)
             assertEquals(1,s.finishedOf(listOf("long","other")))
         }
     }
@@ -156,6 +159,49 @@ class V54CodecTest:ProtectedTextHostTestBase() {
             s.offerAll(s.candidates(),{null},{false})
             assertEquals("",state(s,"bad").second.first)
         }
+    }
+
+    /** Three pieces; the third throws a codec error on a hardware decoder; [onSecond] runs as the second piece arrives. */
+    private inner class ThreePieces:PipelineAudioSource {
+        val software=ArrayList<Boolean>();var onSecond:()->Unit={}
+        override fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink)=decode(input,mime,false,sink)
+        override fun decode(input:PipelineAudioInput,mime:String,software:Boolean,sink:PipelineChunkSink):PipelineAudioInfo {
+            this.software+=software
+            sink.chunk(0,0,FloatArray(16_000) { 0.1f })
+            onSecond()
+            sink.chunk(1,120_000,FloatArray(16_000) { 0.1f })
+            if(!software) throw CodecException()
+            sink.chunk(2,240_000,FloatArray(16_000) { 0.1f })
+            return PipelineAudioInfo(360_000,false,3)
+        }
+    }
+
+    /** Review 12/11 (b): a codec error on a hardware decoder clears the row's pieces (the software try starts over); pieces the
+     * software decoder made are taken up again by the next software try. The heartbeat counts the clearing. */
+    @Test fun aHardwareCodecErrorClearsThePiecesAndSoftwarePiecesCarryOn() {
+        rec("bad",base-3_600_000)
+        val src=ThreePieces();var pieces=0;var cleared=0;var stop=false
+        val t=CallTranscriber { _,_,_ -> pieces++;listOf(CallTranscript.Segment(0,900,"네 견적 보냈어요")) }
+        val ev=object:CallTranscriptionRunner.Events { override fun codecPartsCleared() { cleared++ } }
+        CallTranscriptionStore(context,{ clock },{}).use { s ->
+            fun runner()=CallTranscriptionRunner(s,model,src,t,read={ PipelineBytesInput(ByteArray(10)) },skipReason={null},sink={sink},now={clock},stopped={ stop },events=ev)
+            // Hardware: two pieces saved, then the codec error: back to the queue with none.
+            assertEquals(CallTranscriptionRunner.CODEC_RETRY,runner().run().state)
+            assertEquals(2,pieces);assertEquals(0,s.partCount(key("bad")));assertEquals(1,cleared)
+            // Software, stopped as the second piece arrives: the first is kept, and the mark too.
+            src.onSecond={ stop=true }
+            assertEquals("STOPPED",runner().run().state)
+            assertEquals(3,pieces);assertEquals(1,s.partCount(key("bad")));assertEquals(1,cleared)
+            // The next software try goes on from it: only pieces 2 and 3 are new.
+            stop=false;src.onSecond={}
+            runner().run()
+            assertEquals("DONE",state(s,"bad").first);assertEquals(5,pieces)
+            assertEquals(listOf(false,true,true),src.software);assertEquals(1,cleared)
+        }
+        // Numbers only in the heartbeat.
+        val st=CodecFails.cleared(CodecFails.cleared(JSONObject(),1),2)
+        assertEquals(3,CodecFails.heartbeat(st) { 0 }!!.getInt("partsCleared"))
+        assertEquals("0 adds no key",JSONObject().toString(),CodecFails.cleared(JSONObject(),0).toString())
     }
 
     @Test fun onlyRecentPermanentCodecFailuresAreRevived() {
