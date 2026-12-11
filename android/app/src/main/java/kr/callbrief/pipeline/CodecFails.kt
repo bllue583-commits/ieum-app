@@ -40,6 +40,13 @@ internal object CodecFails {
         s.put(KEY,o.toString())
         return s
     }
+    /** Review 12/11 (b): [n] more rows whose saved pieces were cleared for a software decoder ("partsCleared"; 0 changes nothing). */
+    fun cleared(s:JSONObject,n:Int):JSONObject {
+        if(n<=0) return s
+        val o=runCatching { JSONObject(s.optString(KEY)) }.getOrNull() ?: JSONObject()
+        s.put(KEY,o.put("partsCleared",o.optLong("partsCleared",0)+n).toString())
+        return s
+    }
     /** The revival record: {atMs, ids} (recording ids; settings only, never the heartbeat). */
     fun revived(s:JSONObject):List<String>? = runCatching { JSONObject(s.optString(REVIVE)) }.getOrNull()?.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }
     fun noteRevival(s:JSONObject,ids:List<String>,now:Long):JSONObject = s.put(REVIVE,JSONObject().put("atMs",now).put("ids",JSONArray(ids)).toString())
