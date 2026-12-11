@@ -169,6 +169,13 @@ DB_HIGH_PERCENT = 70
 T_DB_REFUSED = "폰 저장소가 다 차서 저장이 안 돼요"
 DB_REFUSED_RECENT_MS = 24 * HOUR
 CHARGER_WAIT_MIN = 36 * 60
+# 12/11: the transcription run woke itself thousands of times an hour (budgetSkips 9025 in a day; the month's daily sum of
+# skips was 101 at most). Any of: the day's skips over 300, three minutes with more than 10 wakes that only decided, or 100
+# fires of the charger trigger off the plug.
+T_WAKE_LOOP = "받아쓰기가 헛돌고 있어요"
+WAKE_LOOP_SKIPS = 300
+WAKE_LOOP_BURST_MIN = 3
+WAKE_LOOP_PLUG_STALE = 100
 PIECES_WASTED_SHARE = 0.2
 
 
@@ -411,6 +418,13 @@ def power_rules(now_ms, phone, history, add):
         add(T_CHARGER_WAIT, f"충전을 기다리는 녹음 {num(waiting.get('n'))}개 중 가장 오래된 것이 {oldest // 60}시간 기다렸어요 (기준 36시간).\n"
             + (f"마지막 배터리 {num(p.get('batteryPct'))}%, 충전 {w_code(p.get('plugged')) or '?'}.\n" if num(p.get("batteryPct")) is not None else "")
             + "\n추정 원인: 폰을 밤에 충전기에 꽂지 않았거나, 충전 중에도 발열이나 아침 휴식으로 쉬었어요. 폰 신호등이 주황으로 알려요.")
+    # levelFallingSkips counts plugged-in runs, not wakes that only decided.
+    skips = sum(num(v) or 0 for k, v in today.items() if k.endswith("Skips") and k != "levelFallingSkips")
+    burst, stale, cut = (num(today.get(k)) or 0 for k in ("wakeBurstMin", "plugStale", "wakeBurstCut"))
+    if skips > WAKE_LOOP_SKIPS or burst >= WAKE_LOOP_BURST_MIN or stale >= WAKE_LOOP_PLUG_STALE:
+        add(T_WAKE_LOOP, f"오늘 결정만 한 깨움 {skips}번, 한 분에 10번 넘게 깬 분 {burst}번, 끊은 분 {cut}번, 플러그 없는 충전 발화 {stale}번"
+            f"(시스템 충전 중 {num(today.get('plugStaleSysCharging')) or 0}, 아님 {num(today.get('plugStaleSysNot')) or 0}).\n"
+            f"기준: 깨움 300번 초과, 바쁜 분 3번, 충전 발화 100번 (지난 한 달 하루 최대 101번).")
     a, b = wasted_share(today), wasted_share(sub(p, "prev"))
     if a is not None and b is not None and a > PIECES_WASTED_SHARE and b > PIECES_WASTED_SHARE:
         add(T_PIECES_WASTED, f"자막 실행 시간 중 버려진 조각의 몫이 오늘 {round(a * 100)}%, 전날 {round(b * 100)}%예요 (기준 20%, 2일 연속).\n"

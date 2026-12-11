@@ -752,7 +752,7 @@ def pw(today=None, prev=None, waiting=None, **kw):
 
 class V36PowerTest(unittest.TestCase):
     """DESIGN_V6 3.3: the battery, the charger wait and the wasted pieces."""
-    POWER = (w.T_BATTERY_HEAVY, w.T_CHARGER_WAIT, w.T_PIECES_WASTED)
+    POWER = (w.T_BATTERY_HEAVY, w.T_CHARGER_WAIT, w.T_PIECES_WASTED, w.T_WAKE_LOOP)
 
     def got(self, ph, history=None):
         return [p for p in w.evaluate(NOW, ph, {"processed": 1}, None, 0, history=history) if p["title"] in self.POWER]
@@ -778,6 +778,20 @@ class V36PowerTest(unittest.TestCase):
         # An earlier heartbeat of the same day does not make two days.
         same = phone(atMs=NOW - 3 * H, power=pw(today=heavy))
         self.assertEqual([], self.got(phone(power=pw(today=heavy)), history=[same]))
+
+    def test_wake_loop(self):
+        # 12/11: thousands of wakes that only decided.
+        got = self.got(phone(power=pw(today={"budgetSkips": 9025, "inCallSkips": 4413, "hotSkips": 162, "wakeBurstMin": 0})))
+        self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in got])
+        self.assertIn("13600번", got[0]["body"])
+        # The month's busiest day, and plugged-in runs counted as levelFallingSkips: quiet.
+        self.assertEqual([], self.got(phone(power=pw(today={"gapSkips": 60, "budgetSkips": 41, "levelFallingSkips": 900}))))
+        self.assertEqual([], self.got(phone(power=pw(today={"gapSkips": 300}))))
+        # Busy minutes or the charger trigger fired off the plug, alone.
+        self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in self.got(phone(power=pw(today={"wakeBurstMin": 3})))])
+        self.assertEqual([], self.got(phone(power=pw(today={"wakeBurstMin": 2, "plugStale": 99}))))
+        got = self.got(phone(power=pw(today={"plugStale": 100, "plugStaleSysCharging": 100})))
+        self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in got]);self.assertIn("시스템 충전 중 100", got[0]["body"])
 
     def test_charger_wait_over_36_hours(self):
         got = self.got(phone(power=pw(waiting={"n": 4, "oldestMin": 37 * 60})))

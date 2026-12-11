@@ -65,4 +65,18 @@ class WakeLoopGuardTest {
         val d=PowerText.dayBlock(o.optJSONObject("today"),0)
         assertEquals(4,d.getLong("plugStale"));assertEquals(2,d.getLong("plugStaleSysCharging"));assertEquals(1,d.getLong("plugStaleSysNot"))
     }
+
+    /** 12/11 (cut): the 11th wake that only decided in a minute drops the charger trigger and does not arm it again; the next
+     * hourly tick (a new minute) arms it as usual. Plugged in it is dropped as always. */
+    @Test fun aBusyMinuteDropsTheChargerTriggerUntilTheNextTick() {
+        var o=JSONObject();val arms=ArrayList<Boolean>()
+        fun wake(at:Long) { o=PowerStats.noteBurst(o,at);arms+=CallTranscriptionWork.plugAfterWait(false,PowerStats.burstN(o)) }
+        repeat(12) { wake(t0+it*1_000L) }
+        assertEquals(List(10) { true }+listOf(false,false),arms)
+        wake(t0+3_600_000L)
+        assertTrue("the next tick arms it again",arms.last());assertEquals(1,PowerStats.burstN(o))
+        assertFalse(CallTranscriptionWork.plugAfterWait(true,1))
+        o=PowerStats.add(o,t0,"wakeBurstCut")
+        assertEquals(1,PowerText.dayBlock(o.optJSONObject("today"),0).getLong("wakeBurstCut"))
+    }
 }
