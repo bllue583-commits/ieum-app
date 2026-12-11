@@ -436,6 +436,12 @@ internal object PowerStats {
         o.put("lastRunEndMs",now)
         return o
     }
+    /** 12/11: more than this many wakes that only decided within a minute make that minute count in today.wakeBurstMin. */
+    const val BURST_WAKES=10
+    /** 12/11: a wake that only decided, into the minute window "burst"{atMs,n}; the minute's [BURST_WAKES]+1st counts it once. */
+    fun noteBurst(old:JSONObject?,now:Long):JSONObject { val o=copy(old);val b=sub(o,"burst")
+        if(now-b.optLong("atMs",0)>=60_000 || now<b.optLong("atMs",0)) { b.put("atMs",now);b.put("n",0) }
+        inc(b,"n");if(b.optLong("n")==BURST_WAKES+1L) inc(today(o,PowerPolicy.day(now)),"wakeBurstMin");return o }
     /** A wake that only decided (no piece): counted under "<reason>Skips". */
     fun noteSkip(old:JSONObject?,now:Long,reason:String):JSONObject { val o=copy(old);inc(today(o,PowerPolicy.day(now)),reason+"Skips");return o }
     /** Today's budget was found used up ("min" or "pct"). */
