@@ -528,16 +528,22 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         val falling=start.isPlugged && budget.levelFalling
         val pre={ o:JSONObject -> first(o).let { if(falling) PowerStats.add(it,now,"levelFallingRuns") else it } }
         // 12/11: armed a minute late, so a trigger the system fires at once cannot wake the run again and again.
-        if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true,PLUG_DELAY_MS)
+        if(decision !is PowerPolicy.Decision.Wait) { if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true,PLUG_DELAY_MS) }
         if(decision is PowerPolicy.Decision.Wait) {
             // Only decided: no run counted, no budget used (DESIGN_V6 함정 ⑥). An explicit delay, not WorkManager's backoff.
             // 12/11: one write; more than [PowerStats.BURST_WAKES] such wakes in a minute count a minute in wakeBurstMin.
+            // 12/11 (cut): from the minute's [PowerStats.BURST_WAKES]+1st such wake on, the charger trigger is dropped and not
+            // armed again (only the delayed retry and the night's wake below), whatever path the wakes come by; the next
+            // hourly tick arms it as usual. The first of those wakes counts in today.wakeBurstCut.
+            var burstN=0L
             savePower(settings) { o -> var x=PowerStats.noteBurst(PowerStats.noteSkip(pre(o),now,decision.reason),now)
+                burstN=PowerStats.burstN(x);if(burstN==PowerStats.BURST_WAKES+1L) x=PowerStats.add(x,now,"wakeBurstCut")
                 // v5.0 r31-1: in the night's hours "budget" is the night's limit (the day's is not looked at then).
                 if(decision.reason=="budget") { if(PowerPolicy.nightHours(now)) PowerPolicy.nightHit(budget)?.let { x=PowerStats.noteNightHit(x,now,it) }
                     else PowerPolicy.budgetHit(budget)?.let { x=PowerStats.noteBudgetHit(x,now,it) } }
                 // v3.6.1 (T1): why it is hot, counted; the rest clears a slow verdict once it is over.
                 if(decision.reason=="hot") x=PowerStats.noteHot(x,now,if(start.thermal>=PowerPolicy.SEVERE) "severe" else PowerPolicy.hotWhy(start,budget));x }
+            when(plugAfterWait(start.isPlugged,burstN)) { true -> armPlug(storage,true,PLUG_DELAY_MS);false -> armPlug(storage,false) }
             decision.retryInMs?.let { later(storage,it) }
             // The waiting count opens the store: at most every half hour from a wake that only decided.
             if(decision.reason!="gap" && decision.reason!="inCall" && now-(power(settings).optJSONObject("waiting")?.optLong("atMs",0) ?: 0)>=TranscriptionPower.BATTERY_RUN_GAP_MS) noteWaiting(settings,now)
@@ -776,6 +782,9 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 OneTimeWorkRequestBuilder<CallTranscriptionTick>().setInitialDelay(delayMs.coerceAtLeast(60_000L),TimeUnit.MILLISECONDS).build())
         }
         /** v3.6: the charger trigger, armed while on battery (KEEP), dropped while plugged in (it would only queue one more run). */
+        /** 12/11: after a wake that only decided, the [burstN]th of its minute: arm the charger trigger (true) or drop it
+         * (false). Plugged in it is dropped as always; past [PowerStats.BURST_WAKES] in the minute it is dropped too (the cut). */
+        fun plugAfterWait(plugged:Boolean,burstN:Long):Boolean = !plugged && burstN<=PowerStats.BURST_WAKES
         /** 12/11: how late a wake of the run arms the charger trigger. */
         const val PLUG_DELAY_MS=60_000L
         fun armPlug(context:Context,on:Boolean,delayMs:Long=0) = runCatching {
