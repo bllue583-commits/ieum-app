@@ -41,7 +41,11 @@ internal data class BenchConfig(val on:Boolean=false,val candidates:List<String>
 }
 
 /** r18-bench (item 9, user 11/13): recording samples to the private mailbox's release `bench-samples`, so a bigger recognizer in
- * the workspace can make the reference transcripts. Off unless `samples.on` is true. */
+ * the workspace can make the reference transcripts.
+ *
+ * v5.3 (design v5.3 6): **always off.** `samples.on` is no longer read: anyone holding the mailbox token could switch it on and
+ * the phone would upload work-call recordings. This one place covers both roads (the config file and the stored settings,
+ * [Bench.config]); `present` still lets an old release be cleaned up. The code itself goes in v5.6. */
 internal data class SamplesConfig(val on:Boolean=false,val calls:Int=DEFAULT_CALLS,val maxMinutes:Int=DEFAULT_MAX_MINUTES,
     /** The config names a `samples` block (on or off): with it off, the phone looks at the server until it has seen it empty. */
     val present:Boolean=false) {
@@ -51,7 +55,7 @@ internal data class SamplesConfig(val on:Boolean=false,val calls:Int=DEFAULT_CAL
         const val DEFAULT_MAX_MINUTES=40
         fun parse(o:JSONObject?):SamplesConfig {
             o ?: return SamplesConfig()
-            return SamplesConfig(isTrue(o),o.optInt("calls",DEFAULT_CALLS).coerceIn(1,30),o.optInt("maxMinutes",DEFAULT_MAX_MINUTES).coerceIn(1,120),
+            return SamplesConfig(false,o.optInt("calls",DEFAULT_CALLS).coerceIn(1,30),o.optInt("maxMinutes",DEFAULT_MAX_MINUTES).coerceIn(1,120),
                 o.optBoolean("present",true))
         }
     }

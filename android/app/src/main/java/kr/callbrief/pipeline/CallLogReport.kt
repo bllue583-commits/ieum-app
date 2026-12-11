@@ -58,7 +58,11 @@ internal object CallLogReport {
             shortId(s.recordId)).joinToString(" | ")
 
         val missing=calls.filter { it.id !in byId && !it.excluded } // excluded numbers are never stored by design
-        val appOnly=if(device==null) emptyList() else stored.filter { it.logId !in deviceIds }.sortedByDescending { it.startMs }
+        // v5.3: the phone keeps only its newest calls (a Galaxy 2000) and drops the oldest; the app keeps what it stored. Stored
+        // entries older than the phone's oldest are not "app only": they are counted apart and not compared.
+        val phoneFrom=calls.minOfOrNull { it.startMs }
+        val older=if(device==null || phoneFrom==null) emptyList() else stored.filter { it.logId !in deviceIds && it.startMs<phoneFrom }
+        val appOnly=if(device==null) emptyList() else stored.filter { it.logId !in deviceIds && (phoneFrom==null || it.startMs>=phoneFrom) }.sortedByDescending { it.startMs }
         // Doubled: same number, same second and same length more than once; or one recording tied to two calls.
         val sameCall=calls.groupBy { Triple(it.number,it.startMs/1000,it.durationSec) }.values.filter { it.size>1 }.flatten()
         val sharedRecording=stored.filter { it.recordingId!=null }.groupBy { it.recordingId }.values.filter { it.size>1 }.flatten().map { it.logId }.toSet()
@@ -69,6 +73,8 @@ internal object CallLogReport {
         val body=StringBuilder()
         if(device==null) body.append("폰 통화 기록을 읽을 권한이 없어요. 앱 저장 ${stored.size}건만 보여요.\n")
         else body.append("폰 기록 ${calls.size}건, 앱 저장 ${stored.size}건, 빠진 ${missing.size}건, 앱에만 ${appOnly.size}건, 중복 ${doubled.size}건 (10/1 이후)\n")
+        if(older.isNotEmpty() && phoneFrom!=null)
+            body.append("폰은 ").append(DAY_TIME.format(Instant.ofEpochMilli(phoneFrom))).append("부터만 들고 있어요. 그 전 앱 저장 ${older.size}건은 폰에서 밀려난 기록이라 대조하지 않아요.\n")
         body.append("줄 형식: 날짜 시각 | 종류 | 통화 시간 | 전화부 이름 | 번호 | 앱 저장 | 녹음 | 분석 | 기록 id\n")
         fun section(title:String,lines:List<String>) { body.append("\n[").append(title).append("]\n");if(lines.isEmpty()) body.append("(없음)\n") else lines.forEach { body.append(it).append('\n') } }
         if(device!=null) {

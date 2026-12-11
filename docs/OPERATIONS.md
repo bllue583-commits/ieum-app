@@ -147,9 +147,10 @@ v3.1 이전 앱(11/6 아침 폰은 v3.1, 1040)은 v3.2 이후 키(`transcription
 |---|---|
 | `allowed` | 통화 기록 읽기 권한이 있는가(false면 `deviceTotal`, `latestDeviceLogMs`가 null이고 비교하지 않음) |
 | `fromMs`, `todayFromMs` | 아래 두 묶음의 시작: 10/1 0시(KST), 오늘 0시(KST) |
-| `since`, `today` | 10/1 이후와 오늘의 폰 통화 기록: `total`, `incoming`(받은 전화), `outgoing`(건 전화), `missed`(부재중), `rejected`(거절), `other`(차단·음성사서함 등 나머지), `recorded`(받은/건 통화 중 녹음과 짝지어진 수), `unrecordedCalls`(통화했는데 녹음이 없는 수), `personal`(개인 번호 통화 수). 유형별 수와 `personal`은 폰 통화 기록(CallLog provider)에서, `recorded`와 `unrecordedCalls`는 앱이 저장한 call_log에서 센다 |
+| `since`, `today` | 10/1 이후와 오늘의 폰 통화 기록: `total`, `incoming`(받은 전화), `outgoing`(건 전화), `missed`(부재중), `rejected`(거절), `other`(차단·음성사서함 등 나머지), `recorded`(받은/건 통화 중 녹음과 짝지어진 수), `unrecordedCalls`(통화했는데 녹음이 없는 수), `personal`(개인 번호 통화 수). 유형별 수와 `personal`은 폰 통화 기록(CallLog provider)에서, `recorded`와 `unrecordedCalls`는 앱이 저장한 call_log에서 센다. 폰 쪽 수는 폰이 아직 들고 있는 것만이라 `since`는 `phoneFromMs`가 10/1보다 늦으면 10/1부터가 아니다(v5.3) |
 | `latestDeviceLogMs`, `latestStoredLogMs` | 폰 통화 기록의 가장 최근 항목 시각, 앱이 저장한 call_log의 가장 최근 시각. 앞이 뒤보다 많이 앞서면 저장이 따라오지 못함(앱 저장은 매시간 우편함 틱에서) |
-| `deviceTotal`, `storedTotal` | 10/1 이후 폰 통화 기록 전체 건수(최대 20,000건까지 셈), 앱이 저장한 건수 |
+| `deviceTotal`, `storedTotal` | 폰과 앱이 둘 다 들고 있는 구간(`phoneFromMs`부터)의 폰 통화 기록 건수(제외 번호 빼고, 최대 20,000건까지 셈)와 앱이 저장한 건수. v5.3부터: 폰은 최신 통화만 들고 옛것부터 지우므로(갤럭시 2000건) 그 전 구간은 비교하지 않음 |
+| `phoneFromMs`, `storedAllTotal` | 폰이 들고 있는 가장 오래된 통화 시각(제외 번호 포함, 없으면 10/1, 권한 없으면 null)과 10/1 이후 앱 저장 전체 건수(v5.3) |
 | `mismatchSinceMs` | 두 건수가 처음 달라진 시각(0: 같음). 2시간 넘게 다르면 워치독 이슈 |
 
 이름, 전화번호, 파일 이름, 폴더 경로, 통화 내용은 이 파일에 절대 넣지 않는다(PhoneStatusTest가 확인). `droppedSegments`, `cleaned`는 넣지 않는다.

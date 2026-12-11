@@ -15,6 +15,9 @@ import re
 import sys
 
 CANDIDATES = {"a", "b", "c"}
+# v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
+FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
+WHOLE_W = (0.02, 0.05, 0.1, 0.2)
 
 
 def _int(v, lo, hi):
@@ -101,7 +104,7 @@ def problems(cfg):
             out.append("review must be an object")
         else:
             for k in rv:
-                if k not in ("on", "perDay", "randomShare"):
+                if k not in ("on", "perDay", "randomShare", "flagQ", "wholeW"):
                     out.append(f"review: unknown key {k}")
             if not isinstance(rv.get("on"), bool):
                 out.append("review.on must be true or false (not a string)")
@@ -110,6 +113,12 @@ def problems(cfg):
             rs = rv.get("randomShare")
             if rs is not None and not (isinstance(rs, (int, float)) and not isinstance(rs, bool) and 0.1 <= rs <= 1):
                 out.append("review.randomShare must be 0.1..1 (the random share is what the scorecard counts)")
+            # v5.3 (design v5.3 10): the sample's coins. The phone takes only these values; anything else keeps the current
+            # one, so the copy step refuses it. randomShare is no longer read by v5.3 phones (kept for older builds).
+            for k, allowed in (("flagQ", FLAG_Q), ("wholeW", WHOLE_W)):
+                if k in rv and not (isinstance(rv[k], (int, float)) and not isinstance(rv[k], bool)
+                                    and any(abs(rv[k] - a) < 1e-9 for a in allowed)):
+                    out.append(f"review.{k} must be one of {', '.join(str(a) for a in allowed)}")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
