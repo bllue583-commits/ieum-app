@@ -104,8 +104,9 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     fun finishedOf(ids:List<String>):Int = if(ids.isEmpty()) 0 else
         db.query("SELECT count(DISTINCT recording_id) AS n FROM call_transcription_jobs WHERE (state='DONE' OR state='SKIPPED' AND reason='NO_SPEECH') AND recording_id IN(${ids.joinToString(",") { "?" }})",*ids.toTypedArray())
             .single()["n"].let { (it as Number).toInt() }
-    /** v5.4 C1: rows waiting after a codec error (read before the offer pass, which resets a queued row's reason). */
-    fun codecQueued():Set<Key> = db.query("SELECT recording_id,source_version,audio_sha FROM call_transcription_jobs WHERE state='QUEUED' AND reason='CodecException'")
+    /** v5.4 C1: rows waiting after a codec error, revived ones too (the reason stays while the row is queued: [offer], and the
+     * runner keeps it when such a row is stopped or yields). */
+    fun codecQueued():Set<Key> = db.query("SELECT recording_id,source_version,audio_sha FROM call_transcription_jobs WHERE state='QUEUED' AND reason='$CODEC_REASON'")
         .map { Key(it["recording_id"].toString(),(it["source_version"] as Number).toLong(),it["audio_sha"].toString()) }.toSet()
     /** v5.4 C1 (for the call list file): the call time of each recording whose text failed (FAILED now), from [fromMs] on. */
     fun failedCallTimes(fromMs:Long):List<Long> = db.query("SELECT DISTINCT j.recording_id,coalesce(r.original_started_at_ms,l.filename_time_candidate_ms) AS at FROM call_transcription_jobs j "+
@@ -190,8 +191,11 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
     /** Which recording goes next (r12-8 A2, v3.7 T2 DESIGN_V7 3.1, order in [QueueOrder]). With [oldBefore] (처음 정리)
      * recordings before it come after all newer ones. The rows are read with their order fields and sorted by the pure
      * [QueueOrder.compare] (a few hundred rows at most). */
-    fun nextQueued(oldBefore:Long?=null,battery:BatteryWindow?=null):Job? {
-        if(battery!=null) return nextShort(battery)
+    fun nextQueued(oldBefore:Long?=null,battery:BatteryWindow?=null,
+                   /** v5.4: rows this run sent back after a codec error, passed over until the next run. */
+                   skip:Set<Key> =emptySet()):Job? {
+        if(battery!=null) return nextShort(battery,skip)
+        val (skipSql,skipArgs)=skipSql(skip)
         val at="coalesce(x.original_started_at_ms,x.modified_at_ms,0)"
         val queued="coalesce(j.queued_ms,j.updated_ms)"
         val parts="EXISTS(SELECT 1 FROM call_transcription_parts p WHERE p.recording_id=j.recording_id AND p.source_version=j.source_version AND p.audio_sha=j.audio_sha)"
@@ -199,7 +203,7 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
                 CASE WHEN $parts THEN 1 ELSE 0 END AS q_parts,$queued AS q_entered,$at AS q_at
             FROM call_transcription_jobs j JOIN ($select WHERE r.owner_key=? AND gone.ciphertext_sha256 IS NULL) x
             ON x.recording_id=j.recording_id AND x.source_version=j.source_version AND x.audio_sha256=j.audio_sha
-            WHERE j.state='QUEUED'""".trimIndent(),GeneralLocalStore.OWNER)
+            WHERE j.state='QUEUED'$skipSql""".trimIndent(),GeneralLocalStore.OWNER,*skipArgs)
         if(rows.isEmpty()) return null
         val t=now()
         fun n(v:Any?)=(v as? Number)?.toLong() ?: 0L
@@ -229,23 +233,28 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         return "coalesce(j.audio_ms,$logged,$record,CASE WHEN CAST(? AS REAL)>0 AND $byteCount>0 THEN CAST($byteCount/CAST(? AS REAL) AS INTEGER) END)"
     }
     /** Short calls of today, newest first: the filter is in SQL, so a long call at the top never ends a battery run (DESIGN_V6 함정 ③). */
-    private fun nextShort(w:BatteryWindow):Job? = nextShortRow(w)?.let{Job(candidate(it),it["state"].toString(),it["reason"].toString(),(it["attempts"] as Number).toInt())}
+    /** v5.4: SQL that leaves out the rows of [skip] (j = the job row), and its arguments. */
+    private fun skipSql(skip:Set<Key>):Pair<String,Array<Any?>> = if(skip.isEmpty()) "" to emptyArray() else
+        " AND (j.recording_id||'|'||j.source_version||'|'||j.audio_sha) NOT IN(${skip.joinToString(",") { "?" }})" to
+            skip.map { "${it.recordingId}|${it.sourceVersion}|${it.audioSha}" }.toTypedArray<Any?>()
+    private fun nextShort(w:BatteryWindow,skip:Set<Key> =emptySet()):Job? = nextShortRow(w,skip)?.let{Job(candidate(it),it["state"].toString(),it["reason"].toString(),(it["attempts"] as Number).toInt())}
     /** r23 review: the length (ms) of the call a battery run would take first ([nextShort]), null without one. */
     fun nextShortLengthMs(w:BatteryWindow):Long? = nextShortRow(w)?.let { (it["q_len"] as? Number)?.toLong() }
-    private fun nextShortRow(w:BatteryWindow):Map<String,Any?>? {
+    private fun nextShortRow(w:BatteryWindow,skip:Set<Key> =emptySet()):Map<String,Any?>? {
         val at="coalesce(x.original_started_at_ms,x.modified_at_ms,0)"
+        val (skipSql,skipArgs)=skipSql(skip)
         val bpm=w.bytesPerMs ?: 0.0
         // v5.0 r31-1: an unknown length (NULL) is never taken (it fails the >=), as for the day's window.
         if(w.night) return db.query("""SELECT * FROM (SELECT j.state,j.reason,j.attempts,j.updated_ms AS job_updated_ms,x.*,$at AS q_at,${lengthSql("x.byte_count",at)} AS q_len
             FROM call_transcription_jobs j JOIN ($select WHERE r.owner_key=? AND gone.ciphertext_sha256 IS NULL) x
             ON x.recording_id=j.recording_id AND x.source_version=j.source_version AND x.audio_sha256=j.audio_sha
-            WHERE j.state='QUEUED' AND j.charging_only=0) WHERE q_at>=CAST(? AS INTEGER) AND q_len>=CAST(? AS INTEGER)
-            ORDER BY q_len,q_at DESC,job_updated_ms LIMIT 1""".trimIndent(),bpm,bpm,GeneralLocalStore.OWNER,w.fromMs,NIGHT_MIN_LEN_MS).singleOrNull()
+            WHERE j.state='QUEUED' AND j.charging_only=0$skipSql) WHERE q_at>=CAST(? AS INTEGER) AND q_len>=CAST(? AS INTEGER)
+            ORDER BY q_len,q_at DESC,job_updated_ms LIMIT 1""".trimIndent(),bpm,bpm,GeneralLocalStore.OWNER,*skipArgs,w.fromMs,NIGHT_MIN_LEN_MS).singleOrNull()
         return db.query("""SELECT * FROM (SELECT j.state,j.reason,j.attempts,j.updated_ms AS job_updated_ms,x.*,$at AS q_at,${lengthSql("x.byte_count",at)} AS q_len
             FROM call_transcription_jobs j JOIN ($select WHERE r.owner_key=? AND gone.ciphertext_sha256 IS NULL) x
             ON x.recording_id=j.recording_id AND x.source_version=j.source_version AND x.audio_sha256=j.audio_sha
-            WHERE j.state='QUEUED' AND j.charging_only=0) WHERE q_at>=CAST(? AS INTEGER) AND q_len>=CAST(? AS INTEGER) AND q_len<=CAST(? AS INTEGER)
-            ORDER BY q_at DESC,job_updated_ms LIMIT 1""".trimIndent(),bpm,bpm,GeneralLocalStore.OWNER,w.fromMs,TranscriptionPower.SHORT_MIN_MS,TranscriptionPower.SHORT_MAX_MS)
+            WHERE j.state='QUEUED' AND j.charging_only=0$skipSql) WHERE q_at>=CAST(? AS INTEGER) AND q_len>=CAST(? AS INTEGER) AND q_len<=CAST(? AS INTEGER)
+            ORDER BY q_at DESC,job_updated_ms LIMIT 1""".trimIndent(),bpm,bpm,GeneralLocalStore.OWNER,*skipArgs,w.fromMs,TranscriptionPower.SHORT_MIN_MS,TranscriptionPower.SHORT_MAX_MS)
             .singleOrNull()
     }
     /** Bytes per ms of the recordings whose decoded length is known (for [BatteryWindow]); null without any. */
@@ -377,6 +386,8 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         const val LOG_AFTER_MS=60_000L
         /** r12-8 A4: the reason of a job whose piece ran into the native deadline (the piece is halved, the attempt given back). */
         const val DEADLINE="ANDROID_STT_DEADLINE"
+        /** v5.4 C1: the reason of a row sent back by a codec error (and of one failed for good by it). */
+        const val CODEC_REASON="CodecException"
         const val STALE_RUNNING_MS=11*60_000L
         /** v3.6 W4: this many native deadlines on one recording send it to the charger. */
         const val DEADLINES_TO_CHARGER=2

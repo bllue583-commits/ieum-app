@@ -342,10 +342,10 @@ internal class CallTranscriptionRunner(
             // r12-8 A3: late in the run no new recording is begun (it would only be cut off by the time limit); the next run takes it.
             if(taken>0 && now()-runStarted>=minOf(newWorkMs,runLimitMs))return Pass("MORE",done,failed,pieces)
             if(taken>0 && !keepGoing())return Pass("YIELD",done,failed,pieces)
-            val job=store.nextQueued(oldBefore(),battery) ?: return Pass("IDLE",done,failed,pieces)
+            // v5.4 C1: a row a codec error sent back in this run is passed over (it keeps its place for the next run, a new
+            // codec); the rest of the queue goes on, and an empty rest ends the run IDLE (review 12/11: it ended the run before).
+            val job=store.nextQueued(oldBefore(),battery,codecBack) ?: return Pass(if(codecBack.isEmpty()) "IDLE" else CODEC_RETRY,done,failed,pieces)
             val c=job.candidate
-            // v5.4 C1: the row a codec error sent back comes first again: the run ends here and the next one (a new codec) takes it.
-            if(c.key in codecBack) return Pass(CODEC_RETRY,done,failed,pieces)
             if(holdOld(c))return Pass("WAIT_POWER",done,failed) // new ones come first: everything after this is old too
             if(!store.claim(c.key))return@repeat
             lastStopHarmless=false;laterInRun=taken++>0
@@ -393,7 +393,7 @@ internal class CallTranscriptionRunner(
     companion object {
         const val MAX_ATTEMPTS=3
         /** v5.4 C1: the failure code of a MediaCodec.CodecException, and the run's end when it sent the recording back. */
-        const val CODEC="CodecException"
+        const val CODEC=CallTranscriptionStore.CODEC_REASON
         const val CODEC_RETRY="CODEC_RETRY"
         fun codecError(e:Throwable,code:String)=code==CODEC || generateSequence(e) { it.cause }.take(5).any { it is android.media.MediaCodec.CodecException }
         /** The native run ends by itself after this long (the work limit is 10 minutes; one piece must not outlast it). */
@@ -639,7 +639,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     else if(run.mode!=PowerPolicy.Mode.BATTERY || BatterySnapshot.read(storage).isPlugged) enqueue(applicationContext) else later(applicationContext,TranscriptionPower.BATTERY_RUN_GAP_MS)
                 }
                 // v5.0 r31-1 (11-6 H5): nothing left for this run before the night: the night's own wake, if it has work.
-                if(pass.state=="IDLE") armNightIfDue(storage,settings,end,store)
+                // v5.4: a run whose only rows left were sent back by a codec error found nothing else to take either.
+                if(pass.state=="IDLE" || pass.state==CallTranscriptionRunner.CODEC_RETRY) armNightIfDue(storage,settings,end,store)
                 Result.success()
             } }
         } catch(_:Exception) {

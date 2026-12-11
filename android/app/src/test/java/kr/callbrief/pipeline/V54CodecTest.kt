@@ -100,6 +100,35 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         }
     }
 
+    /** Like [Source], but only the recordings read as [bad] bytes fail; [onSecond] runs as the second piece arrives. */
+    private inner class PerRecording(val bad:Int=1):PipelineAudioSource {
+        val software=ArrayList<Boolean>();var onSecond:()->Unit={}
+        override fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink)=decode(input,mime,false,sink)
+        override fun decode(input:PipelineAudioInput,mime:String,software:Boolean,sink:PipelineChunkSink):PipelineAudioInfo {
+            this.software+=software
+            sink.chunk(0,0,FloatArray(16_000) { 0.1f })
+            if(input.size==bad.toLong()) throw CodecException()
+            onSecond()
+            sink.chunk(1,120_000,FloatArray(16_000) { 0.1f })
+            return PipelineAudioInfo(240_000,false,2)
+        }
+    }
+
+    /** Review 12/11: the row a codec error sent back is passed over in that run; the other recordings still go through. */
+    @Test fun aCodecErrorDoesNotHoldUpTheRestOfTheQueue() {
+        rec("bad",base-3_600_000);rec("good",base-7_200_000);rec("good2",base-10_800_000)
+        val src=PerRecording()
+        val t=CallTranscriber { _,_,_ -> listOf(CallTranscript.Segment(0,900,"네 견적 보냈어요")) }
+        CallTranscriptionStore(context,{ clock },{}).use { s ->
+            val pass=CallTranscriptionRunner(s,model,src,t,read={ c -> PipelineBytesInput(ByteArray(if(c.key.recordingId=="bad") 1 else 10)) },
+                skipReason={null},sink={sink},now={clock}).run()
+            assertEquals("only the sent-back row was left: the run ends as such",CallTranscriptionRunner.CODEC_RETRY,pass.state)
+            assertEquals(setOf("good","good2"),sunk.toSet())
+            assertEquals("QUEUED" to ("CodecException" to 1),state(s,"bad"))
+            assertEquals("the bad one was tried once in the run",3,src.software.size)
+        }
+    }
+
     @Test fun onlyRecentPermanentCodecFailuresAreRevived() {
         rec("old",base-20*86_400_000L);rec("recent",base-86_400_000L);rec("stalled",base-86_400_000L)
         CallTranscriptionStore(context,{ clock },{}).use { s -> s.offerAll(s.candidates(),{null},{false}) }
