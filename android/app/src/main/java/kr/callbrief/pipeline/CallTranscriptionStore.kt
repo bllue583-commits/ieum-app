@@ -149,9 +149,11 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
         val state=if(eligible)"QUEUED" else "SKIPPED"
         db.execute("INSERT OR IGNORE INTO call_transcription_jobs(recording_id,source_version,audio_sha,state,reason,updated_ms,queued_ms) VALUES(?,?,?,?,?,?,?)",
             c.key.recordingId,c.key.sourceVersion,c.key.audioSha,state,reason,now(),if(eligible) now() else null)
-        // A skipped row that becomes eligible enters the queue now; a queued one keeps its entry time.
-        db.execute("UPDATE call_transcription_jobs SET queued_ms=CASE WHEN ?='QUEUED' AND state!='QUEUED' THEN ? ELSE queued_ms END,state=?,reason=?,updated_ms=? WHERE recording_id=? AND source_version=? AND audio_sha=? AND state IN('QUEUED','SKIPPED') AND (state!=? OR reason!=?) AND NOT (state='SKIPPED' AND reason='NO_SPEECH')",
-            state,now(),state,reason,now(),c.key.recordingId,c.key.sourceVersion,c.key.audioSha,state,reason);null
+        // A skipped row that becomes eligible enters the queue now; a queued one keeps its entry time. v5.4 C1 (review 12/11):
+        // a queued row waiting after a codec error ([CODEC_REASON], revived ones too) keeps that reason while it stays queued:
+        // it is what sends the next try to a software decoder ([codecQueued]).
+        db.execute("UPDATE call_transcription_jobs SET queued_ms=CASE WHEN ?='QUEUED' AND state!='QUEUED' THEN ? ELSE queued_ms END,reason=CASE WHEN ?='QUEUED' AND state='QUEUED' AND reason='$CODEC_REASON' THEN reason ELSE ? END,state=?,updated_ms=? WHERE recording_id=? AND source_version=? AND audio_sha=? AND state IN('QUEUED','SKIPPED') AND (state!=? OR reason!=?) AND NOT (state='SKIPPED' AND reason='NO_SPEECH') AND NOT (?='QUEUED' AND state='QUEUED' AND reason='$CODEC_REASON')",
+            state,now(),state,reason,state,now(),c.key.recordingId,c.key.sourceVersion,c.key.audioSha,state,reason,state);null
     }
 
     /** Every candidate through [offer] inside one transaction (r7-1, review #2): the protected store snapshots the whole

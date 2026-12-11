@@ -321,9 +321,12 @@ internal class CallTranscriptionRunner(
     internal fun endStopped(k:CallTranscriptionStore.Key) {
         // A time-limit stop after progress always gives the attempt back: a long call is not "stalled" (review #12).
         val refund=lastStopHarmless || refundStop(store.totalStalls(k))
-        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED","STOPPED",refundAttempt=refund)
+        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED",back(k,"STOPPED"),refundAttempt=refund)
     }
 
+    /** v5.4 C1 (review 12/11): a row on the software decoder ([codecKeys]) that goes back to the queue for another reason
+     * (a stop, a yield, a deadline) keeps the codec reason, so the next run takes the software decoder again. */
+    private fun back(k:CallTranscriptionStore.Key,reason:String)=if(k in codecKeys) CODEC else reason
     fun run(maxJobs:Int=10):Pass = try { runJobs(maxJobs) } finally { closeShared() }
     private fun runJobs(maxJobs:Int):Pass {
         store.recoverRunning(MAX_ATTEMPTS);store.skipSuperseded()
@@ -370,11 +373,11 @@ internal class CallTranscriptionRunner(
                 done++
             } catch(e:Stopped) { endStopped(c.key);return Pass("STOPPED",done,failed,pieces) }
             // v3.6 W1: the run ends itself before a piece that would not fit; the recording is first in line next time.
-            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
             // r12-8 A4: not a used-up attempt; the piece is halved next time. The rest of the run goes on.
-            catch(e:Deadline) { store.finish(c.key,"QUEUED",CallTranscriptionStore.DEADLINE,refundAttempt=true) }
+            catch(e:Deadline) { store.finish(c.key,"QUEUED",back(c.key,CallTranscriptionStore.DEADLINE),refundAttempt=true) }
             catch(e:Exception) {
-                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
                 if(stopped()){endStopped(c.key);return Pass("STOPPED",done,failed,pieces)}
                 val code=e.message?.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))} ?: e.javaClass.simpleName
                 // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
@@ -384,7 +387,7 @@ internal class CallTranscriptionRunner(
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
-                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",code)
+                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",back(c.key,code))
             }
         }
         return Pass("MORE",done,failed,pieces)

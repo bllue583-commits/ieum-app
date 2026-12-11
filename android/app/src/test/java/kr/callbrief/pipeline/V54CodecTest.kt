@@ -129,6 +129,35 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         }
     }
 
+    /** Review 12/11: the mark that sends the next try to a software decoder outlives the next runs' offer pass and a stop. */
+    @Test fun theSoftwareDecoderMarkStaysWhileTheRowWaits() {
+        rec("bad",base-3_600_000)
+        val src=PerRecording()
+        val t=CallTranscriber { _,_,_ -> listOf(CallTranscript.Segment(0,900,"네 견적 보냈어요")) }
+        var stop=false
+        CallTranscriptionStore(context,{ clock },{}).use { s ->
+            fun runner(bytes:Int)=CallTranscriptionRunner(s,model,src,t,read={ PipelineBytesInput(ByteArray(bytes)) },skipReason={null},sink={sink},now={clock},stopped={ stop })
+            runner(1).run()
+            // Offer passes of later runs (and of the app's other work) keep the reason of a row that stays queued.
+            repeat(2) { s.offerAll(s.candidates(),{null},{false}) }
+            assertEquals("QUEUED" to ("CodecException" to 1),state(s,"bad"));assertEquals(setOf(key("bad")),s.codecQueued())
+            // The next run decodes in software and is stopped part way: still marked.
+            src.onSecond={ stop=true }
+            assertEquals("STOPPED",runner(10).run().state)
+            assertEquals(listOf(false,true),src.software)
+            assertEquals("CodecException",state(s,"bad").second.first);assertEquals(setOf(key("bad")),s.codecQueued())
+            // And the one after that again in software; it goes through and the mark is gone with the row.
+            stop=false;src.onSecond={}
+            runner(10).run()
+            assertEquals(listOf(false,true,true),src.software);assertEquals("DONE",state(s,"bad").first)
+            assertTrue(s.codecQueued().isEmpty())
+            // A row without a codec error still gets its reason reset by the offer pass, as before.
+            port().use { p -> p.execute("UPDATE call_transcription_jobs SET state='QUEUED',reason='STOPPED' WHERE recording_id='bad'") }
+            s.offerAll(s.candidates(),{null},{false})
+            assertEquals("",state(s,"bad").second.first)
+        }
+    }
+
     @Test fun onlyRecentPermanentCodecFailuresAreRevived() {
         rec("old",base-20*86_400_000L);rec("recent",base-86_400_000L);rec("stalled",base-86_400_000L)
         CallTranscriptionStore(context,{ clock },{}).use { s -> s.offerAll(s.candidates(),{null},{false}) }
