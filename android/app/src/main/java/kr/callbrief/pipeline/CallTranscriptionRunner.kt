@@ -457,7 +457,24 @@ class CallTranscriptionTick(context:Context,params:WorkerParameters):Worker(cont
 /** v3.6 (DESIGN_V6 2.2-5): the charger trigger. WorkManager starts it once the phone is plugged in and charging; it only
  * queues the run (which has no constraints, so Samsung's battery protection pausing the charge does not stop it). */
 class CallTranscriptionPlug(context:Context,params:WorkerParameters):Worker(context,params) {
-    override fun doWork():Result { CallTranscriptionWork.enqueue(applicationContext);return Result.success() }
+    /** 12/11: only when the phone says it is plugged in now. Just after the plug comes out the system can still count the phone
+     * as charging for a while; queuing the run then made a wake that only decided, which armed this trigger again, which fired
+     * at once: thousands of wakes an hour. Fired off the plug it queues nothing and is not armed again here; the next wake of
+     * the run (the hourly tick, a delayed retry, new recordings) arms it, a minute late ([CallTranscriptionWork.PLUG_DELAY_MS]). */
+    override fun doWork():Result {
+        fire(runCatching { BatterySnapshot.read(applicationContext) }.getOrNull(),{ CallTranscriptionWork.enqueue(applicationContext) }) {
+            SecureSettings(applicationContext).update { s -> s.put(PipelineSettingsKeys.TRANSCRIPTION_POWER,
+                PowerStats.add(PowerStats.parse(s.optString(PipelineSettingsKeys.TRANSCRIPTION_POWER)),System.currentTimeMillis(),"plugStale").toString()) } }
+        return Result.success()
+    }
+    internal companion object {
+        /** Queues the run only when [battery] says a plug is in (unread: as before, it queues); else [stale] counts it. */
+        fun fire(battery:BatterySnapshot?,enqueue:()->Unit,stale:()->Unit):Boolean {
+            val plugged=battery?.isPlugged ?: true
+            if(plugged) enqueue() else runCatching(stale)
+            return plugged
+        }
+    }
 }
 
 /** WorkManager entry: runs soon after new recordings are imported; [CallTranscriptionTick] queues it hourly.
@@ -486,21 +503,27 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         val cores=CpuSet.readAllowed()
         // r23 review: a battery run the process died in (the app closed from the recent list) is booked once, as long as it
         // was last seen alive.
-        savePower(settings) { o -> PowerStats.settleDead(PowerStats.noteSnapshot(PowerStats.notePlug(o,start,now),start,cores,CpuSet.readCode()),now) }
-        var budget=PowerStats.budget(power(settings),start,now)
+        // 12/11: the wake's first change to the ledger is kept in memory and written once with the rest (a wake that only
+        // decided wrote the whole settings two or three times).
+        val first={ o:JSONObject -> PowerStats.settleDead(PowerStats.noteSnapshot(PowerStats.notePlug(o,start,now),start,cores,CpuSet.readCode()),now) }
+        val ledger=first(power(settings))
+        var budget=PowerStats.budget(ledger,start,now)
         var decision=PowerPolicy.decide(start,budget,now)
         // r23 review: less than a whole piece is left of the budget, but the short call a battery run would take first is
         // expected to fit: decide again with that call's own piece.
         if(decision is PowerPolicy.Decision.Wait && decision.reason=="budget" && !PowerPolicy.nightHours(now) && PowerPolicy.budgetHit(budget)=="min" && budget.batteryRunMs<TranscriptionPower.BATTERY_BUDGET_MS) {
             val len=runCatching { CallTranscriptionStore(storage).use { it.nextShortLengthMs(CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),it.bytesPerMs())) } }.getOrNull()
-            val piece=len?.let { PowerPolicy.shortPieceMs(it,PowerStats.rate(power(settings),TranscriptionPower.THREADS_OTHER)) }
+            val piece=len?.let { PowerPolicy.shortPieceMs(it,PowerStats.rate(ledger,TranscriptionPower.THREADS_OTHER)) }
             if(piece!=null && piece<PowerPolicy.pieceMs(budget)) { budget=budget.copy(pieceMs=piece);decision=PowerPolicy.decide(start,budget,now) }
         }
-        if(start.isPlugged && budget.levelFalling) savePower(settings) { PowerStats.add(it,now,"levelFallingRuns") }
-        if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true)
+        val falling=start.isPlugged && budget.levelFalling
+        val pre={ o:JSONObject -> first(o).let { if(falling) PowerStats.add(it,now,"levelFallingRuns") else it } }
+        // 12/11: armed a minute late, so a trigger the system fires at once cannot wake the run again and again.
+        if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true,PLUG_DELAY_MS)
         if(decision is PowerPolicy.Decision.Wait) {
             // Only decided: no run counted, no budget used (DESIGN_V6 함정 ⑥). An explicit delay, not WorkManager's backoff.
-            savePower(settings) { o -> var x=PowerStats.noteSkip(o,now,decision.reason)
+            // 12/11: one write; more than [PowerStats.BURST_WAKES] such wakes in a minute count a minute in wakeBurstMin.
+            savePower(settings) { o -> var x=PowerStats.noteBurst(PowerStats.noteSkip(pre(o),now,decision.reason),now)
                 // v5.0 r31-1: in the night's hours "budget" is the night's limit (the day's is not looked at then).
                 if(decision.reason=="budget") { if(PowerPolicy.nightHours(now)) PowerPolicy.nightHit(budget)?.let { x=PowerStats.noteNightHit(x,now,it) }
                     else PowerPolicy.budgetHit(budget)?.let { x=PowerStats.noteBudgetHit(x,now,it) } }
@@ -512,6 +535,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             armNightIfDue(storage,settings,now)
             return Result.success()
         }
+        savePower(settings,pre)
         val run=decision as PowerPolicy.Decision.Run
         val budgetAtStart=budget
         val threads=PowerPolicy.threads(run.threads,cores)
@@ -743,10 +767,12 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 OneTimeWorkRequestBuilder<CallTranscriptionTick>().setInitialDelay(delayMs.coerceAtLeast(60_000L),TimeUnit.MILLISECONDS).build())
         }
         /** v3.6: the charger trigger, armed while on battery (KEEP), dropped while plugged in (it would only queue one more run). */
-        fun armPlug(context:Context,on:Boolean) = runCatching {
+        /** 12/11: how late a wake of the run arms the charger trigger. */
+        const val PLUG_DELAY_MS=60_000L
+        fun armPlug(context:Context,on:Boolean,delayMs:Long=0) = runCatching {
             val wm=WorkManager.getInstance(context)
             if(on) wm.enqueueUniqueWork(PLUG,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<CallTranscriptionPlug>()
-                .setConstraints(Constraints.Builder().setRequiresCharging(true).build()).build())
+                .setConstraints(Constraints.Builder().setRequiresCharging(true).build()).apply { if(delayMs>0) setInitialDelay(delayMs,TimeUnit.MILLISECONDS) }.build())
             else wm.cancelUniqueWork(PLUG)
         }
         /** App start: hourly safety net, one pass now, and the model download if it is missing. */
