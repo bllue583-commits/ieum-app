@@ -117,6 +117,34 @@ class PhoneStatusHealthTest {
         assertFalse(o.toString().contains("9999"));assertFalse(Regex("[가-힣]").containsMatchIn(o.toString()))
         assertFalse(PhoneStatus.build(base()).has("callLog"))
     }
+    /** v5.3: the phone keeps only its newest calls (a Galaxy 2000) and drops the oldest; the app keeps what it stored. The two
+     * are compared from the phone's oldest entry, so a list cut at the front agrees, and one missing in the middle does not. */
+    @Test fun callLogIsComparedOverTheSpanBothHold() {
+        fun e(id:Long,at:Long,excluded:Boolean=false)=FirstPass.LogEntry(id,"k$id",null,at,60_000,1,excluded)
+        val day=86_400_000L;val t0=FirstPass.FROM_MS
+        val stored=(0L until 30L).map { t0+it*day } // the app stored one call a day from 10/1
+        fun storedFrom(from:Long)=stored.count { it>=from }
+        // The phone now holds only the newest 20 (its limit): 10 old ones gone from it, kept in the app.
+        val phone=(10L until 30L).map { e(it,t0+it*day) }
+        val (from,device,app)=PhoneStatus.compared(phone,::storedFrom)
+        assertEquals(t0+10*day,from);assertEquals(20,device);assertEquals(20,app)
+        assertEquals(0L,PhoneStatus.mismatchSince(0,device,app,1_000))
+        // One in the middle gone from the app (or the phone): still a disagreement.
+        val (_,d2,a2)=PhoneStatus.compared(phone) { f -> storedFrom(f)-1 }
+        assertEquals(1_000L,PhoneStatus.mismatchSince(0,d2,a2,1_000))
+        val (_,d3,a3)=PhoneStatus.compared(phone.filterNot { it.id==20L },::storedFrom)
+        assertEquals(1_000L,PhoneStatus.mismatchSince(0,d3,a3,1_000))
+        // The oldest entry left on the phone is an excluded one: the span still starts there, and it is not counted (E9).
+        val withExcluded=listOf(e(99,t0+9*day+1,excluded=true))+phone
+        assertEquals(t0+9*day+1,PhoneStatus.commonFrom(withExcluded));assertEquals(20,PhoneStatus.compared(withExcluded,::storedFrom).second)
+        // Nothing on the phone (or no permission): from 10/1, as before. Never before 10/1.
+        assertEquals(t0,PhoneStatus.commonFrom(emptyList()));assertEquals(t0,PhoneStatus.commonFrom(listOf(e(1,t0-day))))
+        // The heartbeat carries where the comparison starts and the app's own count since 10/1.
+        val status=PhoneStatus.CallLogStatus(true,t0,t0,PhoneStatus.CallLogWindow(),PhoneStatus.CallLogWindow(),null,null,device,app,0,
+            phoneFromMs=from,storedAllTotal=stored.size)
+        val o=PhoneStatus.build(base().copy(callLog=status)).getJSONObject("callLog")
+        assertEquals(from,o.getLong("phoneFromMs"));assertEquals(30,o.getInt("storedAllTotal"));assertEquals(20,o.getInt("storedTotal"))
+    }
     /** Design 3.6 item 2: the new heartbeat fields, null when the phone does not know yet; counts and codes only. */
     @Test fun watchFieldsAreThereAndHoldNoContent() {
         val keys=listOf("newQueuedCount","newOldestQueuedMs","oldQueuedCount","lastDiscoveryAttemptMs","lastDiscoveryOutcome","inventoryTruncated",

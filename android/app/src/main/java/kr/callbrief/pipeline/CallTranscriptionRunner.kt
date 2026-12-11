@@ -321,9 +321,12 @@ internal class CallTranscriptionRunner(
     internal fun endStopped(k:CallTranscriptionStore.Key) {
         // A time-limit stop after progress always gives the attempt back: a long call is not "stalled" (review #12).
         val refund=lastStopHarmless || refundStop(store.totalStalls(k))
-        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED","STOPPED",refundAttempt=refund)
+        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED",back(k,"STOPPED"),refundAttempt=refund)
     }
 
+    /** v5.4 C1 (review 12/11): a row on the software decoder ([codecKeys]) that goes back to the queue for another reason
+     * (a stop, a yield, a deadline) keeps the codec reason, so the next run takes the software decoder again. */
+    private fun back(k:CallTranscriptionStore.Key,reason:String)=if(k in codecKeys) CODEC else reason
     fun run(maxJobs:Int=10):Pass = try { runJobs(maxJobs) } finally { closeShared() }
     private fun runJobs(maxJobs:Int):Pass {
         store.recoverRunning(MAX_ATTEMPTS);store.skipSuperseded()
@@ -342,10 +345,10 @@ internal class CallTranscriptionRunner(
             // r12-8 A3: late in the run no new recording is begun (it would only be cut off by the time limit); the next run takes it.
             if(taken>0 && now()-runStarted>=minOf(newWorkMs,runLimitMs))return Pass("MORE",done,failed,pieces)
             if(taken>0 && !keepGoing())return Pass("YIELD",done,failed,pieces)
-            val job=store.nextQueued(oldBefore(),battery) ?: return Pass("IDLE",done,failed,pieces)
+            // v5.4 C1: a row a codec error sent back in this run is passed over (it keeps its place for the next run, a new
+            // codec); the rest of the queue goes on, and an empty rest ends the run IDLE (review 12/11: it ended the run before).
+            val job=store.nextQueued(oldBefore(),battery,codecBack) ?: return Pass(if(codecBack.isEmpty()) "IDLE" else CODEC_RETRY,done,failed,pieces)
             val c=job.candidate
-            // v5.4 C1: the row a codec error sent back comes first again: the run ends here and the next one (a new codec) takes it.
-            if(c.key in codecBack) return Pass(CODEC_RETRY,done,failed,pieces)
             if(holdOld(c))return Pass("WAIT_POWER",done,failed) // new ones come first: everything after this is old too
             if(!store.claim(c.key))return@repeat
             lastStopHarmless=false;laterInRun=taken++>0
@@ -370,11 +373,11 @@ internal class CallTranscriptionRunner(
                 done++
             } catch(e:Stopped) { endStopped(c.key);return Pass("STOPPED",done,failed,pieces) }
             // v3.6 W1: the run ends itself before a piece that would not fit; the recording is first in line next time.
-            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
             // r12-8 A4: not a used-up attempt; the piece is halved next time. The rest of the run goes on.
-            catch(e:Deadline) { store.finish(c.key,"QUEUED",CallTranscriptionStore.DEADLINE,refundAttempt=true) }
+            catch(e:Deadline) { store.finish(c.key,"QUEUED",back(c.key,CallTranscriptionStore.DEADLINE),refundAttempt=true) }
             catch(e:Exception) {
-                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
                 if(stopped()){endStopped(c.key);return Pass("STOPPED",done,failed,pieces)}
                 val code=e.message?.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))} ?: e.javaClass.simpleName
                 // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
@@ -384,7 +387,7 @@ internal class CallTranscriptionRunner(
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
-                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",code)
+                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",back(c.key,code))
             }
         }
         return Pass("MORE",done,failed,pieces)
@@ -393,7 +396,7 @@ internal class CallTranscriptionRunner(
     companion object {
         const val MAX_ATTEMPTS=3
         /** v5.4 C1: the failure code of a MediaCodec.CodecException, and the run's end when it sent the recording back. */
-        const val CODEC="CodecException"
+        const val CODEC=CallTranscriptionStore.CODEC_REASON
         const val CODEC_RETRY="CODEC_RETRY"
         fun codecError(e:Throwable,code:String)=code==CODEC || generateSequence(e) { it.cause }.take(5).any { it is android.media.MediaCodec.CodecException }
         /** The native run ends by itself after this long (the work limit is 10 minutes; one piece must not outlast it). */
@@ -639,7 +642,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     else if(run.mode!=PowerPolicy.Mode.BATTERY || BatterySnapshot.read(storage).isPlugged) enqueue(applicationContext) else later(applicationContext,TranscriptionPower.BATTERY_RUN_GAP_MS)
                 }
                 // v5.0 r31-1 (11-6 H5): nothing left for this run before the night: the night's own wake, if it has work.
-                if(pass.state=="IDLE") armNightIfDue(storage,settings,end,store)
+                // v5.4: a run whose only rows left were sent back by a codec error found nothing else to take either.
+                if(pass.state=="IDLE" || pass.state==CallTranscriptionRunner.CODEC_RETRY) armNightIfDue(storage,settings,end,store)
                 Result.success()
             } }
         } catch(_:Exception) {

@@ -263,7 +263,9 @@ export function outcomeOf(meta, answer, atMs) {
   // hashes only. h/c/pi come from a v2 clip (null from a v1 clip); stage1 false: the person saw the app's answer first
   // (no "write first" step yet), so these answers are kept apart from later ones that have it.
   Object.assign(out, { v: OUTCOME_V, schema: meta.schema ?? "ieum.review.v1", h: meta.h ?? null, c: meta.c ?? null,
-    pi: typeof meta.pi === "number" ? meta.pi : null, sample: meta.sample ?? (random ? "whole" : "flag"), retest: meta.retest === true,
+    pi: typeof meta.pi === "number" ? meta.pi : null,
+    // 12/10: the chance at the draw, before thinning (clip meta pi0 since v5.3); kept for a later reading, not in the weights.
+    pi0: typeof meta.pi0 === "number" ? meta.pi0 : null, sample: meta.sample ?? (random ? "whole" : "flag"), retest: meta.retest === true,
     stage1: false });
   const lines = meta.lines || [];
   const marks = answer.lines || [];
