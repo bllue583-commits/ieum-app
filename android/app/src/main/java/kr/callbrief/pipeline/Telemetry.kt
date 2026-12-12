@@ -145,7 +145,7 @@ internal object Telemetry {
         o.optJSONArray("top")?.let { a -> for(i in 0 until minOf(a.length(),DB_TOP)) a.optJSONObject(i)?.let { e ->
             val name=PhoneStatus.code(e.optString("name")).take(40);if(name.isEmpty() || name.count(Char::isDigit)>=6) return@let
             top.put(JSONObject().put("name",name).put("rows",e.optLong("rows")).put("chars",e.optLong("chars"))
-                .put("dChars",(e.opt("dChars") as? Number) ?: JSONObject.NULL)) } }
+                .put("dChars",(e.opt("dChars") as? Number) ?: JSONObject.NULL).put("dRows",(e.opt("dRows") as? Number) ?: JSONObject.NULL)) } }
         return JSONObject().put("day",o.optString("day").takeIf { Regex("""\d{4}-\d{2}-\d{2}""").matches(it) } ?: JSONObject.NULL)
             .put("atMs",o.optLong("atMs")).put("totalRows",o.optLong("totalRows")).put("totalChars",o.optLong("totalChars")).put("top",top)
             .put("rest",rest(o,top))
