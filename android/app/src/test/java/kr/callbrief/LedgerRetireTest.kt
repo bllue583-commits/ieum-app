@@ -220,7 +220,7 @@ class LedgerRetireTest {
             assertEquals(0,r.deleted[LedgerPrune.QUEUE_ROWS]);assertEquals(rowsBefore,count("discovery_queue_rows"));assertEquals(0L,s.retireCutoffMs())
             assertEquals(0,s.pruneLedger(now+2*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
             assertEquals(7,s.pruneLedger(now+3*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
-            copy.parentFile!!.delete()
+            assertTrue(copy.parentFile!!.delete())
         }
     }
 
