@@ -14,6 +14,8 @@ internal object Telemetry {
     const val TRACE_STARTS=120
     /** Tables kept in `dbTables.top`. */
     const val DB_TOP=8
+    /** v5.6: the other tables in `dbTables.rest` (the store has about 40; the rows of the small ones grew unseen). */
+    const val DB_REST=40
     /** Report days kept in [PipelineSettingsKeys.REPORT_COVERAGE_DAYS] (heartbeat report.recent). */
     const val COVERAGE_DAYS=7
     /** A segment over this is no routine value: counted as over7d and left out of the percentiles (DESIGN_V7 3.3). */
@@ -120,27 +122,44 @@ internal object Telemetry {
     /** `dbTables`: the [DB_TOP] tables with the most characters (then rows) of [sizes] (name, rows, chars), each {name, rows,
      * chars, dChars} (dChars: the change since [prev], the last count; null without one). Schema names only, cut to codes. */
     fun dbTables(sizes:List<Triple<String,Long,Long>>,prev:JSONObject?,now:Long):JSONObject {
-        val before=HashMap<String,Long>()
-        prev?.optJSONArray("all")?.let { a -> for(i in 0 until a.length()) a.optJSONArray(i)?.let { e -> before[e.optString(0)]=e.optLong(2) } }
+        val before=HashMap<String,Long>();val rowsBefore=HashMap<String,Long>()
+        prev?.optJSONArray("all")?.let { a -> for(i in 0 until a.length()) a.optJSONArray(i)?.let { e -> before[e.optString(0)]=e.optLong(2);rowsBefore[e.optString(0)]=e.optLong(1) } }
         val clean=sizes.map { (n,r,c) -> Triple(PhoneStatus.code(n).take(40),r.coerceAtLeast(0),c.coerceAtLeast(0)) }.filter { it.first.isNotEmpty() }
         val top=JSONArray()
         clean.sortedWith(compareByDescending<Triple<String,Long,Long>> { it.third }.thenByDescending { it.second }).take(DB_TOP).forEach { (n,r,c) ->
-            top.put(JSONObject().put("name",n).put("rows",r).put("chars",c).put("dChars",before[n]?.let { c-it } ?: JSONObject.NULL)) }
-        // Every table's count is kept in the settings ("all") for tomorrow's dChars; the heartbeat takes "top" only.
-        val all=JSONArray();clean.forEach { (n,r,c) -> all.put(JSONArray().put(n).put(r).put(c)) }
+            top.put(JSONObject().put("name",n).put("rows",r).put("chars",c).put("dChars",before[n]?.let { c-it } ?: JSONObject.NULL)
+                .put("dRows",rowsBefore[n]?.let { r-it } ?: JSONObject.NULL)) }
+        // Every table's count is kept in the settings ("all": [name, rows, chars, dChars, dRows]) for tomorrow's changes; the
+        // heartbeat takes "top" and, v5.6, the rest of them ("rest").
+        val all=JSONArray();clean.forEach { (n,r,c) -> all.put(JSONArray().put(n).put(r).put(c)
+            .put(before[n]?.let { c-it } ?: JSONObject.NULL).put(rowsBefore[n]?.let { r-it } ?: JSONObject.NULL)) }
         return JSONObject().put("atMs",now).put("day",day(now)).put("top",top).put("all",all)
             .put("totalChars",clean.sumOf { it.third }).put("totalRows",clean.sumOf { it.second })
     }
-    /** The heartbeat's `dbTables` from the stored count: {day, atMs, totalRows, totalChars, top[]}, null before the first count. */
+    /** The heartbeat's `dbTables` from the stored count: {day, atMs, totalRows, totalChars, top[], rest{}}, null before the first
+     * count. top[]: {name, rows, chars, dChars, dRows}. rest (v5.6): every other table, {name: [rows, chars, dChars, dRows]}
+     * (null changes before a second count, or from a count of an older build), at most [DB_REST]. */
     fun dbTablesJson(o:JSONObject?):JSONObject? {
         o ?: return null
         val top=JSONArray()
         o.optJSONArray("top")?.let { a -> for(i in 0 until minOf(a.length(),DB_TOP)) a.optJSONObject(i)?.let { e ->
             val name=PhoneStatus.code(e.optString("name")).take(40);if(name.isEmpty() || name.count(Char::isDigit)>=6) return@let
             top.put(JSONObject().put("name",name).put("rows",e.optLong("rows")).put("chars",e.optLong("chars"))
-                .put("dChars",(e.opt("dChars") as? Number) ?: JSONObject.NULL)) } }
+                .put("dChars",(e.opt("dChars") as? Number) ?: JSONObject.NULL).put("dRows",(e.opt("dRows") as? Number) ?: JSONObject.NULL)) } }
         return JSONObject().put("day",o.optString("day").takeIf { Regex("""\d{4}-\d{2}-\d{2}""").matches(it) } ?: JSONObject.NULL)
             .put("atMs",o.optLong("atMs")).put("totalRows",o.optLong("totalRows")).put("totalChars",o.optLong("totalChars")).put("top",top)
+            .put("rest",rest(o,top))
+    }
+    private fun safeName(raw:String):String? = PhoneStatus.code(raw).take(40).takeIf { it.isNotEmpty() && it.count(Char::isDigit)<6 }
+    private fun rest(o:JSONObject,top:JSONArray):JSONObject {
+        val shown=(0 until top.length()).map { top.getJSONObject(it).getString("name") }.toSet()
+        val out=JSONObject()
+        fun n(x:Any?):Any = (x as? Number)?.toLong() ?: JSONObject.NULL
+        o.optJSONArray("all")?.let { a -> for(i in 0 until a.length()) { if(out.length()>=DB_REST) break
+            val e=a.optJSONArray(i) ?: continue;val name=safeName(e.optString(0)) ?: continue
+            if(name in shown || out.has(name)) continue
+            out.put(name,JSONArray().put(e.optLong(1)).put(e.optLong(2)).put(n(e.opt(3))).put(n(e.opt(4)))) } }
+        return out
     }
 
     /** [prev] ({day: [calls, inReport, pending, failed]}, failed since r21-1) with the coverage [snapshot] ([kr.callbrief.pipeline.report.ReportCoverage.snapshot])

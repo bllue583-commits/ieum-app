@@ -177,7 +177,18 @@ class R17MeasureTest:ProtectedTextHostTestBase() {
         assertEquals(7,o.getJSONObject("report").getJSONArray("recent").length())
         val top=o.getJSONObject("dbTables").getJSONArray("top")
         assertEquals(8,top.length());assertEquals("table_12",top.getJSONObject(0).getString("name"));assertEquals(12_005L,top.getJSONObject(0).getLong("chars"))
-        assertEquals(5L,top.getJSONObject(0).getLong("dChars"));assertFalse("every table's count stays on the phone",o.getJSONObject("dbTables").has("all"))
+        assertEquals(5L,top.getJSONObject(0).getLong("dChars"));assertFalse("the stored list itself stays on the phone",o.getJSONObject("dbTables").has("all"))
+        assertEquals(0L,top.getJSONObject(0).getLong("dRows"))
+        // v5.6: every other table too, as [rows, chars, dChars, dRows].
+        val rest=o.getJSONObject("dbTables").getJSONObject("rest")
+        assertEquals(setOf("table_1","table_2","table_3","table_4","people"),rest.keys().asSequence().toSet())
+        assertEquals(listOf(30L,3005L,5L,0L),rest.getJSONArray("table_3").let { a -> (0 until 4).map { a.getLong(it) } })
+        assertTrue("no change before a second count",Telemetry.dbTablesJson(tables)!!.getJSONObject("rest").getJSONArray("people").isNull(2))
+        // A count stored by an older build ([name, rows, chars]) still gives the rest, its changes unknown.
+        val old=JSONObject(tables.toString()).put("all",JSONArray().put(JSONArray().put("people").put(3).put(0)))
+        assertTrue(Telemetry.dbTablesJson(old)!!.getJSONObject("rest").getJSONArray("people").isNull(3))
+        assertEquals("the next count reads an older build's list",4L,Telemetry.dbTables(sizes.map { Triple(it.first,it.second+4,it.third) },old,t+day)
+            .getJSONArray("all").let { a -> (0 until a.length()).map { a.getJSONArray(it) }.single { it.getString(0)=="people" }.getLong(4) })
         val day=o.getJSONObject("callLogMatch").getJSONObject("day")
         assertEquals("2027-01-19",day.getString("day"));assertEquals(4,day.getInt("noCandidate"))
         // Nothing known yet: the places are there, empty.

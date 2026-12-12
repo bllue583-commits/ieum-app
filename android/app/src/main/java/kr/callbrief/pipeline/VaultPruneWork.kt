@@ -48,11 +48,15 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
         fun pruneLedger(context:Context,now:Long):LedgerPrune.Result {
             val app=context.applicationContext
             val busy=if(OpenUpdate.inCall(app)) LedgerPrune.SKIP_IN_CALL else null
-            val r=GeneralLocalStore(CallPipelineStartup.storage(app)).use { it.pruneLedger(now,busy) }
+            // v5.6 (design v5.7 9-2 #4): the switches and the selection in force go down the call to the prune.
+            val retire=runCatching { retireOf(kr.callbrief.SecureSettings(app).snapshot()) }.getOrDefault(kr.callbrief.LedgerRetire.Retire.OFF)
+            val r=GeneralLocalStore(CallPipelineStartup.storage(app)).use { it.pruneLedger(now,busy,retire) }
             var retry=false
             runCatching { kr.callbrief.SecureSettings(app).update { s ->
                 val next=DbStore.pruneJson(r,now)
                 if(!DbStore.keepEarlier(s.opt(DbStore.PRUNE),next)) s.put(DbStore.PRUNE,next.toString())
+                // v5.6 (9-2 #3): the retirement counts under a key of their own (keepEarlier would hide a later count).
+                r.retire?.let { c -> s.put(DbStore.RETIRE,DbStore.retireJson(c,now).toString()) }
                 if(r.skipped==null) s.put(DbStore.PRUNED_VERSION,kr.callbrief.BuildConfig.VERSION_CODE.toLong())
                 else {
                     // Skipped (whatever the reason): try again an hour on, at most RETRY_MAX times a KST day.
@@ -64,6 +68,13 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
                 OneTimeWorkRequestBuilder<VaultPruneWork>().setInitialDelay(1,TimeUnit.HOURS).build()) }
             android.util.Log.i("ieum.prune","ledger ${r.deleted} skipped=${r.skipped} ms=${r.ms}")
             return r
+        }
+        /** v5.6: the switches ([kr.callbrief.DbRetire]) and the discovery's selection in force (settings, as
+         * [kr.callbrief.AutomaticRecordingDiscovery.selection]), for [kr.callbrief.LedgerRetire]. */
+        fun retireOf(s:org.json.JSONObject):kr.callbrief.LedgerRetire.Retire {
+            val sel=kr.callbrief.AutomaticRecordingDiscovery.selection(s)
+            return kr.callbrief.LedgerRetire.Retire(kr.callbrief.DbRetire.days(s),kr.callbrief.DbRetire.keepDays(s),
+                sel?.let(kr.callbrief.ProtectedDiscoveryQueue::scopeOf),sel?.treeUri)
         }
         /** v3.7 r17-3: [CallRecordStore.tableSizes] into [PipelineSettingsKeys.DB_TABLES] ([Telemetry.dbTables]); the heartbeat reads it. */
         fun noteTables(context:Context,now:Long) {
