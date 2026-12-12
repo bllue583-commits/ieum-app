@@ -96,21 +96,60 @@ internal object NumberGuard {
             if(!isNumberChar(c) || c.isDigit() && (i+1>=t.length || !(t[i+1] in MULT || t[i+1] in BIG || t[i+1].isDigit()))) { out.append(c);i++;continue }
             val parsed=parse(t,i)
             if(parsed==null) { out.append(c);i++;continue }
-            val (value,end,korean,hasMult)=parsed
+            val (value,end,korean,_)=parsed
             if(!korean) { out.append(t,i,end);i=end;continue }
-            val wordStart=i==0 || !(t[i-1] in '가'..'힣')
-            val rest=t.substring(end)
-            val unit=UNIT_AFTER.find(rest)!=null
-            val word=t.substring(i,minOf(t.length,end+3))
-            val ok=when {
-                NOT_NUMBERS.any { word.startsWith(it) } -> false
-                hasMult && end-i>=2 -> true
-                hasMult -> unit // "십 층", not "백화점"
-                else -> wordStart && unit && c !in setOf('영','공') // "삼 층", "오 톤"
-            }
-            if(ok) { out.append(value);i=end } else { out.append(c);i++ }
+            if(koreanOk(t,i,parsed)) { out.append(value);i=end } else { out.append(c);i++ }
         }
         return out.toString()
+    }
+    /** A Korean number [parsed] at [i] of [t] is read as a number (not part of a word): the rule [sino] has always used. */
+    private fun koreanOk(t:String,i:Int,parsed:Parsed):Boolean {
+        val end=parsed.end;val hasMult=parsed.hasMult;val c=t[i]
+        val wordStart=i==0 || !(t[i-1] in '가'..'힣')
+        val rest=t.substring(end)
+        val unit=UNIT_AFTER.find(rest)!=null
+        val word=t.substring(i,minOf(t.length,end+3))
+        return when {
+            NOT_NUMBERS.any { word.startsWith(it) } -> false
+            hasMult && end-i>=2 -> true
+            hasMult -> unit // "십 층", not "백화점"
+            else -> wordStart && unit && c !in setOf('영','공') // "삼 층", "오 톤"
+        }
+    }
+
+    // ---- v5.4 B4/B6: where the numbers of a text are and how they were written (counting only) ---------------------
+    const val ARABIC="arabic";const val UNIT="unit";const val HANJA="hanja";const val NATIVE_COUNT="native"
+    val KINDS=listOf(ARABIC,UNIT,HANJA,NATIVE_COUNT)
+    /** One number of a text: [kind] [ARABIC] "30", [UNIT] digits with a 자릿수 word "30만", [HANJA] Sino-Korean "삼십",
+     * [NATIVE_COUNT] native with a counter "세 개" (the number word only); [from] until [to] in the text as given. */
+    data class NumberSpan(val kind:String,val from:Int,val to:Int)
+    private val ARABIC_RUN=Regex("\\d+(?:[.,]\\d+)*")
+    /** The numbers of [text] as [normalize] reads them (same Sino rule, same native words), in order, without overlap.
+     * The text is not changed: counters on the heartbeat and the would-be flags of v5.8 (B6) read the spans. */
+    fun numberSpans(text:String):List<NumberSpan> {
+        val t=String(CharArray(text.length) { text[it].lowercaseChar() }) // same length, so the spans fit [text]
+        val native=NATIVE.findAll(t).mapNotNull { m -> val n=m.groupValues[1].length+m.groupValues[2].length
+            if(n==0) null else NumberSpan(NATIVE_COUNT,m.range.first,m.range.first+n) }.toList()
+        val out=ArrayList<NumberSpan>();var i=0;var k=0
+        while(i<t.length) {
+            while(k<native.size && native[k].to<=i) k++
+            if(k<native.size && native[k].from<=i) { out+=native[k];i=native[k].to;continue }
+            val c=t[i]
+            if(c in '0'..'9') {
+                val m=ARABIC_RUN.matchAt(t,i) ?: run { i++;null } ?: continue
+                val end=m.range.last+1
+                val lastRun=i+(m.value.indexOfLast { it=='.' || it==',' }+1)
+                val p=if(end<t.length && (t[end] in MULT || t[end] in BIG)) parse(t,lastRun) else null
+                val span=if(p!=null && p.korean && p.end>end) NumberSpan(UNIT,i,p.end) else NumberSpan(ARABIC,i,end)
+                out+=span;i=span.to;continue
+            }
+            if(c in SINO || c in MULT || c in BIG) {
+                val p=parse(t,i)
+                if(p!=null && p.korean && koreanOk(t,i,p)) { out+=NumberSpan(HANJA,i,p.end);i=p.end;continue }
+            }
+            i++
+        }
+        return out
     }
     private data class Parsed(val value:Long,val end:Int,val korean:Boolean,val hasMult:Boolean)
     /** The longest valid number starting at [from]: digits, a Sino digit before a multiplier, multipliers, 만/억 groups. */

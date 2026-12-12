@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -15,6 +16,7 @@
 struct Timings {
     float encode_ms = 0, decode_ms = 0, batchd_ms = 0, prompt_ms = 0, sample_ms = 0;
     int fail_p = 0, fail_h = 0;
+    int encode_runs = -1; // v5.4 B2: "encode time = X ms / N runs"; whisper.cpp prints max(1, n), so 0 runs reads as 1
 };
 static std::mutex timings_mutex;
 static Timings * timings_capture = nullptr; // set only while whisper_print_timings runs, under timings_mutex
@@ -29,6 +31,9 @@ static void quiet_log(enum ggml_log_level, const char * text, void *) {
     const char * f = std::strstr(text, "fallbacks =");
     if (f) { int p = 0, h = 0; if (std::sscanf(f + std::strlen("fallbacks ="), "%d p / %d h", &p, &h) == 2) { t->fail_p = p; t->fail_h = h; } }
     read_ms(text, "encode time =", t->encode_ms);
+    const char * e = std::strstr(text, "encode time =");
+    const char * r = e ? std::strchr(e, '/') : nullptr;
+    if (r) { int n = 0; if (std::sscanf(r + 1, "%d runs", &n) == 1) t->encode_runs = n; }
     read_ms(text, "decode time =", t->decode_ms);
     read_ms(text, "batchd time =", t->batchd_ms);
     read_ms(text, "prompt time =", t->prompt_ms);
@@ -114,6 +119,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_kr_callbrief_AndroidWhisperNative_open(J
 // {temperature_inc (<0: library default 0.2), best_of (<1: default 5), beam_size (<2: greedy as before), suppress_nst (>0.5: on)}.
 // Output (v3.3, 3.2-1): each segment also carries "tokens":[[text,p,t0ms,t1ms],...] (special tokens left out, token-level
 // timestamps on) and the piece carries "timings" (ms and fallback counts of this piece). Old readers ignore both keys.
+// v5.4: segments also carry "nsp" (no-speech probability, %.9g so neighbouring windows stay apart; -1 if not finite), each token a 5th element (its byte
+// length) and timings "encodeRuns" (-1 if the log line was not read). Readers before v5.4 ignore all three.
 extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_transcribeChunk(
         JNIEnv * env, jobject, jlong handle, jfloatArray pcm, jstring language, jint seconds, jstring prompt, jfloatArray options) {
     const int min_segments = 0, max_segments = 2048; const size_t max_output = 1048576;
@@ -161,6 +168,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_t
         json += "{\"offsets\":{\"from\":" + std::to_string(whisper_full_get_segment_t0(h->ctx,i)*10);
         json += ",\"to\":" + std::to_string(whisper_full_get_segment_t1(h->ctx,i)*10);
         json += "},\"text\":" + quote(whisper_full_get_segment_text(h->ctx,i));
+        const float nsp = whisper_full_get_segment_no_speech_prob(h->ctx,i); // v5.4: read by the counts only
+        json += ",\"nsp\":" + (std::isfinite(nsp) ? fixed(nsp,"%.9g") : std::string("-1"));
         json += ",\"tokens\":[";
         const int tokens = whisper_full_n_tokens(h->ctx,i); bool first = true;
         for (int j=0; j<tokens; ++j) {
@@ -168,13 +177,18 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_kr_callbrief_AndroidWhisperNative_t
             if (d.id >= eot) continue; // timestamps and the other special tokens
             if (!first) { json += ','; }
             first = false;
-            json += '[' + quote(whisper_full_get_token_text(h->ctx,i,j)) + ',' + fixed(d.p,"%.3f") + ',' + std::to_string(d.t0*10) + ',' + std::to_string(d.t1*10) + ']';
+            const char * piece = whisper_full_get_token_text(h->ctx,i,j);
+            // v5.4: the 5th element is the token's raw byte length, so a span can be mapped to its tokens even where
+            // one token holds half of a Korean character (the decoded text then shows U+FFFD)
+            json += '[' + quote(piece) + ',' + fixed(d.p,"%.3f") + ',' + std::to_string(d.t0*10) + ',' + std::to_string(d.t1*10);
+            json += ',' + std::to_string(piece ? std::strlen(piece) : 0) + ']';
         }
         json += "]}";
     }
     json += "],\"timings\":{\"encodeMs\":" + fixed(after.encode_ms,"%.1f") + ",\"decodeMs\":" + fixed(after.decode_ms,"%.1f");
     json += ",\"batchdMs\":" + fixed(after.batchd_ms,"%.1f") + ",\"promptMs\":" + fixed(after.prompt_ms,"%.1f") + ",\"sampleMs\":" + fixed(after.sample_ms,"%.1f");
-    json += ",\"fallbackP\":" + std::to_string(after.fail_p - before.fail_p) + ",\"fallbackH\":" + std::to_string(after.fail_h - before.fail_h) + '}';
+    json += ",\"fallbackP\":" + std::to_string(after.fail_p - before.fail_p) + ",\"fallbackH\":" + std::to_string(after.fail_h - before.fail_h);
+    json += ",\"encodeRuns\":" + std::to_string(after.encode_runs) + '}';
     json += ",\"runtime\":\"whisper.cpp-v1.7.6-android-cpu\"}";
     h->deadline_ms.store(0);
     if (json.size() > max_output) { fail(env,"ANDROID_STT_OUTPUT_LIMIT"); return nullptr; }

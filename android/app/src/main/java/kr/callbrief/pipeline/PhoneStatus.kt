@@ -68,6 +68,8 @@ internal object PhoneStatus {
         val bench:JSONObject?=null,val samples:JSONObject?=null,
         /** 확인 요청 (DESIGN_V8 10): `review` ([kr.callbrief.pipeline.review.Review.heartbeat]), counts only; left out while never on. */
         val review:JSONObject?=null,
+        /** v5.4 B1: `vad` ([VadStats]), what set the silence threshold of transcribed recordings; left out before the first. */
+        val vad:JSONObject?=null,
         /** v3.9 r20-2 (DESIGN_V7 6): `feedback{wrong, undone}` ([TaskFeedback.heartbeat]), counts only; zeros when null. */
         val feedback:JSONObject?=null,
         /** v4.1 r22-1: `privacy{keptByName, keptByLink, uploadedUnlinked}` ([privacy]; v5.0 r31-1: keptByTime, heldAmbiguous,
@@ -216,6 +218,7 @@ internal object PhoneStatus {
         i.bench?.let { o.put("bench",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.samples?.let { o.put("samples",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         i.review?.let { o.put("review",kr.callbrief.pipeline.bench.Bench.safe(it)) }
+        i.vad?.let { o.put("vad",kr.callbrief.pipeline.bench.Bench.safe(it)) }
         o.put("feedback",TaskFeedback.heartbeat(i.feedback?.let { JSONObject().put(TaskFeedback.KEY,it) }))
         o.put("privacy",i.privacy ?: JSONObject.NULL)
         o.put("selfCheck",i.selfCheck ?: JSONObject.NULL)
@@ -429,7 +432,7 @@ internal object PhoneStatus {
             powerLedger = runCatching { PowerText.ledger(s) }.getOrNull(),
             v37 = runCatching { v37(app,s,now) }.onFailure { Log.w(TAG,"v3.7 numbers not read: ${it.javaClass.simpleName}") }.getOrDefault(V37()),
             security = runCatching { security(s) }.getOrNull(),certUnknown = UpdateCert.unknownCount(s),
-            bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),
+            bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),vad = VadStats.heartbeat(s),
             feedback = TaskFeedback.heartbeat(s),privacy = privacy(s),selfCheck = selfCheck(s),
             weather = runCatching { kr.callbrief.pipeline.report.Weather.heartbeat(s,now) }.getOrNull())
     }
@@ -443,6 +446,11 @@ internal object PhoneStatus {
         // v5.0 r31-1 (DESIGN_V8 11-3, 11-6): the time check's forgotten and held calls, and its failed passes.
         .put("keptByTime",s.optLong(CallRecordStore.PRIVACY_N_KEPT_BY_TIME,0)).put("heldAmbiguous",s.optLong(CallRecordStore.PRIVACY_N_HELD_AMBIGUOUS,0))
         .put("timeCheckFailed",s.optLong(CallRecordStore.PRIVACY_N_TIME_CHECK_FAILED,0))
+        // v5.4 (E9): stored entries removed by a rule added after the phone dropped them, the recordings that lost their link,
+        // and the last pass that removed any (numbers and a time only).
+        .put("lateRuleRows",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS,0)).put("lateRuleUnlinked",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED,0))
+        .put("lateRuleLast",runCatching { JSONObject(s.optString(CallRecordStore.PRIVACY_LATE_RULE_LAST)).let { l ->
+            JSONObject().put("ms",l.optLong("ms")).put("rows",l.optLong("rows")).put("unlinked",l.optLong("unlinked")) } }.getOrNull() ?: JSONObject.NULL)
     /** v3.8 r18-lock: the certificate check and the number hash salt, yes/no and counts only (never the salt). */
     internal fun security(s:JSONObject):JSONObject { val o=UpdateCert.heartbeat(s);val p=kr.callbrief.LocalPrivacy.heartbeat(s)
         for(k in p.keys()) o.put(k,p.get(k));return o }
@@ -460,8 +468,11 @@ internal object PhoneStatus {
         val starts=jsonOf(s,PipelineSettingsKeys.TRACE_TEXT_START)
         var latency:JSONObject?=null;var trace:org.json.JSONArray?=null;var window:JSONObject?=null
         runCatching { kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app)).let { db ->
-            val rows=db.stageRows(now-LATENCY_DAYS*Telemetry.DAY_MS) { id -> starts?.optLong(id,0)?.takeIf { it>0 } }
+            val byId=db.stageRowsById(now-LATENCY_DAYS*Telemetry.DAY_MS) { id -> starts?.optLong(id,0)?.takeIf { it>0 } }
+            val rows=byId.values.toList()
             latency=JSONObject().put("segments",Telemetry.segments(rows)).put("day",Telemetry.dayLatency(rows,now)).put("over7d",Telemetry.over7d(rows))
+            // v5.4 D1: the first upload of calls sent again (textToUpload above stays, one version beside it).
+            runCatching { val f=FirstUpload.latency(byId.toList(),FirstUpload.firsts(s),now);for(k in f.keys()) latency?.put(k,f.get(k)) }
             trace=Telemetry.trace(rows)
             db.transcriptionWindow(now-14*Telemetry.DAY_MS)?.let { (c,f,p) -> window=Telemetry.window14(c,f,p) }
         } }.onFailure { Log.w(TAG,"stages not read: ${it.javaClass.simpleName}") }
@@ -510,11 +521,25 @@ internal object PhoneStatus {
     }
     /** r12-8: the queue's numbers from the job ledger plus the day's runs from settings; null when neither could be read. */
     private fun transcription(app:Context,s:JSONObject):JSONObject? {
-        val o=runCatching { CallTranscriptionStore(app).use { it.heartbeat() } }.onFailure { Log.w(TAG,"transcription not read: ${it.javaClass.simpleName}") }.getOrNull()
+        val o=runCatching { CallTranscriptionStore(app).use { st -> st.heartbeat().also { h ->
+            // v5.4 C1: where the decoder failed, and how many of the revived recordings went through.
+            runCatching { CodecFails.heartbeat(s) { ids -> st.finishedOf(ids) } }.getOrNull()?.let { h.put("codecFail",it) } } } }.onFailure { Log.w(TAG,"transcription not read: ${it.javaClass.simpleName}") }.getOrNull()
         val runs=jsonOf(s,PipelineSettingsKeys.TRANSCRIPTION_RUNS)
         val decode=jsonOf(s,STT_DECODE)
         if(o==null && runs==null && decode==null) return null
-        return (o ?: JSONObject()).apply { runs?.let { put("runs",it) };decode?.let { put("decode",it) } }
+        return (o ?: JSONObject()).apply { runs?.let { put("runs",it) };decode?.let { put("decode",runCatching { decodeOut(it) }.getOrDefault(it)) } }
+    }
+    /** v5.4: the running totals of [STT_DECODE] as the heartbeat carries them: "counts" spread into numbers, flagsWould,
+     * numP and clean (with the clean-up kinds kept beside them). Numbers only. */
+    internal fun decodeOut(d:JSONObject):JSONObject {
+        val o=JSONObject(d.toString())
+        val kinds=o.optJSONObject("clean");o.remove("clean")
+        val counts=o.optJSONObject("counts");o.remove("counts")
+        val h=SttCounts.heartbeat(counts ?: JSONObject())
+        val clean=h.getJSONObject("clean")
+        for(k in listOf("phrase","repeat","inside")) clean.put(k,kinds?.optLong(k,0) ?: 0L)
+        for(k in h.keys()) o.put(k,h.get(k))
+        return o
     }
     /** What is actually granted now (r12-2, design 2.2-1): phone state, drawing over apps, the call redirection role, installs. */
     internal fun permissions(app:Context):Permissions? = runCatching {
@@ -543,7 +568,7 @@ internal object PhoneStatus {
         val allowed=app.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG)==android.content.pm.PackageManager.PERMISSION_GRANTED
         val rules=kr.callbrief.LocalPrivacy.rules(s)
         // Read like the hourly pass reads it; the numbers stay in this function and only counts leave it.
-        val entries=if(allowed) FirstPass.readCallLog(app,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) } else emptyList()
+        val entries=if(allowed) FirstPass.readCallLog(app,rules) else emptyList()
         val today=java.time.Instant.ofEpochMilli(now).atZone(CallRecordStore.KST).toLocalDate().atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli()
         val from=FirstPass.FROM_MS
         kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app)).let { db ->

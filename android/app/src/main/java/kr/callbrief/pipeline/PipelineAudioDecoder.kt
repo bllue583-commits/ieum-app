@@ -26,12 +26,16 @@ internal class PipelineAudioDecoder(
     private val channels:(PipelineChannelStats.Result)->Unit={},
     /** v3.3 B7 (golden variant only): [PipelineAudioMath.LOUD_SHARE] unless measured otherwise. */
     private val loudShare:Float=PipelineAudioMath.LOUD_SHARE,
+    /** v5.4 C1: where a MediaCodec failure happened (numbers only); the exception is thrown on as before. */
+    private val codecFail:(CodecFails.Fail)->Unit={},
 ):PipelineAudioSource {
-    override fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink):PipelineAudioInfo {
+    override fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink):PipelineAudioInfo=decode(input,mime,false,sink)
+    override fun decode(input:PipelineAudioInput,mime:String,software:Boolean,sink:PipelineChunkSink):PipelineAudioInfo {
         check(input.size>0){"PIPELINE_AUDIO_EMPTY"}
         val wav=PipelineAudioMath.isWav(input)
         if(!wav)check(!mime.lowercase().let{it=="audio/wav"||it=="audio/x-wav"||it=="audio/wave"}){"PIPELINE_AUDIO_WAV_HEADER"}
-        fun pass(onChunk:PipelineAudioView):PipelineAudioStream = decodeRaw(input,wav,onChunk)
+        var passNo=0
+        fun pass(onChunk:PipelineAudioView):PipelineAudioStream = decodeRaw(input,wav,++passNo,software,onChunk)
         val plan=PipelineSpeechPlan(floor=speechFloor,loudShare=loudShare)
         val first=pass{ms,x,from,to->plan.add(ms,x,from,to)} // nothing is copied in the first pass
         runCatching{channels(first.channelStats.result())}
@@ -44,12 +48,12 @@ internal class PipelineAudioDecoder(
             raw++
         }
         plan.verifyCount(raw);assembler?.finish()
-        return PipelineAudioInfo(first.durationMs,vad,index)
+        return PipelineAudioInfo(first.durationMs,vad,index,runCatching { VadStats.Counts.of(plan) }.getOrNull())
     }
 
     /** One pass without silence skipping: raw two-minute chunks as they are decoded (device tests measure the old way with it). */
-    internal fun decodeRaw(input:PipelineAudioInput,wav:Boolean=PipelineAudioMath.isWav(input),onChunk:PipelineAudioView):PipelineAudioStream =
-        if(wav) PipelineAudioMath.streamWav(input,onChunk) else decodeWithMediaCodec(input,onChunk)
+    internal fun decodeRaw(input:PipelineAudioInput,wav:Boolean=PipelineAudioMath.isWav(input),pass:Int=0,software:Boolean=false,onChunk:PipelineAudioView):PipelineAudioStream =
+        if(wav) PipelineAudioMath.streamWav(input,onChunk) else decodeWithMediaCodec(input,pass,software,onChunk)
 
     /** MediaExtractor reads the recording where it is (no copy of the file). */
     private class Source(private val input:PipelineAudioInput):MediaDataSource() {
@@ -58,9 +62,13 @@ internal class PipelineAudioDecoder(
         override fun close(){}
     }
 
-    private fun decodeWithMediaCodec(input:PipelineAudioInput,onChunk:PipelineAudioView):PipelineAudioStream {
+    private fun decodeWithMediaCodec(input:PipelineAudioInput,pass:Int,software:Boolean,onChunk0:PipelineAudioView):PipelineAudioStream {
         val extractor=MediaExtractor()
         var codec:MediaCodec?=null
+        // v5.4 C1: where a codec failure happens (stage, place in the file, time since the codec was last called, chunks out).
+        var stage="cfg";var lastCall=android.os.SystemClock.elapsedRealtime();var chunks=0;var durationUs=-1L;var isSoftware=false
+        val onChunk=PipelineAudioView { ms,x,from,to -> chunks++;onChunk0.chunk(ms,x,from,to) }
+        fun call(st:String) { stage=st;lastCall=android.os.SystemClock.elapsedRealtime() }
         try {
             extractor.setDataSource(Source(input))
             val track=(0 until extractor.trackCount).firstOrNull{
@@ -69,30 +77,35 @@ internal class PipelineAudioDecoder(
             extractor.selectTrack(track)
             val format=extractor.getTrackFormat(track)
             val mime=format.getString(MediaFormat.KEY_MIME)!!
+            if(format.containsKey(MediaFormat.KEY_DURATION)) durationUs=format.getLong(MediaFormat.KEY_DURATION)
             var rate=format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels=format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var floatPcm=false
             var stream:PipelineAudioStream?=null
-            codec=MediaCodec.createDecoderByType(mime)
-            codec.configure(format,null,null,0)
-            codec.start()
+            val soft=if(software) runCatching { softwareDecoder(mime) }.getOrNull() else null
+            val made=soft?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() } ?: MediaCodec.createDecoderByType(mime)
+            codec=made
+            isSoftware=runCatching { isSoftwareCodec(made.name) }.getOrDefault(false)
+            call("cfg");codec.configure(format,null,null,0)
+            call("start");codec.start()
             val info=MediaCodec.BufferInfo()
             var inputDone=false;var outputDone=false;var idle=0
             var scratch=ByteArray(0)
             while(!outputDone){
                 if(!inputDone){
-                    val i=codec.dequeueInputBuffer(TIMEOUT_US)
+                    call("dqIn");val i=codec.dequeueInputBuffer(TIMEOUT_US)
                     if(i>=0){
                         val buffer=codec.getInputBuffer(i)!!
                         val n=extractor.readSampleData(buffer,0)
+                        call("qIn")
                         if(n<0){codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true}
                         else{codec.queueInputBuffer(i,0,n,extractor.sampleTime,0);extractor.advance()}
                     }
                 }
-                val o=codec.dequeueOutputBuffer(info,TIMEOUT_US)
+                call("dqOut");val o=codec.dequeueOutputBuffer(info,TIMEOUT_US)
                 when {
                     o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val f=codec.outputFormat
+                        call("fmt");val f=codec.outputFormat
                         rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         floatPcm=f.containsKey(MediaFormat.KEY_PCM_ENCODING)&&f.getInteger(MediaFormat.KEY_PCM_ENCODING)==AudioFormat.ENCODING_PCM_FLOAT
                         check(stream==null){"PIPELINE_AUDIO_FORMAT_CHANGED_MIDSTREAM"}
@@ -118,6 +131,13 @@ internal class PipelineAudioDecoder(
             }
             scratch.fill(0)
             return (stream ?: error("PIPELINE_AUDIO_NO_SAMPLES")).also{it.finish()}
+        } catch(e:MediaCodec.CodecException) {
+            runCatching {
+                val at=runCatching { extractor.sampleTime }.getOrDefault(-1L)
+                val tenth=if(durationUs>0 && at>=0) (at*10/durationUs).toInt().coerceIn(0,9) else -1
+                codecFail(CodecFails.Fail(stage,pass,tenth,android.os.SystemClock.elapsedRealtime()-lastCall,chunks,e.errorCode,e.isTransient,e.isRecoverable,isSoftware))
+            }
+            throw e
         } finally {
             runCatching{codec?.stop()};runCatching{codec?.release()};runCatching{extractor.release()}
         }
@@ -125,6 +145,13 @@ internal class PipelineAudioDecoder(
 
     companion object {
         private const val TIMEOUT_US=10_000L; private const val MAX_IDLE_POLLS=500
+        /** v5.4 C1: a software-only decoder for [mime] (c2.android.* / OMX.google.*), or null. */
+        fun softwareDecoder(mime:String):String? = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime,ignoreCase=true) } }
+            .firstOrNull { isSoftwareInfo(it) }?.name
+        private fun isSoftwareInfo(i:android.media.MediaCodecInfo):Boolean =
+            if(android.os.Build.VERSION.SDK_INT>=29) i.isSoftwareOnly else isSoftwareCodec(i.name)
+        fun isSoftwareCodec(name:String)=name.startsWith("c2.android.") || name.startsWith("OMX.google.")
         /** F1 settings (the heartbeat reads them by these names): channel count of the last recording, and the running
          * mean of left/right correlation and energy ratio over the stereo recordings measured so far. */
         const val AUDIO_CHANNELS="audioChannels"

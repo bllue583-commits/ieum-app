@@ -61,7 +61,9 @@ internal data class SttDecode(
  * (v3.3, A8) counts segments whose times went backwards or had no length and were set right (start=last, end=start+1).
  * [timings]: the piece's encode/decode ms and fallback counts, when the runtime reported them (numbers only). */
 internal data class AndroidWhisperOutput(val raw:ByteArray,val text:String,val segments:JSONArray,val dropped:Int=0,val repaired:Int=0,
-    val timings:JSONObject?=null)
+    val timings:JSONObject?=null,
+    /** v5.4: the piece's counts ([kr.callbrief.pipeline.SttCounts.toJson]), numbers only; null if they could not be made. */
+    val counts:JSONObject?=null)
 
 /** Pinned APK native runtime (assets/local-stt/runtime-pin.json). The model file is owned and verified by the caller.
  * No microphone, network or account access. */
@@ -145,10 +147,12 @@ internal class AndroidWhisperEngine(private val context:Context,private val api:
         }
         /** A malformed or blank segment is dropped on its own; one whose times run backwards or have no length is set
          * right (A8: start=last end, end=start+1) and counted. The rest of the piece is kept. An empty result is silence.
-         * Reads the v3.3 output (tokens, timings) and the older one without them. */
+         * Reads the v3.3 output (tokens, timings) and the older one without them; v5.4's nsp, token bytes and encodeRuns
+         * are read only by the counts ([kr.callbrief.pipeline.SttCounts]), so the segments and their text are the same. */
         fun decodeOutput(raw:ByteArray):AndroidWhisperOutput {
             check(raw.size in 1..MAX_OUTPUT_BYTES){"ANDROID_STT_OUTPUT_LIMIT"};val o=JSONObject(String(raw,Charsets.UTF_8));val a=o.getJSONArray("transcription");check(a.length()<=MAX_SEGMENTS){"ANDROID_STT_SEGMENTS"}
             val segments=JSONArray();val text=StringBuilder();var last=0L;var dropped=0;var repaired=0
+            val counts=runCatching { kr.callbrief.pipeline.SttCounts() }.getOrNull()
             for(i in 0 until a.length()){
                 val ok=runCatching {
                     val s=a.getJSONObject(i);val offset=s.getJSONObject("offsets");var start=offset.getLong("from");var end=offset.getLong("to");val value=s.getString("text")
@@ -158,15 +162,20 @@ internal class AndroidWhisperEngine(private val context:Context,private val api:
                     if(end<=start){end=start+1;fixed=true}
                     val unsure=s.optJSONArray("tokens")?.let { runCatching { uncertainNumbers(it) }.getOrDefault(emptyList()) } ?: emptyList()
                     last=end;text.append(value);if(fixed)repaired++
-                    segments.put(JSONObject().put("startMs",start).put("endMs",end).put("text",value).apply { if(unsure.isNotEmpty()) put("uncertainNumbers",JSONArray(unsure)) });true
+                    segments.put(JSONObject().put("startMs",start).put("endMs",end).put("text",value).apply { if(unsure.isNotEmpty()) put("uncertainNumbers",JSONArray(unsure)) })
+                    // v5.4: counted after the segment is kept, on their own: a failure here never drops the line (design v5.4 9)
+                    runCatching { counts?.segment(value,s.optJSONArray("tokens"),s.optDouble("nsp",-1.0),unsure.isNotEmpty()) }
+                    true
                 }.getOrDefault(false)
                 if(!ok)dropped++
             }
             val timings=o.optJSONObject("timings")?.let { t -> JSONObject().apply { for(k in TIMING_KEYS) t.optDouble(k).takeIf { it.isFinite() && it>=0 }?.let { put(k,it) } } }?.takeIf { it.length()>0 }
-            return AndroidWhisperOutput(raw.clone(),text.toString(),segments,dropped,repaired,timings)
+            return AndroidWhisperOutput(raw.clone(),text.toString(),segments,dropped,repaired,timings,runCatching { counts?.toJson() }.getOrNull())
         }
         /** The numbers of the native "timings" block that are kept (ms and fallback counts). */
-        val TIMING_KEYS=listOf("encodeMs","decodeMs","batchdMs","promptMs","sampleMs","fallbackP","fallbackH")
+        val TIMING_KEYS=listOf("encodeMs","decodeMs","batchdMs","promptMs","sampleMs","fallbackP","fallbackH","encodeRuns")
+        /** Counts among [TIMING_KEYS] (summed as whole numbers): the fallbacks and, from v5.4, the encoder runs (B2). */
+        val TIMING_COUNTS=setOf("fallbackP","fallbackH","encodeRuns")
     }
 }
 

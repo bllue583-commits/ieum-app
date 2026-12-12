@@ -39,11 +39,16 @@ internal class PipelineBytesInput(private val bytes:ByteArray,private val length
 
 /** One 16 kHz mono piece, in order: [index] 0,1,2..., [offsetMs] the original position of its first sample. */
 internal fun interface PipelineChunkSink { fun chunk(index:Int,offsetMs:Long,pcm:FloatArray) }
-internal class PipelineAudioInfo(val durationMs:Long,val vadApplied:Boolean,val chunks:Int)
+internal class PipelineAudioInfo(val durationMs:Long,val vadApplied:Boolean,val chunks:Int,
+    /** v5.4 B1: what set the silence threshold of this decode (numbers only); null where the source does not say. */
+    val speech:VadStats.Counts?=null)
 internal interface PipelineAudioSource {
     /** Streams [input] as 16 kHz mono pieces to [sink] while holding about one piece of PCM (never the whole recording).
      * The sink may run Whisper on each piece before the next is decoded. */
     fun decode(input:PipelineAudioInput,mime:String,sink:PipelineChunkSink):PipelineAudioInfo
+    /** v5.4 C1: [software] true after a codec failure: a software-only decoder by name, where there is one. Sources without a
+     * choice decode as above. */
+    fun decode(input:PipelineAudioInput,mime:String,software:Boolean,sink:PipelineChunkSink):PipelineAudioInfo = decode(input,mime,sink)
 }
 /** A short recording fully in memory (tests, the settings screen check): (original start ms, samples) pieces. */
 internal class PipelineDecodedAudio(val durationMs:Long, val chunks:List<Pair<Long,FloatArray>>, val vadApplied:Boolean)
