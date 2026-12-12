@@ -212,7 +212,7 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         port().use { p -> p.execute("UPDATE call_transcription_jobs SET reason='CodecException',attempts=1 WHERE recording_id='soft'") }
         CallTranscriptionStore(context,{ clock },{}).use { s ->
             assertTrue(s.claim(key("soft")));assertTrue(s.claim(key("plain")))
-            clock+=11*60_000L
+            clock+=CallTranscriptionStore.STALE_RUNNING_MS+60_000L // past the stale limit (a row exactly at it is not yet stale)
             s.recoverRunning(CallTranscriptionRunner.MAX_ATTEMPTS)
             assertEquals("QUEUED" to ("CodecException" to 2),state(s,"soft"));assertEquals(setOf(key("soft")),s.codecQueued())
             assertEquals("QUEUED" to ("INTERRUPTED" to 1),state(s,"plain"))
