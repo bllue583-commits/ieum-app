@@ -52,13 +52,13 @@ class LedgerRetireTest {
     private class Source:SelectedRecordingSource {
         override val explicitlySyntheticScope=true
         override val rootUri="content://ieum.synthetic/tree/chosen"
-        val docs=linkedMapOf<String,SourceDocument>();val bytes=hashMapOf<String,ByteArray>();var opens=0
+        val docs=linkedMapOf<String,SourceDocument>();val bytes=hashMapOf<String,ByteArray>();var opens=0;val opened=mutableListOf<String>()
         override fun checkSelected(){}
         override fun inventory()=SourceInventory(docs.values.toList(),docs.keys.toSet(),true)
         override fun stat(document:SourceDocument):SourceDocument {if(!bytes.containsKey(document.documentId))throw FileNotFoundException("SYNTHETIC_MISSING");return docs.getValue(document.documentId)}
         override fun excluded(document:SourceDocument)=false
         override fun checkReadable(document:SourceDocument){}
-        override fun open(document:SourceDocument):InputStream {opens++;return ByteArrayInputStream(bytes.getValue(document.documentId))}
+        override fun open(document:SourceDocument):InputStream {opens++;opened+=document.documentId;return ByteArrayInputStream(bytes.getValue(document.documentId))}
         fun put(id:String="one",sample:Int=0,name:String="SYNTHETIC_LEDGER_$id.wav",samples:Int=4,modified:Long=1_700_000_000_000L) {
             val b=ByteBuffer.allocate(44+2*samples).order(ByteOrder.LITTLE_ENDIAN).apply{put("RIFF".toByteArray());putInt(36+2*samples);put("WAVEfmt ".toByteArray());putInt(16);putShort(1);putShort(1);putInt(8000);putInt(16000);putShort(2);putShort(16);put("data".toByteArray());putInt(2*samples);repeat(samples){putShort(sample.toShort())}}.array()
             bytes[id]=b;docs[id]=SourceDocument(id,"$rootUri/document/$id",name,b.size.toLong(),"audio/wav",modified,false)
@@ -168,6 +168,111 @@ class LedgerRetireTest {
             assertEquals(now-30*day,s.retireCutoffMs())
             assertEquals(now-20*day,s.raiseRetireCutoff(now-20*day))
             assertEquals(now-20*day,s.retireCutoffMs())
+        }
+    }
+
+    private fun ledger()=listOf("source_versions","recordings").associateWith { count(it) }
+    /** Three old files and one of two days ago, all stored; a row of an older selection of the same folder. */
+    private fun oldFolder(s:GeneralLocalStore,src:Source,t:Time){
+        src.put("a");src.put("b");src.put("c");src.put("new",sample=2,modified=now-2*day)
+        session(s,src,t).use{n->stored(n,t)}
+        session(s,src,t,revision=2).use{n->stored(n,t)}
+    }
+
+    /** R3-R6: switched on (30 days), one run copies the file first (copy_v57), raises the cutoff and deletes by key the
+     * finished old rows of the selection in force, every row, header and policy row of the older selection and the old
+     * document rows; the ledger (receipts, versions, recordings) stays. A second run changes nothing. */
+    @Test fun R07SwitchedOnTheOldRowsGoAfterACopy()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            val kept=ledger();val bytesBefore=sealed.readBytes()
+            val r=s.pruneLedger(now,null,retire(src,days=30,revision=2))
+            assertNull(r.skipped)
+            assertEquals("three old rows of the selection in force and four of the older one",7,r.deleted[LedgerPrune.QUEUE_ROWS])
+            assertEquals(3,r.deleted[LedgerPrune.DOCUMENTS])
+            assertEquals(LedgerPrune.COPY_MADE,r.copy);assertArrayEquals("the copy is the file before the retirement",bytesBefore,copy.readBytes())
+            assertTrue(r.charsAfter<r.charsBefore)
+            assertEquals(LedgerRetire.cutoffFor(now,30),s.retireCutoffMs())
+            assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] })
+            assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_documents").map { it["document_id"] })
+            assertEquals(1,count("discovery_queue_roots"));assertEquals(1,count("discovery_policy_revisions"))
+            assertEquals(kept,ledger())
+            val again=s.pruneLedger(now,null,retire(src,days=30,revision=2))
+            assertEquals(0,again.deleted[LedgerPrune.QUEUE_ROWS]);assertEquals(0,again.deleted[LedgerPrune.DOCUMENTS])
+            assertEquals(LedgerPrune.COPY_KEPT,again.copy)
+            // The heartbeat keeps the two new counts.
+            val beat=DbStore.pruneHeartbeat(DbStore.pruneJson(r,now))!!.getJSONObject("deleted")
+            assertEquals(7,beat.getInt(LedgerPrune.QUEUE_ROWS));assertEquals(3,beat.getInt(LedgerPrune.DOCUMENTS))
+            // A row with open work stays, and so does everything after the cutoff.
+            session(s,src,t,revision=2).use{n->recheck(n,t);assertEquals(listOf("new"),n.engine.rows().map { it.metadata.documentId })}
+        }
+    }
+
+    /** R6: no copy can be made (storage full): the retirement waits (no cutoff, no deletion), the rest of the prune goes on;
+     * three days on it runs without one. */
+    @Test fun R08WithoutACopyTheRetirementWaitsThreeDays()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            s.pruneLedger(now) // the state table and the r18 copy key, as on the phone
+            copy.delete();copy.parentFile!!.deleteRecursively();copy.parentFile!!.parentFile!!.mkdirs();copy.parentFile!!.writeText("blocked")
+            val rowsBefore=count("discovery_queue_rows")
+            val r=s.pruneLedger(now,null,retire(src,days=30,revision=2))
+            assertEquals(0,r.deleted[LedgerPrune.QUEUE_ROWS]);assertEquals(rowsBefore,count("discovery_queue_rows"));assertEquals(0L,s.retireCutoffMs())
+            assertEquals(0,s.pruneLedger(now+2*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
+            assertEquals(7,s.pruneLedger(now+3*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
+            copy.parentFile!!.delete()
+        }
+    }
+
+    /** 9-3: the request of a stored version goes after 3 days with the switch at 3 (behind the same copy), after 14 without. */
+    @Test fun R09TheThreeDayRequestKeep()=worker {
+        val src=Source().apply{put()};val t=Time()
+        store().use{s->s.initializeEmpty();session(s,src,t).use{n->stored(n,t)}
+            assertEquals(0,s.pruneLedger(now+4*day).deleted[LedgerPrune.VERSIONS])
+            val r=s.pruneLedger(now+4*day,null,retire(src,keep=3))
+            assertEquals(1,r.deleted[LedgerPrune.VERSIONS]);assertFalse("no retirement keys with the retirement off",r.deleted.containsKey(LedgerPrune.QUEUE_ROWS))
+            assertEquals(0L,s.retireCutoffMs());assertEquals(1,count("source_versions"))
+        }
+    }
+
+    /** R8 ①-③: a retired file that is still in the folder, whose modified time alone changed, or that was renamed (a name
+     * without a time) makes no new recording or version. ② is read again (its time is new) and stops at the same-content
+     * receipt. */
+    @Test fun R10ARetiredFileThatComesBackMakesNothingNew()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            s.pruneLedger(now,null,retire(src,days=30,revision=2))
+            val kept=ledger();src.opened.clear()
+            val old=setOf("a","b","c")
+            // ① as it was
+            session(s,src,t,revision=2).use{n->stored(n,t);recheck(n,t)}
+            assertTrue(src.opened.none { it in old });assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] })
+            // ③ renamed, a name without a time, the old modified time
+            src.docs["a"]=src.docs.getValue("a").copy(name="renamed.wav")
+            session(s,src,t,revision=2).use{n->stored(n,t)}
+            assertTrue(src.opened.none { it in old });assertEquals(kept,ledger())
+            // ② only its modified time changed (now new): read again, the same content, no new version
+            src.docs["b"]=src.docs.getValue("b").copy(modified=now-day)
+            session(s,src,t,revision=2).use{n->stored(n,t);stored(n,t)}
+            assertTrue("read again: its time is new",src.opened.contains("b"));assertEquals(kept,ledger())
+        }
+    }
+
+    /** R8 ④ (R2): the retirement runs while a look at the folder is under way (its listing taken before the cutoff rose):
+     * the retired rows and documents are not made again, in this cycle or the next, and nothing new is stored. */
+    @Test fun R11ARetirementDuringALookIsNotUndone()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            val kept=ledger()
+            var ran=false
+            src.put("newer",sample=5,modified=now-day)
+            session(s,src,t,FaultHook { at -> if(at=="AFTER_SOURCE_READ" && !ran) { ran=true;s.pruneLedger(now,null,retire(src,days=30,revision=2)) } },revision=2).use{n->
+                stored(n,t);stored(n,t);recheck(n,t)
+            }
+            assertTrue(ran)
+            assertEquals(listOf("new","newer"),rows("SELECT document_id FROM discovery_queue_rows ORDER BY document_id").map { it["document_id"] })
+            assertEquals(listOf("new","newer"),rows("SELECT document_id FROM discovery_documents ORDER BY document_id").map { it["document_id"] })
+            assertEquals("only the newer file was added",kept.getValue("source_versions")+1,count("source_versions"))
         }
     }
 }
