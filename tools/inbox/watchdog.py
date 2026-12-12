@@ -170,12 +170,13 @@ T_DB_REFUSED = "폰 저장소가 다 차서 저장이 안 돼요"
 DB_REFUSED_RECENT_MS = 24 * HOUR
 CHARGER_WAIT_MIN = 36 * 60
 # 12/11: the transcription run woke itself thousands of times an hour (budgetSkips 9025 in a day; the month's daily sum of
-# skips was 101 at most). Any of: the day's skips over 300, three minutes with more than 10 wakes that only decided, or 100
-# fires of the charger trigger off the plug.
+# skips was 101 at most). Any of: the day's skips over 300, three minutes with more than 10 wakes that only decided, or 300
+# fires of the charger trigger off the plug (12/12: 100 would open daily after the fix, about 100 a day; 300 until the
+# v5.4 plugStaleSys* numbers are in).
 T_WAKE_LOOP = "받아쓰기가 헛돌고 있어요"
 WAKE_LOOP_SKIPS = 300
 WAKE_LOOP_BURST_MIN = 3
-WAKE_LOOP_PLUG_STALE = 100
+WAKE_LOOP_PLUG_STALE = 300
 PIECES_WASTED_SHARE = 0.2
 
 
@@ -424,7 +425,7 @@ def power_rules(now_ms, phone, history, add):
     if skips > WAKE_LOOP_SKIPS or burst >= WAKE_LOOP_BURST_MIN or stale >= WAKE_LOOP_PLUG_STALE:
         add(T_WAKE_LOOP, f"오늘 결정만 한 깨움 {skips}번, 한 분에 10번 넘게 깬 분 {burst}번, 끊은 분 {cut}번, 플러그 없는 충전 발화 {stale}번"
             f"(시스템 충전 중 {num(today.get('plugStaleSysCharging')) or 0}, 아님 {num(today.get('plugStaleSysNot')) or 0}).\n"
-            f"기준: 깨움 300번 초과, 바쁜 분 3번, 충전 발화 100번 (지난 한 달 하루 최대 101번).")
+            f"기준: 깨움 300번 초과, 바쁜 분 3번, 충전 발화 300번 (지난 한 달 하루 최대 101번).")
     a, b = wasted_share(today), wasted_share(sub(p, "prev"))
     if a is not None and b is not None and a > PIECES_WASTED_SHARE and b > PIECES_WASTED_SHARE:
         add(T_PIECES_WASTED, f"자막 실행 시간 중 버려진 조각의 몫이 오늘 {round(a * 100)}%, 전날 {round(b * 100)}%예요 (기준 20%, 2일 연속).\n"
