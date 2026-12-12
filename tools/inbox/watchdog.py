@@ -371,6 +371,13 @@ def charger_waiting(phone):
     return num(sub(power(phone), "waiting").get("n")) or 0
 
 
+def budget_hit(phone):
+    """The day's battery budget was used up (power.today or .prev budgetHit "min"/"pct"): recordings left for the charger by
+    design. prev too, so the hours after midnight, before the night's charge, are not judged by the 6-hour line again."""
+    p = power(phone)
+    return any(sub(p, k).get("budgetHit") in ("min", "pct") for k in ("today", "prev"))
+
+
 def wasted_share(day):
     """(killedChunkMs + deadlineMs) / run ms of one power day ({today|prev}), None without run time."""
     if not day:
@@ -746,10 +753,14 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
         elif "newQueuedCount" in phone:
             # v2.6: only new recordings, by when they entered the queue (old first-pass ones may rightly wait for the charger).
             # v3.6: recordings waiting for the charger by design (power.waiting) are not counted; their own rule is below.
+            # v5.6: on a day the battery budget ran out the wait is the charger's by design; judged by the charger line (36 hours).
             nq = phone.get("newOldestQueuedMs")
-            if ms(phone, "newQueuedCount") > charger_waiting(phone) and nq and now_ms - int(nq) > QUEUE_STUCK_MS:
-                add(T_QUEUE, f"글자로 바꾸기를 기다리는 새 녹음 중 가장 오래된 것이 대기열에 들어온 지 {hours(now_ms - int(nq))} 됐어요 (기준 6시간). "
-                    f"기다리는 새 녹음 {ms(phone, 'newQueuedCount')}개.\n\n추정 원인: 배터리가 부족하거나, 음성 인식 모델이 없거나, 절전 모드예요.")
+            budget = budget_hit(phone)
+            line_ms = CHARGER_WAIT_MIN * MINUTE if budget else QUEUE_STUCK_MS
+            if ms(phone, "newQueuedCount") > charger_waiting(phone) and nq and now_ms - int(nq) > line_ms:
+                add(T_QUEUE, f"글자로 바꾸기를 기다리는 새 녹음 중 가장 오래된 것이 대기열에 들어온 지 {hours(now_ms - int(nq))} 됐어요 "
+                    + ("(배터리 예산을 다 쓴 날이라 충전 대기와 같은 기준 36시간). " if budget else "(기준 6시간). ")
+                    + f"기다리는 새 녹음 {ms(phone, 'newQueuedCount')}개.\n\n추정 원인: 배터리가 부족하거나, 음성 인식 모델이 없거나, 절전 모드예요.")
         elif oq:
             qage = now_ms - int(oq)
             if qage > QUEUE_STUCK_MS:

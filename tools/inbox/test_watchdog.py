@@ -808,6 +808,19 @@ class V36PowerTest(unittest.TestCase):
         self.assertEqual([], titles(phone=phone(power=pw(waiting={"n": 2, "oldestMin": 8 * 60}), **late)))
         self.assertEqual([w.T_QUEUE], titles(phone=phone(power=pw(waiting={"n": 1, "oldestMin": 8 * 60}), **late)))
 
+    def test_a_used_up_battery_budget_waits_for_the_charger(self):
+        # 12/12 #52: the day's budget used up (budgetHit), the deferred recordings not in power.waiting: no alarm before 36 hours.
+        for k in ("today", "prev"):
+            for hit in ("min", "pct"):
+                spent = pw(**{k: {"budgetHit": hit, "budgetSkips": 7}}, waiting={"n": 1, "oldestMin": 60})
+                self.assertEqual([], titles(phone=phone(power=spent, newQueuedCount=4, newOldestQueuedMs=NOW - 7 * H)), (k, hit))
+                got = problems(phone=phone(power=spent, newQueuedCount=4, newOldestQueuedMs=NOW - 37 * H))
+                self.assertEqual([w.T_QUEUE], [p["title"] for p in got], (k, hit))
+                self.assertIn("기준 36시간", got[0]["body"])
+        late = problems(phone=phone(power=pw(waiting={"n": 1, "oldestMin": 60}), newQueuedCount=4, newOldestQueuedMs=NOW - 7 * H))
+        self.assertEqual([w.T_QUEUE], [p["title"] for p in late]);self.assertIn("기준 6시간", late[0]["body"])
+        self.assertEqual([w.T_QUEUE], titles(phone=phone(power=pw(today={"budgetHit": ""}), newQueuedCount=4, newOldestQueuedMs=NOW - 7 * H)))
+
     def test_wasted_pieces_two_days(self):
         bad = {"battery": {"ms": 20 * w.MINUTE, "min": 20}, "plugged": {"ms": 80 * w.MINUTE, "min": 80}, "killedChunkMs": 15 * w.MINUTE, "deadlineMs": 6 * w.MINUTE}
         got = self.got(phone(power=pw(today=bad, prev=bad)))

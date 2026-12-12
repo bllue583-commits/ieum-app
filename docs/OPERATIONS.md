@@ -191,7 +191,7 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 | 폰이 조용해요 | `status/phone.json`이 없거나 `atMs`가 12시간 넘음. 본문에 마지막 하트비트의 `consent`, `folder`, `batteryFree`, `standbyBucket`(RARE, RESTRICTED, NEVER), `notifyAllowed`, `lastDiscoveryMs`로 짐작한 원인을 붙인다 |
 | 녹음 가져오기가 멈췄어요 | 폰은 살아 있는데 마지막으로 끝까지 살펴본 시각(`lastDiscoveryMs`)이 12시간 넘음. `lastDiscoveryAttemptMs`가 있으면(v2.6~) 한 번도 성공 못 한 0도 셈, 없으면 0은 건너뜀 |
 | 통화 목록을 빠뜨리고 있어요 | 폰은 살아 있는데 `callLog.deviceTotal`과 `storedTotal`이 다르고 `mismatchSinceMs`가 2시간 넘음(권한 없으면 건너뜀) |
-| 자막이 밀려요 | 처음 정리 중(`firstPass.done=false`)이면 남은 자막이 있는데 마지막 자막(`lastTranscribedMs`)이 24시간 넘었을 때만. 아니면 `newQueuedCount`가 있는 하트비트(v2.6~)는 새 녹음의 `newOldestQueuedMs`가, 옛 하트비트는 `oldestQueuedMs`가 6시간 넘음. v3.6부터 충전을 기다리는 녹음(`power.waiting.n`)은 빼고 센다 |
+| 자막이 밀려요 | 처음 정리 중(`firstPass.done=false`)이면 남은 자막이 있는데 마지막 자막(`lastTranscribedMs`)이 24시간 넘었을 때만. 아니면 `newQueuedCount`가 있는 하트비트(v2.6~)는 새 녹음의 `newOldestQueuedMs`가, 옛 하트비트는 `oldestQueuedMs`가 6시간 넘음. v3.6부터 충전을 기다리는 녹음(`power.waiting.n`)은 빼고 센다. v5.6부터 `power.today` 또는 `prev`의 `budgetHit`가 `min`·`pct`(낮 배터리 예산을 다 쓴 날)이면 새 녹음 기준을 6시간 대신 36시간으로 본다 |
 | 새 버전이 설치되지 않아요 | 폰이 받아 둔 새 버전(`updateAvailableCode` > `versionCode`)이 `updateReadySinceMs`부터 24시간 넘게 그대로 |
 | 폰 저장 공간이 거의 찼어요 | `dbPercent`가 80 넘음 |
 | 폰 저장소를 70% 넘게 쓰고 있어요 (v3.7) | `dbPercent`가 70 이상 80 이하(80 넘으면 위 이슈 하나만). 본문에 `dbTables.top`의 큰 표 3개 v3.8부터 `dbPrune`의 마지막 정리 한 줄도 |
