@@ -122,6 +122,25 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertTrue(cc.problems({"db": {"fmt": 2}}))
         self.assertTrue(cc.problems({"db": 2}))
 
+    def test_the_db_retirement_switches(self):
+        # v5.6 (design v5.7 R5, 9-3): off by default; only the listed values.
+        for ok in (0, 30, 45, 60, 90):
+            self.assertEqual(cc.problems({"db": {"retireDays": ok}}), [], ok)
+        for bad in (1, 29, 31, 120, -30, "30", True, 30.0, None):
+            self.assertTrue(cc.problems({"db": {"retireDays": bad}}), bad)
+        for ok in (3, 14):
+            self.assertEqual(cc.problems({"db": {"requestKeepDays": ok}}), [], ok)
+        for bad in (0, 2, 7, 15, "3", False, 3.0):
+            self.assertTrue(cc.problems({"db": {"requestKeepDays": bad}}), bad)
+        self.assertEqual(cc.problems({"db": {"format": 2, "retireDays": 30, "requestKeepDays": 3}}), [])
+
+    def test_the_retirement_sets_match_the_phone(self):
+        src = open(os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "DbRetire.kt"), encoding="utf-8").read()
+        days = re.search(r"val DAYS=setOf\(([0-9,]+)\)", src).group(1)
+        keeps = re.search(r"val KEEPS=setOf\(([0-9,]+)\)", src).group(1)
+        self.assertEqual(tuple(int(x) for x in days.split(",")), cc.RETIRE_DAYS)
+        self.assertEqual(tuple(int(x) for x in keeps.split(",")), cc.REQUEST_KEEP_DAYS)
+
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
         prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}
