@@ -151,9 +151,11 @@ internal object AutomaticRecordingDiscovery {
     }
     fun open(context:Context,current:()->Boolean={true},stopped:()->Boolean={false}):NativeDiscoverySession? {
         val settings=SecureSettings(context);val selected=selection(settings.snapshot()) ?: return null
-        val source=guarded(SafSelectedRecordingSource(context,settings,selected.treeUri,kr.callbrief.pipeline.FirstPass.FROM_MS),current,stopped)
+        // v5.6 (design v5.7 R2): the store first, so the folder's listing already drops what the retirement cutoff retired.
         val store=hostStore?.invoke(context) ?: GeneralLocalStore(context) // Received protected SQL implementation is mandatory.
         return try {
+            val cutoff=maxOf(kr.callbrief.pipeline.FirstPass.FROM_MS,runCatching { store.retireCutoffMs() }.getOrDefault(0L)) // the session reads it again per page
+            val source=guarded(SafSelectedRecordingSource(context,settings,selected.treeUri,cutoff),current,stopped)
             NativeDiscoverySession(store,source,selected,settings::snapshot,
                 kr.co.ieum.discovery.DiscoveryTypes.Clock { Moment("boot_"+Settings.Global.getInt(context.contentResolver,Settings.Global.BOOT_COUNT),SystemClock.elapsedRealtime(),System.currentTimeMillis()) },syntheticFixture=source.explicitlySyntheticScope,minModifiedMs=kr.callbrief.pipeline.FirstPass.FROM_MS)
         }catch(error:Exception){store.close();throw error}

@@ -223,6 +223,11 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
     }
     /** v3.8 r18: the finished intake ledger lines nothing reads again, in one transaction ([LedgerPrune]); [busy] is a skip
      * code decided by the caller (a call now) or null. */
+    /** v5.6 (design v5.7 R1, R2): the retirement cutoff stored by the prune, 0 when there is none. Read in the caller's
+     * transaction when there is one (the discovery's), so a cutoff raised by the prune is seen before a row is made. */
+    internal fun retireCutoffMs():Long=port.transaction { LedgerRetire.storedCutoff(port) }
+    /** The cutoff raised by hand (tests); the prune raises it itself in its own transaction. Needs the prune's state table. */
+    internal fun raiseRetireCutoff(to:Long):Long=port.transaction { LedgerRetire.raiseCutoff(port,to) }
     internal fun pruneLedger(nowMs:Long=now(),busy:String?=null,retire:LedgerRetire.Retire=LedgerRetire.Retire.OFF):LedgerPrune.Result {
         token.check();val t0=System.nanoTime()
         val r=LedgerPrune.run(port,OWNER,nowMs,kr.co.callsummary.core.android.ProtectedDatabase.file(context.applicationContext ?: context,DATABASE),

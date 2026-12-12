@@ -22,6 +22,24 @@ internal object LedgerRetire {
         companion object { val OFF=Retire() }
     }
     const val DAY_MS=86_400_000L
+    /** The prune's state table ([LedgerPrune]) and the key of the retirement cutoff in it (R1: in the store itself, so the
+     * discovery reads it inside its own transactions, R2). */
+    const val STATE="ledger_prune_state"
+    const val CUTOFF_KEY="retire_cutoff_ms"
+
+    /** The stored retirement cutoff, 0 when there is none (no table, no row): the discovery then keeps its own (10/1, 9-2 #6). */
+    fun storedCutoff(port:AndroidSqlPort):Long {
+        if(port.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",STATE).isEmpty()) return 0L
+        return (port.query("SELECT v FROM $STATE WHERE k=?",CUTOFF_KEY).singleOrNull()?.get("v") as? Number)?.toLong() ?: 0L
+    }
+    /** Raises the stored cutoff to [to]; never lowers it (R5). Returns the cutoff in force afterwards. Inside the prune's
+     * transaction (its state table is there). */
+    fun raiseCutoff(port:AndroidSqlPort,to:Long):Long {
+        val now=storedCutoff(port)
+        if(to<=now) return now
+        port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",CUTOFF_KEY,to)
+        return to
+    }
     val AGES=listOf(30,45,60,90)
     /** States in which nothing more happens to a file until its folder changes. */
     val FINISHED=setOf(Status.STORED,Status.UNCHANGED,Status.HELD_EXCLUDED,Status.HELD_UNCONFIRMED,Status.HELD_UNSUPPORTED,Status.MISSING_ALIAS)

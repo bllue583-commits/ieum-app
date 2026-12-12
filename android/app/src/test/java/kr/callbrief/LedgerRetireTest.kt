@@ -142,4 +142,32 @@ class LedgerRetireTest {
         assertEquals(java.time.ZonedDateTime.of(2026,11,22,0,0,0,0,java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli(),LedgerRetire.cutoffFor(at,30))
         assertEquals(kr.callbrief.pipeline.FirstPass.FROM_MS,LedgerRetire.cutoffFor(at,90))
     }
+
+    /** R1, R2 (9-2 #6): a cutoff stored in the store makes a new look at the folder leave the files before it alone (no queue
+     * row, no remembered document), while a newer file is collected as before. */
+    @Test fun R05AStoredCutoffKeepsOldFilesOutOfANewLook()=worker {
+        val src=Source().apply{put("old1");put("old2");put("new",sample=2,modified=now-2*day)};val t=Time()
+        store().use{s->s.initializeEmpty()
+            s.pruneLedger(now)  // the prune's state table
+            assertEquals(0L,s.retireCutoffMs())
+            assertEquals(now-10*day,s.raiseRetireCutoff(now-10*day))
+            session(s,src,t).use{n->stored(n,t)}
+            val ids=rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] }
+            assertEquals(listOf("new"),ids)
+            assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_documents").map { it["document_id"] })
+        }
+    }
+
+    /** R5: the cutoff is never lowered, and none at all reads as 0 (no table yet). */
+    @Test fun R06TheCutoffIsNeverLowered()=worker {
+        store().use{s->s.initializeEmpty()
+            assertEquals(0L,s.retireCutoffMs())
+            s.pruneLedger(now)
+            s.raiseRetireCutoff(now-30*day)
+            assertEquals(now-30*day,s.raiseRetireCutoff(now-60*day))
+            assertEquals(now-30*day,s.retireCutoffMs())
+            assertEquals(now-20*day,s.raiseRetireCutoff(now-20*day))
+            assertEquals(now-20*day,s.retireCutoffMs())
+        }
+    }
 }
