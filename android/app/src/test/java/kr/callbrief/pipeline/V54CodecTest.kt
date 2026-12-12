@@ -204,6 +204,22 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         assertEquals("0 adds no key",JSONObject().toString(),CodecFails.cleared(JSONObject(),0).toString())
     }
 
+    /** Review 12/12: a row on the software decoder whose process died (an update, the app swiped away) keeps its mark when
+     * it is recovered; another interrupted row is marked INTERRUPTED as before. Both wait for the charger. */
+    @Test fun anInterruptedSoftwareRowKeepsItsMark() {
+        rec("soft",base-3_600_000);rec("plain",base-7_200_000)
+        CallTranscriptionStore(context,{ clock },{}).use { s -> s.offerAll(s.candidates(),{null},{false}) }
+        port().use { p -> p.execute("UPDATE call_transcription_jobs SET reason='CodecException',attempts=1 WHERE recording_id='soft'") }
+        CallTranscriptionStore(context,{ clock },{}).use { s ->
+            assertTrue(s.claim(key("soft")));assertTrue(s.claim(key("plain")))
+            clock+=CallTranscriptionStore.STALE_RUNNING_MS+60_000L // past the stale limit (a row exactly at it is not yet stale)
+            s.recoverRunning(CallTranscriptionRunner.MAX_ATTEMPTS)
+            assertEquals("QUEUED" to ("CodecException" to 2),state(s,"soft"));assertEquals(setOf(key("soft")),s.codecQueued())
+            assertEquals("QUEUED" to ("INTERRUPTED" to 1),state(s,"plain"))
+            assertTrue(s.chargingOnly(key("soft")));assertTrue(s.chargingOnly(key("plain")))
+        }
+    }
+
     @Test fun onlyRecentPermanentCodecFailuresAreRevived() {
         rec("old",base-20*86_400_000L);rec("recent",base-86_400_000L);rec("stalled",base-86_400_000L)
         CallTranscriptionStore(context,{ clock },{}).use { s -> s.offerAll(s.candidates(),{null},{false}) }

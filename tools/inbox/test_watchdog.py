@@ -789,9 +789,11 @@ class V36PowerTest(unittest.TestCase):
         self.assertEqual([], self.got(phone(power=pw(today={"gapSkips": 300}))))
         # Busy minutes or the charger trigger fired off the plug, alone.
         self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in self.got(phone(power=pw(today={"wakeBurstMin": 3})))])
-        self.assertEqual([], self.got(phone(power=pw(today={"wakeBurstMin": 2, "plugStale": 99}))))
-        got = self.got(phone(power=pw(today={"plugStale": 100, "plugStaleSysCharging": 100})))
-        self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in got]);self.assertIn("시스템 충전 중 100", got[0]["body"])
+        self.assertEqual([], self.got(phone(power=pw(today={"wakeBurstMin": 2, "plugStale": 299}))))
+        # 12/12: about 100 stale fires a day after the fix are no alarm.
+        self.assertEqual([], self.got(phone(power=pw(today={"plugStale": 100, "plugStaleSysCharging": 100}))))
+        got = self.got(phone(power=pw(today={"plugStale": 300, "plugStaleSysCharging": 280})))
+        self.assertEqual([w.T_WAKE_LOOP], [p["title"] for p in got]);self.assertIn("시스템 충전 중 280", got[0]["body"])
 
     def test_charger_wait_over_36_hours(self):
         got = self.got(phone(power=pw(waiting={"n": 4, "oldestMin": 37 * 60})))

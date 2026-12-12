@@ -188,8 +188,9 @@ internal class CallTranscriptionStore(context:Context,private val now:()->Long=S
             val limit=now()-staleMs
             val n=db.query("SELECT count(*) AS n FROM call_transcription_jobs WHERE state='RUNNING' AND attempts>=? AND updated_ms<?",maxAttempts,limit).single()["n"].let { (it as Number).toInt() }
             db.execute("UPDATE call_transcription_jobs SET state='FAILED',reason='INTERRUPTED',updated_ms=?,failed_build=CAST(? AS INTEGER) WHERE state='RUNNING' AND attempts>=? AND updated_ms<?",now(),buildCode(),maxAttempts,limit)
-            // v3.6 W4: a recording the process died under is taken again only while plugged in.
-            db.execute("UPDATE call_transcription_jobs SET state='QUEUED',reason='INTERRUPTED',charging_only=1,updated_ms=? WHERE state='RUNNING' AND updated_ms<?",now(),limit);n
+            // v3.6 W4: a recording the process died under is taken again only while plugged in. v5.4 (review 12/12): one
+            // on the software decoder keeps its mark (reason), so the next try is in software too and keeps its pieces.
+            db.execute("UPDATE call_transcription_jobs SET state='QUEUED',reason=CASE WHEN reason='$CODEC_REASON' THEN reason ELSE 'INTERRUPTED' END,charging_only=1,updated_ms=? WHERE state='RUNNING' AND updated_ms<?",now(),limit);n
         }
         if(n>0) failed(n)
     }
