@@ -17,6 +17,8 @@ internal object DbStore {
     const val FULL="dbFull"
     /** {count, lastMs}: every other capacity refusal (one row over 1 MiB, or another sealed store such as the cards file). */
     const val ROW_TOO_BIG="dbRowTooBig"
+    /** v5.6 (design v5.7 9-2 #3): {day, atMs, and the counts of [kr.callbrief.LedgerRetire.count]}, the last run. */
+    const val RETIRE="dbRetire"
     /** The version code whose first prune ran (not skipped): the first run after an update is queued until it is this build's. */
     const val PRUNED_VERSION="dbPruneVersion"
     /** The light and the watchdog say "다 찼어요" while the last refusal is at most this old. */
@@ -51,6 +53,22 @@ internal object DbStore {
             .put("skipped",PhoneStatus.code(o.optString("skipped").takeIf { o.opt("skipped") is String } ?: "").takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
             .put("ms",num(o.opt("ms"))).put("copyAtMs",num(o.opt("copyAtMs")))
             .put("copy",o.optString("copy").takeIf { it in COPY_CODES } ?: JSONObject.NULL)
+    }
+    fun retireJson(c:JSONObject,now:Long):JSONObject = JSONObject(c.toString()).put("day",Telemetry.day(now)).put("atMs",now)
+    private val RETIRE_NUMBERS=listOf("atMs","days","cutoffMs","scopes","eligible","docs","oldRoots","pins","versionReq3","chars","held","unreadable")
+    /** The heartbeat's `dbRetire` from the stored value: the listed numbers, bySelection{current,old}, byAge{d30..d90} and
+     * byStatus{STATE: n} (state names as codes), whatever else is stored. */
+    fun retireHeartbeat(stored:Any?):JSONObject? {
+        val o=jsonOf(stored) ?: return null
+        val out=JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
+        RETIRE_NUMBERS.forEach { k -> out.put(k,(o.opt(k) as? Number)?.toLong() ?: JSONObject.NULL) }
+        fun nums(k:String,keys:List<String>?):JSONObject { val j=JSONObject();val src=o.optJSONObject(k) ?: return j
+            for(key in keys ?: src.keys().asSequence().toList()) {
+                val name=if(keys!=null) key else PhoneStatus.code(key).take(30).takeIf { it.isNotEmpty() && it.none(Char::isDigit) } ?: continue
+                (src.opt(key) as? Number)?.let { j.put(name,it.toLong()) } }
+            return j }
+        out.put("bySelection",nums("bySelection",listOf("current","old"))).put("byAge",nums("byAge",listOf("d30","d45","d60","d90"))).put("byStatus",nums("byStatus",null))
+        return out
     }
     private val COPY_CODES=setOf(LedgerPrune.COPY_MADE,LedgerPrune.COPY_KEPT,LedgerPrune.COPY_DELETED,LedgerPrune.COPY_NONE)
     fun fullHeartbeat(stored:Any?):JSONObject {
