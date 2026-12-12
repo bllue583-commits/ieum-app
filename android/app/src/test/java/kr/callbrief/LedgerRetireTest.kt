@@ -75,7 +75,10 @@ class LedgerRetireTest {
         GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)
     },{now},fault)
     private fun selected(source:Source,revision:Long=1)=Selection(GeneralLocalStore.OWNER+"_synthetic",source.rootUri,revision)
-    private fun session(s:GeneralLocalStore,source:Source,t:Time,fault:FaultHook=FaultHook {},revision:Long=1)=NativeDiscoverySession(s,source,selected(source,revision),{JSONObject()},t,{now},true,config,fault)
+    /** A look at the folder on a store of its own, as the discovery work has (closing the session closes its store), so the
+     * test's [s] (the prune's store, as VaultPruneWork's) stays open across several looks. [s] must be initialized. */
+    @Suppress("UNUSED_PARAMETER")
+    private fun session(s:GeneralLocalStore,source:Source,t:Time,fault:FaultHook=FaultHook {},revision:Long=1)=NativeDiscoverySession(store(),source,selected(source,revision),{JSONObject()},t,{now},true,config,fault)
     private fun retire(source:Source,days:Int=0,keep:Int=14,revision:Long=1)=LedgerRetire.Retire(days,keep,ProtectedDiscoveryQueue.scopeOf(selected(source,revision)),source.rootUri)
     private fun port()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql"))
     private fun rows(sql:String,vararg args:Any?)=port().use{it.requireProtectedPersistence();it.query(sql,*args)}
