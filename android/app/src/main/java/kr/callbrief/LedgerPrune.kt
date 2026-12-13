@@ -234,7 +234,7 @@ internal object LedgerPrune {
         // such a version afterwards. Kept: anything a pending, an audit note or an open vault intake names, and the
         // last [VERSION_KEEP_MS] (the original audio itself goes 14 days after its transcript).
         var versions=versionRequests(port,names,owner,now-versionKeepMs).filter { it !in named.open && it !in requests }
-        if(requests.isEmpty() && pending.isEmpty() && versions.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0,VERSIONS to 0)+retireDeleted,charsAtStart ?: c,c,null,ms(),if(madeV57) now else kept,if(madeV57) COPY_MADE else copyState,waitSince,charsAfterRetire) }
+        if(requests.isEmpty() && pending.isEmpty() && versions.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0,VERSIONS to 0)+retireDeleted,charsAtStart ?: c,c,null,ms(),if(madeV57) now else kept,if(madeV57) COPY_MADE else copyState,copyWaitMs=waitSince,charsAfterRetire=charsAfterRetire) }
         // The first run that deletes anything copies the sealed file as it is now (nothing of this transaction is in it yet).
         var madeAt=if(madeV57) now else kept;var copyNow=if(madeV57) COPY_MADE else copyState
         if(state(port,COPY_MS)==null) {
@@ -268,6 +268,6 @@ internal object LedgerPrune {
             if(guard!=null) port.execute(guard)
         }
         pending.chunked(CHUNK).forEach { c -> port.execute("DELETE FROM $PENDING WHERE owner_key=? AND completed=1 AND event_id IN (${c.joinToString(",") { "?" }})",owner,*c.toTypedArray()) }
-        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size,VERSIONS to versions.size)+retireDeleted,before,totalChars(port),null,ms(),madeAt,copyNow,null,waitSince,charsAfterRetire)
+        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size,VERSIONS to versions.size)+retireDeleted,before,totalChars(port),null,ms(),madeAt,copyNow,copyWaitMs=waitSince,charsAfterRetire=charsAfterRetire)
     }
 }
