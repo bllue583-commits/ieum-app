@@ -186,8 +186,18 @@ def dropped(cfg, prev):
     """Blocks in STICKY that prev has and cfg lacks (cfg already passed problems(), so it is an object)."""
     if not isinstance(prev, dict):
         return []
-    return [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
-            for k in STICKY if k in prev and k not in cfg]
+    out = [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
+           for k in STICKY if k in prev and k not in cfg]
+    # v5.6 (review 12/13 H): a retirement switch the phone has stored stays in force when its key goes; the file would then
+    # look switched off while the phone is not. Switching off is an explicit 0 (retireDays) or 14 (requestKeepDays).
+    p, c = prev.get("db"), cfg.get("db")
+    if isinstance(p, dict) and isinstance(c, dict):
+        out += [f"db.{k} was in the previous file and is missing now (the phone keeps its stored value; "
+                f"switch off with {off} instead)" for k, off in STICKY_DB if k in p and k not in c]
+    return out
+
+
+STICKY_DB = (("retireDays", 0), ("requestKeepDays", 14))
 
 
 def _load(path):

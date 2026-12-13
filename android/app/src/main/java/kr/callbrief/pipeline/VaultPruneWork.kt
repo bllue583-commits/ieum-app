@@ -56,7 +56,7 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
                 val next=DbStore.pruneJson(r,now)
                 if(!DbStore.keepEarlier(s.opt(DbStore.PRUNE),next)) s.put(DbStore.PRUNE,next.toString())
                 // v5.6 (9-2 #3): the retirement counts under a key of their own (keepEarlier would hide a later count).
-                r.retire?.let { c -> s.put(DbStore.RETIRE,DbStore.retireJson(c,now).toString()) }
+                r.retire?.let { c -> val next=DbStore.retireJson(c,now);if(DbStore.takesRetire(s.opt(DbStore.RETIRE),next)) s.put(DbStore.RETIRE,next.toString()) }
                 if(r.skipped==null) s.put(DbStore.PRUNED_VERSION,kr.callbrief.BuildConfig.VERSION_CODE.toLong())
                 else {
                     // Skipped (whatever the reason): try again an hour on, at most RETRY_MAX times a KST day.

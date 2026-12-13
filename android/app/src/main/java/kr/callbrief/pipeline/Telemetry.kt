@@ -138,7 +138,8 @@ internal object Telemetry {
     }
     /** The heartbeat's `dbTables` from the stored count: {day, atMs, totalRows, totalChars, top[], rest{}}, null before the first
      * count. top[]: {name, rows, chars, dChars, dRows}. rest (v5.6): every other table, {name: [rows, chars, dChars, dRows]}
-     * (null changes before a second count, or from a count of an older build), at most [DB_REST]. */
+     * (null changes before a second count, or from a count of an older build), at most [DB_REST], most characters first;
+     * restOmitted: how many more there were. */
     fun dbTablesJson(o:JSONObject?):JSONObject? {
         o ?: return null
         val top=JSONArray()
@@ -148,18 +149,21 @@ internal object Telemetry {
                 .put("dChars",(e.opt("dChars") as? Number) ?: JSONObject.NULL).put("dRows",(e.opt("dRows") as? Number) ?: JSONObject.NULL)) } }
         return JSONObject().put("day",o.optString("day").takeIf { Regex("""\d{4}-\d{2}-\d{2}""").matches(it) } ?: JSONObject.NULL)
             .put("atMs",o.optLong("atMs")).put("totalRows",o.optLong("totalRows")).put("totalChars",o.optLong("totalChars")).put("top",top)
-            .put("rest",rest(o,top))
+            .also { rest(o,top,it) }
     }
     private fun safeName(raw:String):String? = PhoneStatus.code(raw).take(40).takeIf { it.isNotEmpty() && it.count(Char::isDigit)<6 }
-    private fun rest(o:JSONObject,top:JSONArray):JSONObject {
+    private fun rest(o:JSONObject,top:JSONArray,out:JSONObject) {
         val shown=(0 until top.length()).map { top.getJSONObject(it).getString("name") }.toSet()
-        val out=JSONObject()
         fun n(x:Any?):Any = (x as? Number)?.toLong() ?: JSONObject.NULL
-        o.optJSONArray("all")?.let { a -> for(i in 0 until a.length()) { if(out.length()>=DB_REST) break
+        val others=LinkedHashMap<String,JSONArray>()
+        o.optJSONArray("all")?.let { a -> for(i in 0 until a.length()) {
             val e=a.optJSONArray(i) ?: continue;val name=safeName(e.optString(0)) ?: continue
-            if(name in shown || out.has(name)) continue
-            out.put(name,JSONArray().put(e.optLong(1)).put(e.optLong(2)).put(n(e.opt(3))).put(n(e.opt(4)))) } }
-        return out
+            if(name in shown || others.containsKey(name)) continue
+            others[name]=JSONArray().put(e.optLong(1)).put(e.optLong(2)).put(n(e.opt(3))).put(n(e.opt(4))) } }
+        // Most characters first (then rows); past DB_REST only how many were left out (review 12/13 I).
+        val sorted=others.entries.sortedWith(compareByDescending<Map.Entry<String,JSONArray>> { it.value.getLong(1) }.thenByDescending { it.value.getLong(0) })
+        val rest=JSONObject();sorted.take(DB_REST).forEach { (k,v) -> rest.put(k,v) }
+        out.put("rest",rest).put("restOmitted",maxOf(0,sorted.size-DB_REST))
     }
 
     /** [prev] ({day: [calls, inReport, pending, failed]}, failed since r21-1) with the coverage [snapshot] ([kr.callbrief.pipeline.report.ReportCoverage.snapshot])

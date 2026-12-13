@@ -55,13 +55,20 @@ internal object DbStore {
             .put("copy",o.optString("copy").takeIf { it in COPY_CODES } ?: JSONObject.NULL)
     }
     fun retireJson(c:JSONObject,now:Long):JSONObject = JSONObject(c.toString()).put("day",Telemetry.day(now)).put("atMs",now)
-    private val RETIRE_NUMBERS=listOf("atMs","days","cutoffMs","scopes","eligible","docs","oldRoots","pins","versionReq3","chars","held","unreadable")
+    private val RETIRE_NUMBERS=listOf("atMs","days","retireDays","keepDays","cutoffMs","storedCutoffMs","scopes","eligible","held","recent","noMeta",
+        "docs","oldRoots","pins","versionReq3","chars","unreadable","copyWaitMs","charsAfterRetire","ms")
+    /** A count put off (a call then): only this code, and only when that day has no count yet ([takesRetire]). */
+    private val RETIRE_SKIPS=setOf(LedgerPrune.SKIP_IN_CALL)
+    /** True when [next] goes in; false when it is a put-off count and [stored] is a real count of the same day (that stays). */
+    fun takesRetire(stored:Any?,next:JSONObject):Boolean { val o=jsonOf(stored) ?: return true
+        return !(next.has("skipped") && !o.has("skipped") && o.optString("day")==next.optString("day")) }
     /** The heartbeat's `dbRetire` from the stored value: the listed numbers, bySelection{current,old}, byAge{d30..d90} and
      * byStatus{STATE: n} (state names as codes), whatever else is stored. */
     fun retireHeartbeat(stored:Any?):JSONObject? {
         val o=jsonOf(stored) ?: return null
         val out=JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
         RETIRE_NUMBERS.forEach { k -> out.put(k,(o.opt(k) as? Number)?.toLong() ?: JSONObject.NULL) }
+        o.optString("skipped").takeIf { it in RETIRE_SKIPS }?.let { out.put("skipped",it) }
         fun nums(k:String,keys:List<String>?):JSONObject { val j=JSONObject();val src=o.optJSONObject(k) ?: return j
             for(key in keys ?: src.keys().asSequence().toList()) {
                 val name=if(keys!=null) key else PhoneStatus.code(key).take(30).takeIf { it.isNotEmpty() && it.none(Char::isDigit) } ?: continue

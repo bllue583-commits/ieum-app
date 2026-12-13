@@ -372,10 +372,15 @@ def charger_waiting(phone):
 
 
 def budget_hit(phone):
-    """The day's battery budget was used up (power.today or .prev budgetHit "min"/"pct"): recordings left for the charger by
-    design. prev too, so the hours after midnight, before the night's charge, are not judged by the 6-hour line again."""
+    """The battery budget was used up (budgetHit "min"/"pct") on the day the oldest new recording waits from: recordings left
+    for the charger by design. today counts; prev only when that recording entered the queue before today (KST) began, so the
+    hours after midnight before the night's charge stay quiet, while a recording of today (a model gone overnight, power
+    saving) is judged by the 6-hour line (review 12/13 G)."""
     p = power(phone)
-    return any(sub(p, k).get("budgetHit") in ("min", "pct") for k in ("today", "prev"))
+    if sub(p, "today").get("budgetHit") in ("min", "pct"):
+        return True
+    nq, at = ms(phone, "newOldestQueuedMs"), ms(phone, "atMs")
+    return sub(p, "prev").get("budgetHit") in ("min", "pct") and bool(nq) and bool(at) and nq < kst_day_start(at)
 
 
 def wasted_share(day):
@@ -760,7 +765,8 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
             if ms(phone, "newQueuedCount") > charger_waiting(phone) and nq and now_ms - int(nq) > line_ms:
                 add(T_QUEUE, f"글자로 바꾸기를 기다리는 새 녹음 중 가장 오래된 것이 대기열에 들어온 지 {hours(now_ms - int(nq))} 됐어요 "
                     + ("(배터리 예산을 다 쓴 날이라 충전 대기와 같은 기준 36시간). " if budget else "(기준 6시간). ")
-                    + f"기다리는 새 녹음 {ms(phone, 'newQueuedCount')}개.\n\n추정 원인: 배터리가 부족하거나, 음성 인식 모델이 없거나, 절전 모드예요.")
+                    + f"기다리는 새 녹음 {ms(phone, 'newQueuedCount')}개.\n\n추정 원인: "
+                    + ("충전이 오래 없었거나, " if budget else "") + "배터리가 부족하거나, 음성 인식 모델이 없거나, 절전 모드예요.")
         elif oq:
             qage = now_ms - int(oq)
             if qage > QUEUE_STUCK_MS:

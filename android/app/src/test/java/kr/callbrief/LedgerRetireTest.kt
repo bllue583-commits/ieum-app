@@ -53,8 +53,10 @@ class LedgerRetireTest {
         override val explicitlySyntheticScope=true
         override val rootUri="content://ieum.synthetic/tree/chosen"
         val docs=linkedMapOf<String,SourceDocument>();val bytes=hashMapOf<String,ByteArray>();var opens=0;val opened=mutableListOf<String>()
-        override fun checkSelected(){}
-        override fun inventory()=SourceInventory(docs.values.toList(),docs.keys.toSet(),true)
+        /** Run once at the first folder check after a listing (the scan's grant check, before its page transaction). */
+        var afterListing:(()->Unit)?=null;private var listed=false
+        override fun checkSelected(){ if(listed) { listed=false;afterListing?.let { afterListing=null;it() } } }
+        override fun inventory():SourceInventory { listed=true;return SourceInventory(docs.values.toList(),docs.keys.toSet(),true) }
         override fun stat(document:SourceDocument):SourceDocument {if(!bytes.containsKey(document.documentId))throw FileNotFoundException("SYNTHETIC_MISSING");return docs.getValue(document.documentId)}
         override fun excluded(document:SourceDocument)=false
         override fun checkReadable(document:SourceDocument){}
@@ -108,6 +110,11 @@ class LedgerRetireTest {
             assertEquals(2,c.getInt("scopes"));assertEquals(1,c.getInt("oldRoots"))
             assertEquals("the folder's three old files (the old selection shares the folder)",3,c.getInt("docs"))
             assertTrue(c.getLong("chars")>0);assertEquals(0,c.getInt("unreadable"))
+            // C: the switches as they are, the rest of the selection in force, and what the prune adds.
+            assertEquals(0,c.getInt("retireDays"));assertEquals(14,c.getInt("keepDays"));assertEquals(1,c.getInt("recent"));assertEquals(0,c.getInt("noMeta"))
+            assertEquals(c.getJSONObject("bySelection").getInt("current"),c.getInt("eligible")+c.getInt("held")+c.getInt("recent")+c.getInt("noMeta"))
+            assertEquals(kr.callbrief.pipeline.FirstPass.FROM_MS,c.getLong("storedCutoffMs"));assertTrue(c.isNull("copyWaitMs"));assertTrue(c.isNull("charsAfterRetire"))
+            assertTrue(c.getLong("ms")>=0)
             assertEquals(rowsBefore,count("discovery_queue_rows"));assertEquals(docsBefore,count("discovery_documents"))
             // The heartbeat keeps numbers and state names only.
             val beat=DbStore.retireHeartbeat(DbStore.retireJson(c.put("note","홍길동 010-1234-5678"),now))!!
@@ -213,17 +220,81 @@ class LedgerRetireTest {
 
     /** R6: no copy can be made (storage full): the retirement waits (no cutoff, no deletion), the rest of the prune goes on;
      * three days on it runs without one. */
-    @Test fun R08WithoutACopyTheRetirementWaitsThreeDays()=worker {
+    @Test fun R08WithoutACopyTheRetirementWaits()=worker {
         val src=Source();val t=Time()
         store().use{s->s.initializeEmpty();oldFolder(s,src,t)
-            s.pruneLedger(now) // the state table and the r18 copy key, as on the phone
+            s.pruneLedger(now) // the state table, as on the phone
             copy.delete();copy.parentFile!!.deleteRecursively();copy.parentFile!!.parentFile!!.mkdirs();copy.parentFile!!.writeText("blocked")
             val rowsBefore=count("discovery_queue_rows")
-            val r=s.pruneLedger(now,null,retire(src,days=30,revision=2))
-            assertEquals(0,r.deleted[LedgerPrune.QUEUE_ROWS]);assertEquals(rowsBefore,count("discovery_queue_rows"));assertEquals(0L,s.retireCutoffMs())
-            assertEquals(0,s.pruneLedger(now+2*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
-            assertEquals(7,s.pruneLedger(now+3*day,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS])
+            for(at in listOf(now,now+3*day,now+10*day)) {
+                val r=s.pruneLedger(at,null,retire(src,days=30,revision=2))
+                assertEquals(0,r.deleted[LedgerPrune.QUEUE_ROWS] ?: 0);assertEquals(rowsBefore,count("discovery_queue_rows"));assertEquals(0L,s.retireCutoffMs())
+                assertEquals("waiting since the first failure",now,r.copyWaitMs);assertEquals(now,checkNotNull(r.retire).getLong("copyWaitMs"))
+            }
             assertTrue(copy.parentFile!!.delete())
+            val r=s.pruneLedger(now+11*day,null,retire(src,days=30,revision=2))
+            assertEquals(7,r.deleted[LedgerPrune.QUEUE_ROWS]);assertEquals(LedgerPrune.COPY_MADE,r.copy);assertNull(r.copyWaitMs)
+            assertTrue(checkNotNull(r.retire).isNull("copyWaitMs"));assertTrue(r.retire!!.getLong("charsAfterRetire")>0)
+        }
+    }
+
+    /** B: each switch has its copy. The 3-day keep first, the retirement days later: the retirement's first deletion still
+     * comes after a copy of its own, made in that run. */
+    @Test fun R12EachSwitchMakesItsOwnCopy()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            assertEquals(LedgerPrune.COPY_MADE,s.pruneLedger(now,null,retire(src,keep=3,revision=2)).copy)
+            assertEquals(0L,s.retireCutoffMs())
+            val second=s.pruneLedger(now+day,null,retire(src,keep=3,revision=2))
+            assertNotEquals(LedgerPrune.COPY_MADE,second.copy)
+            assertTrue(copy.delete())
+            val bytesBefore=sealed.readBytes()
+            val r=s.pruneLedger(now+2*day,null,retire(src,days=30,keep=3,revision=2))
+            assertEquals(LedgerPrune.COPY_MADE,r.copy);assertArrayEquals(bytesBefore,copy.readBytes());assertEquals(7,r.deleted[LedgerPrune.QUEUE_ROWS])
+        }
+    }
+
+    /** D: the switch moved from 30 to 60 days: the stored 30-day cutoff stays, and the counts use it as the deletion does. */
+    @Test fun R13AWiderSwitchKeepsTheCutoffAndCountsByIt()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            s.pruneLedger(now,null,retire(src,days=30,revision=2))
+            val cut=s.retireCutoffMs()
+            val r=s.pruneLedger(now+day,null,retire(src,days=60,revision=2))
+            val c=checkNotNull(r.retire)
+            assertEquals(cut,c.getLong("cutoffMs"));assertEquals(cut,s.retireCutoffMs());assertEquals(cut,c.getLong("storedCutoffMs"))
+            assertEquals(60,c.getInt("retireDays"));assertEquals(60,c.getInt("days"))
+        }
+    }
+
+    /** E (R2): the prune runs after the look listed the folder (with the old cutoff) and before its page transaction: the
+     * transaction reads the raised cutoff, and no retired row or document is made again. */
+    @Test fun R14ARetirementBetweenTheListingAndThePageIsNotUndone()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            val kept=ledger();var ran=false
+            src.afterListing={ ran=true;assertEquals(7,s.pruneLedger(now,null,retire(src,days=30,revision=2)).deleted[LedgerPrune.QUEUE_ROWS]) }
+            session(s,src,t,revision=2).use{n->n.cycle(1,4)
+                assertTrue(ran)
+                assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] })
+                assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_documents").map { it["document_id"] })
+                t.elapsed+=10;n.cycle(1,4)}
+            assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] })
+            assertEquals(kept,ledger())
+        }
+    }
+
+    /** F: during a call nothing is counted either; the put-off mark does not replace a count of the same day. */
+    @Test fun R15DuringACallTheCountWaits()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            val busy=s.pruneLedger(now,LedgerPrune.SKIP_IN_CALL,retire(src,days=30,revision=2))
+            assertEquals(LedgerPrune.SKIP_IN_CALL,checkNotNull(busy.retire).getString("skipped"));assertEquals(8,count("discovery_queue_rows"))
+            val real=DbStore.retireJson(checkNotNull(s.pruneLedger(now,null,retire(src,revision=2)).retire),now)
+            val off=DbStore.retireJson(busy.retire!!,now+60_000)
+            assertFalse(DbStore.takesRetire(real.toString(),off));assertTrue(DbStore.takesRetire(null,off))
+            assertTrue(DbStore.takesRetire(off.toString(),real));assertTrue(DbStore.takesRetire(real.toString(),DbStore.retireJson(busy.retire!!,now+day)))
+            assertEquals(LedgerPrune.SKIP_IN_CALL,DbStore.retireHeartbeat(off)!!.getString("skipped"))
         }
     }
 

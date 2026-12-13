@@ -150,6 +150,14 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(cc.dropped({}, {"power": {"budgetMin": 40}}), [])  # other blocks may go
         self.assertEqual(cc.dropped({}, None), [])  # no previous file
 
+    def test_the_retirement_switches_cannot_be_dropped(self):
+        prev = {"db": {"format": 1, "retireDays": 30, "requestKeepDays": 3}}
+        got = cc.dropped({"db": {"format": 1}}, prev)
+        self.assertEqual(2, len(got));self.assertIn("db.retireDays", got[0]);self.assertIn("switch off with 0", got[0])
+        self.assertEqual([], cc.dropped({"db": {"format": 1, "retireDays": 0, "requestKeepDays": 14}}, prev))
+        self.assertEqual([], cc.dropped({"db": {"retireDays": 90, "requestKeepDays": 3}}, prev))  # the value may move either way
+        self.assertEqual([], cc.dropped({"db": {"format": 2}}, {"db": {"format": 1}}))
+
     def test_previous_on_the_command_line(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

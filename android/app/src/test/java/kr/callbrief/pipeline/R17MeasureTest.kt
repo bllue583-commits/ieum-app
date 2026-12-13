@@ -187,6 +187,12 @@ class R17MeasureTest:ProtectedTextHostTestBase() {
         // A count stored by an older build ([name, rows, chars]) still gives the rest, its changes unknown.
         val old=JSONObject(tables.toString()).put("all",JSONArray().put(JSONArray().put("people").put(3).put(0)))
         assertTrue(Telemetry.dbTablesJson(old)!!.getJSONObject("rest").getJSONArray("people").isNull(3))
+        assertEquals(0,o.getJSONObject("dbTables").getInt("restOmitted"))
+        assertEquals("most characters first","table_4",rest.keys().next())
+        // Past 40 others: the 40 biggest, and how many were left out.
+        val many=Telemetry.dbTablesJson(Telemetry.dbTables((1..60).map { Triple("t_$it",1L,it*10L) },null,t))!!
+        assertEquals(40,many.getJSONObject("rest").length());assertEquals(12,many.getInt("restOmitted"))
+        assertEquals("t_52",many.getJSONObject("rest").keys().next());assertFalse(many.getJSONObject("rest").has("t_12"))
         assertEquals("the next count reads an older build's list",4L,Telemetry.dbTables(sizes.map { Triple(it.first,it.second+4,it.third) },old,t+day)
             .getJSONArray("all").let { a -> (0 until a.length()).map { a.getJSONArray(it) }.single { it.getString(0)=="people" }.getLong(4) })
         val day=o.getJSONObject("callLogMatch").getJSONObject("day")
