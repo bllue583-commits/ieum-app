@@ -397,7 +397,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - update-smoke가 돌지 않았을 때의 옛 대처(수동 실행에서 4번째 대기 뒤 경고만 남기고 진행)는 그대로다.
 - `release-sign-gate`(환경 제한 확인 워크플로)는 lean-calls가 아닌 가지에서 늘 빨갛다. 0단계에서 "Branch … is not allowed to deploy to release-sign" 문구로 거절되면 정상이다(제한이 걸려 있다는 증거). 단계가 하나라도 돌았다면 제한이 빠진 것이다.
 
-**병합 전 확인(v5.5 PR).** 저장소 비밀에 `IEUM_MANIFEST_SEED`와 같은 이름이 없다(있으면 환경 비밀 대신 그 값이 쓰일 수 있다). 저장소 변수 `IEUM_UPDATE_KEY_CHANGE`가 비어 있다. lean-calls 보호 규칙이 Active다. 12/10 뒤 환경 비밀을 바꾸지 않았다(바꿨으면 공개 키 `35f1f1ab`와 어긋난다). 병합 전에 다른 가지에서 연습 실행을 돌리지 않는다(같은 동시성 그룹은 아니지만 결과 읽기가 헷갈린다).
+**병합 전 확인(v5.5 PR).** 저장소 비밀에 `IEUM_MANIFEST_SEED`와 같은 이름이 없다(있으면 환경 비밀 대신 그 값이 쓰일 수 있다). 저장소 변수 `IEUM_UPDATE_KEY_CHANGE`가 비어 있다. lean-calls 보호 규칙이 Active다. 12/10 뒤 환경 비밀을 바꾸지 않았다(바꿨으면 공개 키 `35f1f1ab`와 어긋난다). 병합 전(12/17까지) 다른 가지에서 연습 실행을 돌리지 않는다.
 
 **판정 예측.** `update.sig.okCodes`는 이 빌드 뒤에 나온 서명된 배포를 하나씩, 오르는 쪽으로만 센다(자기 번호와 옛 봉투는 안 센다). v5.5 설치 직후 0, v5.6 배포 뒤 1, v5.7 배포 뒤 2. `stale`은 봉투와 version.json이 다를 때, 그 봉투가 version.json보다 옛 번호면 `wouldBlock`도 오른다(강제였다면 업데이트를 놓쳤을 것).
 
