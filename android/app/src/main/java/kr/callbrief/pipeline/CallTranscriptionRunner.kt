@@ -70,11 +70,11 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
     // S26 (DESIGN_V6 1.1): a 2-minute piece took 223 s cold and 330-470 s hot on 6 threads in the background (111-195 s per
     // audio minute, not the 85 s/min measured in the foreground on 10/30); 8 threads ~3x slower.
     private fun threads()=threadCount ?: threadSource?.invoke() ?: (Runtime.getRuntime().availableProcessors()-1).coerceIn(1,6)
-    private fun segmentsOf(raw:ByteArray):List<CallTranscript.Segment> {
+    private fun segmentsOf(raw:ByteArray,samples:Int):List<CallTranscript.Segment> {
         val output=AndroidWhisperEngine.decodeOutput(raw) // no segments = silence; a malformed segment is dropped alone
         if(output.dropped>0)android.util.Log.w("ieum.stt","dropped ${output.dropped} malformed segment(s) of ${output.dropped+output.segments.length()}")
         val segments=segmentsOf(output)
-        runCatching { pieceStats(SttPieceStats.of(output,segments)) }
+        runCatching { pieceStats(SttPieceStats.of(output,segments,samples*1000L/PipelineAudioMath.TARGET_RATE)) }
         return segments
     }
     override fun transcribe(model:File,pcm:FloatArray,stopped:()->Boolean):List<CallTranscript.Segment> = open(model,stopped).use { it.transcribe(pcm,stopped) }
@@ -85,7 +85,7 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
             private val base by lazy { promptNames?.let { SttPrompt.sentence(it,count=session::countTokens) } ?: prompt }
             override fun transcribe(pcm:FloatArray,stopped:()->Boolean):List<CallTranscript.Segment> {
                 val hint=if(!carryContext) base else SttPrompt.join(SttPrompt.context(previous,count=session::countTokens),base,count=session::countTokens)
-                val out=segmentsOf(session.transcribe(pcm,"ko",deadlineSeconds,hint,decode,stopped))
+                val out=segmentsOf(session.transcribe(pcm,"ko",deadlineSeconds,hint,decode,stopped),pcm.size)
                 if(carryContext) previous=out.joinToString(" ") { it.text.trim() }.trim()
                 return out
             }
@@ -103,22 +103,39 @@ internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,pr
 }
 
 /** v3.3 (DESIGN_V4 3.2-1): the numbers of one finished piece. Never its text. */
-internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?) {
+internal data class SttPieceStats(val segments:Int,val repaired:Int,val dropped:Int,val uncertainNumbers:Int,val timings:JSONObject?,
+    /** v5.4 B2: the piece's audio (ms), -1 unknown. */
+    val audioMs:Long=-1,
+    /** v5.4 B3-B6: the piece's [SttCounts] (numbers only). */
+    val counts:JSONObject?=null) {
     companion object {
-        fun of(o:kr.callbrief.AndroidWhisperOutput,segments:List<CallTranscript.Segment>)=
-            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings)
+        fun of(o:kr.callbrief.AndroidWhisperOutput,segments:List<CallTranscript.Segment>,audioMs:Long=-1)=
+            SttPieceStats(segments.size,o.repaired,o.dropped,segments.sumOf { it.uncertainNumbers.size },o.timings,audioMs,o.counts)
         /** Running totals under [PhoneStatus.STT_DECODE] for the heartbeat's transcription.decode: {"pieces","segments",
          * "repaired","dropped","uncertainNumbers","timed","encodeMs","decodeMs","batchdMs","promptMs","sampleMs",
-         * "fallbackP","fallbackH","last":{the timings of the last piece}}. Numbers only. */
+         * "fallbackP","fallbackH","last":{the timings of the last piece}}; v5.4: "encodeRuns","encExpect","audioS" (B2) and
+         * "counts" ([SttCounts.add]; the heartbeat spreads it out, [SttCounts.heartbeat]). Numbers only. */
+        /** v5.4 B5: [r]'s removals by kind added to the running totals' "clean" {phrase,repeat,inside}. */
+        fun cleaned(previous:JSONObject?,r:TranscriptClean.Result):JSONObject {
+            val o=previous?.let { JSONObject(it.toString()) } ?: JSONObject()
+            val c=o.optJSONObject("clean") ?: JSONObject().also { o.put("clean",it) }
+            c.put("phrase",c.optLong("phrase",0)+r.phrase).put("repeat",c.optLong("repeat",0)+r.repeat).put("inside",c.optLong("inside",0)+r.inside)
+            return o
+        }
         fun add(previous:JSONObject?,s:SttPieceStats):JSONObject {
             val o=previous?.let { JSONObject(it.toString()) } ?: JSONObject()
             fun plus(k:String,v:Number) { o.put(k,if(v is Long||v is Int) o.optLong(k,0)+v.toLong() else Math.round((o.optDouble(k,0.0).takeIf { it.isFinite() } ?: 0.0)*10+v.toDouble()*10)/10.0) }
             plus("pieces",1);plus("segments",s.segments);plus("repaired",s.repaired);plus("dropped",s.dropped);plus("uncertainNumbers",s.uncertainNumbers)
             s.timings?.let { t ->
                 plus("timed",1)
-                for(k in kr.callbrief.AndroidWhisperEngine.TIMING_KEYS) if(t.has(k)) { if(k.startsWith("fallback")) plus(k,t.getLong(k)) else plus(k,t.getDouble(k)) }
+                for(k in kr.callbrief.AndroidWhisperEngine.TIMING_KEYS) if(t.has(k)) { if(k in kr.callbrief.AndroidWhisperEngine.TIMING_COUNTS) plus(k,t.getLong(k)) else plus(k,t.getDouble(k)) }
                 o.put("last",JSONObject(t.toString()))
+                // v5.4 B2: what the encoder runs are compared with, over the same pieces (those that reported their runs):
+                // ceil(audio s / 30) a piece (whisper.cpp stops a window 100 ms before the end; 0 runs print as 1).
+                if(t.has("encodeRuns") && s.audioMs>=0) plus("encExpect",maxOf(1L,(s.audioMs-100+29_999)/30_000))
             }
+            if(s.audioMs>=0) plus("audioS",s.audioMs/1000.0)
+            s.counts?.let { c -> val into=o.optJSONObject("counts") ?: JSONObject().also { o.put("counts",it) };SttCounts.add(into,c) }
             return o
         }
     }
@@ -140,6 +157,10 @@ internal class CallTranscriptionRunner(
     private val speed:(Long)->Unit={},
     /** Segments and sentences that [TranscriptClean] removed from one transcript (added up in the settings). */
     private val cleanedCount:(Int)->Unit={},
+    /** v5.4 B1: what set the silence threshold of a recording whose transcription ended (DONE or no speech), once. */
+    private val speechDone:(VadStats.Counts)->Unit={},
+    /** v5.4 B5: the same removals by kind (phrase, repeat, inside), once per transcript that ended DONE. */
+    private val cleanKinds:(TranscriptClean.Result)->Unit={},
     /** True for an old recording (처음 정리) that has to wait for the charger or more battery. */
     private val holdOld:(CallTranscriptionStore.Candidate)->Boolean={false},
     /** The start of the live window while the first pass runs: older recordings are done after newer ones, oldest first. */
@@ -183,6 +204,8 @@ internal class CallTranscriptionRunner(
         fun pieceAborted() {}
         /** v3.7 r17-3: a recording's text is begun (claimed), for the heartbeat's trace[].textStartS. */
         fun begun(recordingId:String) {}
+        /** v5.4 C1 (review 12/11 (b)): a codec error sent back a row whose pieces a hardware decoder had made; they were cleared. */
+        fun codecPartsCleared() {}
         companion object { val NONE=object:Events {} }
     }
     data class Pass(val state:String,val done:Int,val failed:Int,val pieces:Int=0)
@@ -211,6 +234,8 @@ internal class CallTranscriptionRunner(
     /** v3.7 (T3): work ms of the pieces of the recording being decoded, and the start of the piece under way (0: none). */
     private var pieceWorkMs=0L
     private var workStart=0L
+    /** v5.4 C1: rows waiting after a codec error, read at the start of [run] (the offer pass resets their reason). */
+    private var codecKeys:Set<CallTranscriptionStore.Key> = emptySet()
     private fun closeShared() { runCatching { shared?.close() };shared=null }
 
     /** One recording through the model. F6: pieces come one at a time from the decoder and each is transcribed before the
@@ -269,8 +294,10 @@ internal class CallTranscriptionRunner(
         }
         pieceWorkMs=0L;workStart=0L
         val decodeBegan=now()
+        // v5.4 C1: after a codec failure (this row's last try, or a revived row) a software decoder is asked for by name.
+        val software=key in codecKeys
         try {
-            val info=audio.decode(input,mime) { index,offset,pcm ->
+            val info=audio.decode(input,mime,software) { index,offset,pcm ->
                 val kept=finished[index]
                 if(kept!=null) segments+=kept
                 else if(pcm.size>=MIN_SPLIT_SAMPLES && (store.splitAsked(key,index) || store.stalls(key,index)>=SPLIT_AFTER_STOPS ||
@@ -296,12 +323,17 @@ internal class CallTranscriptionRunner(
     internal fun endStopped(k:CallTranscriptionStore.Key) {
         // A time-limit stop after progress always gives the attempt back: a long call is not "stalled" (review #12).
         val refund=lastStopHarmless || refundStop(store.totalStalls(k))
-        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED","STOPPED",refundAttempt=refund)
+        if(!refund&&store.attempts(k)>=MAX_ATTEMPTS)store.finish(k,"FAILED","STALLED") else store.finish(k,"QUEUED",back(k,"STOPPED"),refundAttempt=refund)
     }
 
+    /** v5.4 C1 (review 12/11): a row on the software decoder ([codecKeys]) that goes back to the queue for another reason
+     * (a stop, a yield, a deadline) keeps the codec reason, so the next run takes the software decoder again. */
+    private fun back(k:CallTranscriptionStore.Key,reason:String)=if(k in codecKeys) CODEC else reason
     fun run(maxJobs:Int=10):Pass = try { runJobs(maxJobs) } finally { closeShared() }
     private fun runJobs(maxJobs:Int):Pass {
         store.recoverRunning(MAX_ATTEMPTS);store.skipSuperseded()
+        codecKeys=runCatching { store.codecQueued() }.getOrDefault(emptySet())
+        val codecBack=HashSet<CallTranscriptionStore.Key>() // v5.4 C1: sent back in this run, not tried again in it
         store.offerAll(store.candidates(),skipReason,stopped) // one transaction for the whole list (r7-1)
         if(stopped())return Pass(if(yieldStop()) "YIELD" else "STOPPED",0,0)
         val target=sink() ?: return Pass("NO_SINK",0,0)
@@ -315,7 +347,9 @@ internal class CallTranscriptionRunner(
             // r12-8 A3: late in the run no new recording is begun (it would only be cut off by the time limit); the next run takes it.
             if(taken>0 && now()-runStarted>=minOf(newWorkMs,runLimitMs))return Pass("MORE",done,failed,pieces)
             if(taken>0 && !keepGoing())return Pass("YIELD",done,failed,pieces)
-            val job=store.nextQueued(oldBefore(),battery) ?: return Pass("IDLE",done,failed,pieces)
+            // v5.4 C1: a row a codec error sent back in this run is passed over (it keeps its place for the next run, a new
+            // codec); the rest of the queue goes on, and an empty rest ends the run IDLE (review 12/11: it ended the run before).
+            val job=store.nextQueued(oldBefore(),battery,codecBack) ?: return Pass(if(codecBack.isEmpty()) "IDLE" else CODEC_RETRY,done,failed,pieces)
             val c=job.candidate
             if(holdOld(c))return Pass("WAIT_POWER",done,failed) // new ones come first: everything after this is old too
             if(!store.claim(c.key))return@repeat
@@ -331,25 +365,35 @@ internal class CallTranscriptionRunner(
                 // One line per recognised piece (prompt rule 2); quotes are checked on bare text, so the line ends change nothing there.
                 val text=cleaned.segments.map{it.text.trim()}.filter{it.isNotEmpty()}.joinToString("\n")
                 skipReason(c)?.let { store.finish(c.key,"SKIPPED",it);return@repeat }
-                if(text.isEmpty()){store.finish(c.key,"SKIPPED","NO_SPEECH");return@repeat}
+                if(text.isEmpty()){store.finish(c.key,"SKIPPED","NO_SPEECH");decoded.speech?.let { v -> runCatching { speechDone(v) } };return@repeat}
                 target.onTranscript(CallTranscript(c.key.recordingId,c.key.sourceVersion,c.key.audioSha,c.startedAtMs,decoded.durationMs,
                     counterpart(c.displayName),text,cleaned.segments,model.modelName,model.modelSha256,decoded.vadApplied))
                 store.finish(c.key,"DONE","")
+                decoded.speech?.let { v -> runCatching { speechDone(v) } }
+                if(cleaned.removed>0)runCatching { cleanKinds(cleaned) }
                 if(decoded.durationMs>0)speed((now()-started)*60000/decoded.durationMs)
                 done++
             } catch(e:Stopped) { endStopped(c.key);return Pass("STOPPED",done,failed,pieces) }
             // v3.6 W1: the run ends itself before a piece that would not fit; the recording is first in line next time.
-            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+            catch(e:Yield) { events.yielded();events.yieldLeft((runLimitMs-(now()-runStarted)).coerceIn(0,runLimitMs));store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
             // r12-8 A4: not a used-up attempt; the piece is halved next time. The rest of the run goes on.
-            catch(e:Deadline) { store.finish(c.key,"QUEUED",CallTranscriptionStore.DEADLINE,refundAttempt=true) }
+            catch(e:Deadline) { store.finish(c.key,"QUEUED",back(c.key,CallTranscriptionStore.DEADLINE),refundAttempt=true) }
             catch(e:Exception) {
-                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED","STOPPED",refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
+                if(stopped() && yieldStop()) { events.yielded();store.finish(c.key,"QUEUED",back(c.key,"STOPPED"),refundAttempt=true);return Pass("YIELD",done,failed,pieces) }
                 if(stopped()){endStopped(c.key);return Pass("STOPPED",done,failed,pieces)}
                 val code=e.message?.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))} ?: e.javaClass.simpleName
+                // v5.4 C1 (design v5.4 10): a codec error is the recording's for good only on its last attempt. Before that it goes
+                // back to the queue, not tried again in this run (the next hourly run: a new codec, then a software one); the
+                // rest of the queue goes on.
+                // Review 12/11 (b): the next try is in software from the start; pieces a hardware decoder made go, as their ends
+                // could fall on other samples. A row already in software keeps its pieces (the same decoder goes on with them).
+                if(codecError(e,code) && store.attempts(c.key)<MAX_ATTEMPTS) {
+                    if(c.key !in codecKeys && runCatching { store.partCount(c.key) }.getOrDefault(0)>0) { store.clearParts(c.key);runCatching { events.codecPartsCleared() } }
+                    store.finish(c.key,"QUEUED",CODEC);codecBack+=c.key;return@repeat }
                 // v3.6 W4: a failure in the recording itself comes back the same: failed for good at once, never revived.
                 // A codec error the codec calls transient (busy) is not one of them (review r16-1 #5).
                 if(CallTranscriptionStore.permanent(code) && !transientCodec(e)){store.failPermanently(c.key,code);failed++}
-                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",code)
+                else if(store.attempts(c.key)>=MAX_ATTEMPTS){store.finish(c.key,"FAILED",code);failed++} else store.finish(c.key,"QUEUED",back(c.key,code))
             }
         }
         return Pass("MORE",done,failed,pieces)
@@ -357,6 +401,10 @@ internal class CallTranscriptionRunner(
 
     companion object {
         const val MAX_ATTEMPTS=3
+        /** v5.4 C1: the failure code of a MediaCodec.CodecException, and the run's end when it sent the recording back. */
+        const val CODEC=CallTranscriptionStore.CODEC_REASON
+        const val CODEC_RETRY="CODEC_RETRY"
+        fun codecError(e:Throwable,code:String)=code==CODEC || generateSequence(e) { it.cause }.take(5).any { it is android.media.MediaCodec.CodecException }
         /** The native run ends by itself after this long (the work limit is 10 minutes; one piece must not outlast it). */
         const val NATIVE_DEADLINE_SECONDS=540
         /** From this many stops on one recording the stopped attempt is no longer refunded, so it ends in FAILED instead of looping. */
@@ -415,11 +463,20 @@ class CallTranscriptionPlug(context:Context,params:WorkerParameters):Worker(cont
      * the run (the hourly tick, a delayed retry, new recordings) arms it, a minute late ([CallTranscriptionWork.PLUG_DELAY_MS]). */
     override fun doWork():Result {
         fire(runCatching { BatterySnapshot.read(applicationContext) }.getOrNull(),{ CallTranscriptionWork.enqueue(applicationContext) }) {
+            // 12/11: whether the system itself still says charging (BatteryManager.isCharging, the state of ACTION_CHARGING and
+            // ACTION_DISCHARGING) tells a stuck system state from a missed broadcast on the trigger's side.
+            val sys=runCatching { applicationContext.getSystemService(android.os.BatteryManager::class.java)?.isCharging }.getOrNull()
             SecureSettings(applicationContext).update { s -> s.put(PipelineSettingsKeys.TRANSCRIPTION_POWER,
-                PowerStats.add(PowerStats.parse(s.optString(PipelineSettingsKeys.TRANSCRIPTION_POWER)),System.currentTimeMillis(),"plugStale").toString()) } }
+                staleCounts(PowerStats.parse(s.optString(PipelineSettingsKeys.TRANSCRIPTION_POWER)),System.currentTimeMillis(),sys).toString()) } }
         return Result.success()
     }
     internal companion object {
+        /** A stale fire into the ledger: plugStale, and plugStaleSysCharging or plugStaleSysNot by the system's charging state
+         * ([sysCharging] null: unknown, only plugStale). */
+        fun staleCounts(o:JSONObject,now:Long,sysCharging:Boolean?):JSONObject {
+            val x=PowerStats.add(o,now,"plugStale")
+            return when(sysCharging) { true -> PowerStats.add(x,now,"plugStaleSysCharging");false -> PowerStats.add(x,now,"plugStaleSysNot");null -> x }
+        }
         /** Queues the run only when [battery] says a plug is in (unread: as before, it queues); else [stale] counts it. */
         fun fire(battery:BatterySnapshot?,enqueue:()->Unit,stale:()->Unit):Boolean {
             val plugged=battery?.isPlugged ?: true
@@ -471,16 +528,22 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
         val falling=start.isPlugged && budget.levelFalling
         val pre={ o:JSONObject -> first(o).let { if(falling) PowerStats.add(it,now,"levelFallingRuns") else it } }
         // 12/11: armed a minute late, so a trigger the system fires at once cannot wake the run again and again.
-        if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true,PLUG_DELAY_MS)
+        if(decision !is PowerPolicy.Decision.Wait) { if(start.isPlugged) armPlug(storage,false) else armPlug(storage,true,PLUG_DELAY_MS) }
         if(decision is PowerPolicy.Decision.Wait) {
             // Only decided: no run counted, no budget used (DESIGN_V6 함정 ⑥). An explicit delay, not WorkManager's backoff.
             // 12/11: one write; more than [PowerStats.BURST_WAKES] such wakes in a minute count a minute in wakeBurstMin.
+            // 12/11 (cut): from the minute's [PowerStats.BURST_WAKES]+1st such wake on, the charger trigger is dropped and not
+            // armed again (only the delayed retry and the night's wake below), whatever path the wakes come by; the next
+            // hourly tick arms it as usual. The first of those wakes counts in today.wakeBurstCut.
+            var burstN=0L
             savePower(settings) { o -> var x=PowerStats.noteBurst(PowerStats.noteSkip(pre(o),now,decision.reason),now)
+                burstN=PowerStats.burstN(x);if(burstN==PowerStats.BURST_WAKES+1L) x=PowerStats.add(x,now,"wakeBurstCut")
                 // v5.0 r31-1: in the night's hours "budget" is the night's limit (the day's is not looked at then).
                 if(decision.reason=="budget") { if(PowerPolicy.nightHours(now)) PowerPolicy.nightHit(budget)?.let { x=PowerStats.noteNightHit(x,now,it) }
                     else PowerPolicy.budgetHit(budget)?.let { x=PowerStats.noteBudgetHit(x,now,it) } }
                 // v3.6.1 (T1): why it is hot, counted; the rest clears a slow verdict once it is over.
                 if(decision.reason=="hot") x=PowerStats.noteHot(x,now,if(start.thermal>=PowerPolicy.SEVERE) "severe" else PowerPolicy.hotWhy(start,budget));x }
+            when(plugAfterWait(start.isPlugged,burstN)) { true -> armPlug(storage,true,PLUG_DELAY_MS);false -> armPlug(storage,false) }
             decision.retryInMs?.let { later(storage,it) }
             // The waiting count opens the store: at most every half hour from a wake that only decided.
             if(decision.reason!="gap" && decision.reason!="inCall" && now-(power(settings).optJSONObject("waiting")?.optLong("atMs",0) ?: 0)>=TranscriptionPower.BATTERY_RUN_GAP_MS) noteWaiting(settings,now)
@@ -521,6 +584,7 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             override fun pieceStart(audioMs:Long,expectedMs:Long) { pieceExpect=expectedMs;pieceBegan=System.currentTimeMillis()
                 if(battery) savePower(settings) { PowerStats.noteBatteryAlive(it,pieceBegan,expectedMs) } }
             override fun pieceAborted() { pieceBegan=0L }
+            override fun codecPartsCleared() { runCatching { settings.update { CodecFails.cleared(it,1) } } }
             override fun started() { if(run.mode==PowerPolicy.Mode.BATTERY) { val t=System.currentTimeMillis();ownStart=t;savePower(settings) { PowerStats.noteBatteryStart(it,t) } } }
             override fun killed(ms:Long) { savePower(settings) { PowerStats.add(it,System.currentTimeMillis(),"killedChunkMs",ms) } }
             override fun deadline(ms:Long) { savePower(settings) { PowerStats.add(it,System.currentTimeMillis(),"deadlineMs",ms) } }
@@ -554,11 +618,16 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
             GeneralLocalStore(storage).use { local -> CallTranscriptionStore(storage).use { store ->
                 // v3.6 W5: failed rows get their new-build try only while plugged in.
                 if(run.mode==PowerPolicy.Mode.PLUGGED) runCatching { store.requeueFailed() }
+                // v5.4 C1: the recordings a codec error had failed for good in the last 14 days get one more chance, once.
+                runCatching { if(!settings.snapshot().has(CodecFails.REVIVE)) { val t=System.currentTimeMillis()
+                    var cleared=0;val ids=store.reviveCodecFailures(t-CodecFails.REVIVE_MS) { cleared=it }
+                    settings.update { CodecFails.cleared(CodecFails.noteRevival(it,ids,t),cleared) } } }
                 // v5.0 r31-1 (DESIGN_V8 11-6 H2): a night run takes the next morning report's calls, the shortest first.
                 val window=when(run.mode) { PowerPolicy.Mode.BATTERY -> CallTranscriptionStore.BatteryWindow(PowerPolicy.dayStartMs(now),store.bytesPerMs())
                     PowerPolicy.Mode.NIGHT -> CallTranscriptionStore.BatteryWindow(QueueOrder.fromMs(now),store.bytesPerMs(),night=true)
                     PowerPolicy.Mode.PLUGGED -> null }
-                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
+                val runner=CallTranscriptionRunner(store,model,PipelineAudioDecoder(channels={ r -> settings.update{ PipelineAudioDecoder.accumulate(it,r) } },
+                    codecFail={ f -> val b=runCatching { BatterySnapshot.read(storage) }.getOrNull();settings.update { CodecFails.add(it,f,b?.inCall,b?.isPlugged) } }),WhisperCallTranscriber(AndroidWhisperEngine(storage).also { engine=it },model,threadCount=threads,
                         pieceStats={ st -> runCatching { settings.update { s -> s.put(PhoneStatus.STT_DECODE,SttPieceStats.add(runCatching { JSONObject(s.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),st).toString()) } } }),
                     read={ c -> readAudio(local,c) },
                     skipReason={ c -> skipReason(c,settings) },
@@ -566,6 +635,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     sink={ CallTranscriptSinks.factory?.invoke(applicationContext) ?: CallSinkImpl(applicationContext) },
                     stopped={ isStopped || plugDropStop },
                     cleanedCount={ n -> settings.update{ it.put(PipelineSettingsKeys.TRANSCRIPT_CLEANED,it.optLong(PipelineSettingsKeys.TRANSCRIPT_CLEANED,0)+n) } },
+                    speechDone={ v -> settings.update { VadStats.accumulate(it,v) } },
+                    cleanKinds={ r -> settings.update { o -> o.put(PhoneStatus.STT_DECODE,SttPieceStats.cleaned(runCatching { JSONObject(o.optString(PhoneStatus.STT_DECODE)) }.getOrNull(),r).toString()) } },
                     speed={ ms -> settings.update{ it.put(PipelineSettingsKeys.LAST_MS_PER_AUDIO_MINUTE,ms).put(PipelineSettingsKeys.LAST_TRANSCRIBED_MS,System.currentTimeMillis()) } },
                     // v3.6: old recordings (처음 정리) go only on a plugged-in run; a battery run takes today's calls only (in SQL).
                     holdOld={ false },
@@ -618,7 +689,8 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                     else if(run.mode!=PowerPolicy.Mode.BATTERY || BatterySnapshot.read(storage).isPlugged) enqueue(applicationContext) else later(applicationContext,TranscriptionPower.BATTERY_RUN_GAP_MS)
                 }
                 // v5.0 r31-1 (11-6 H5): nothing left for this run before the night: the night's own wake, if it has work.
-                if(pass.state=="IDLE") armNightIfDue(storage,settings,end,store)
+                // v5.4: a run whose only rows left were sent back by a codec error found nothing else to take either.
+                if(pass.state=="IDLE" || pass.state==CallTranscriptionRunner.CODEC_RETRY) armNightIfDue(storage,settings,end,store)
                 Result.success()
             } }
         } catch(_:Exception) {
@@ -710,6 +782,9 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
                 OneTimeWorkRequestBuilder<CallTranscriptionTick>().setInitialDelay(delayMs.coerceAtLeast(60_000L),TimeUnit.MILLISECONDS).build())
         }
         /** v3.6: the charger trigger, armed while on battery (KEEP), dropped while plugged in (it would only queue one more run). */
+        /** 12/11: after a wake that only decided, the [burstN]th of its minute: arm the charger trigger (true) or drop it
+         * (false). Plugged in it is dropped as always; past [PowerStats.BURST_WAKES] in the minute it is dropped too (the cut). */
+        fun plugAfterWait(plugged:Boolean,burstN:Long):Boolean = !plugged && burstN<=PowerStats.BURST_WAKES
         /** 12/11: how late a wake of the run arms the charger trigger. */
         const val PLUG_DELAY_MS=60_000L
         fun armPlug(context:Context,on:Boolean,delayMs:Long=0) = runCatching {

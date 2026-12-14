@@ -21,8 +21,7 @@ internal class CallRecordAnalysisRunner(
     /** The inbox of the scheduled Claude task; without it (a build with no token) nothing is sent. */
     private val inbox:CallInboxStore?=CallInboxConfig.store(),
     private val save:((JSONObject)->Unit)->Unit={ edit -> runCatching { SecureSettings(context).update { edit(it) } } },
-    private val callLog:()->List<FirstPass.LogEntry> ={ val rules=kr.callbrief.LocalPrivacy.rules(settings())
-        FirstPass.readCallLog(context,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) } },
+    private val callLog:()->List<FirstPass.LogEntry> ={ FirstPass.readCallLog(context,kr.callbrief.LocalPrivacy.rules(settings())) },
     private val smsAllowed:()->Boolean={ context.checkSelfPermission(android.Manifest.permission.READ_SMS)==android.content.pm.PackageManager.PERMISSION_GRANTED },
     /** Runs after a pass that sent something: the result chain starts again, its first round 10 minutes on (r10-3). */
     private val afterSend:()->Unit={ ResultChain.start(context) },
@@ -78,6 +77,8 @@ internal class CallRecordAnalysisRunner(
           // Review L: unpaired calls are counted once they really went up (after markSent).
           val unsentUnlinked=HashSet<String>()
           fun sentNow(id:String) { if(unsentUnlinked.remove(id)) note(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED) }
+          // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted at its end.
+          val resent=LinkedHashMap<String,Long>()
           // Review M1: the exclusion rules kept on the phone, for a number or a name of a file name (exact, PrivacyRules).
           val rules=kr.callbrief.LocalPrivacy.rules(settings())
           val excludedRule:(String?,String?)->Boolean={ name,phone -> if(phone!=null) rules.excluded(phone,phone) else name!=null && rules.excluded(name) }
@@ -85,7 +86,9 @@ internal class CallRecordAnalysisRunner(
             // v5.0 r31-1 (DESIGN_V8 11-6 M3): this pass's read of the call log is kept for the time check before sending; not
             // read (null): the calls go up as before (11-3, review H2 of 11/19).
             val logRead=runCatching { callLog() }.getOrNull()
-            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l) }.getOrNull() }
+            // v5.4 (E9): the same rule for the stored entries the phone no longer lists; unread, they are left as they are.
+            val storedRule=runCatching { FirstPass.excludedBy(rules) }.getOrNull()
+            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,storedRule) }.getOrNull() }
             var timeFailNoted=timeCheck?.ok==false // the store counted that pass's failure
             // Each edit goes up first; those that went are then taken off in one transaction (review data #2).
             val sentEdits=mutableListOf<String>()
@@ -192,7 +195,9 @@ internal class CallRecordAnalysisRunner(
                 if(!db.inTransaction { due(record).also { go -> if(go) db.ledgerIdFor(record) } }) continue
                 // atMs: the task works in call-time order. A late old recording keeps the old-record marker.
                 store.put(CallInbox.INBOX+"/"+CallInbox.fileName(record.recordId),CallInbox.job(CallInbox.recordKey(record.recordId),request(record,FirstPass.stale(record.dayMs,clock())),clock(),record.dayMs))
+                val before=runCatching { db.sentMs(record.recordId) }.getOrNull() // v5.4 D1: read before it is overwritten
                 db.markSent(record.recordId,clock());sent++;sentNow(record.recordId)
+                if(before!=null) resent[record.recordingId]=before
             }
             val liveFrom=FirstPass.liveFrom(s,clock())
             if(liveFrom!=null) {
@@ -215,7 +220,9 @@ internal class CallRecordAnalysisRunner(
                     if(slots<=0 || (chunk.size<FirstPass.BATCH && bound!=null && !overdue)) break
                     val items=db.inTransaction { chunk.map { r -> db.ledgerIdFor(r);CallInbox.recordKey(r.recordId) to request(r,true) } }
                     store.put(CallInbox.INBOX+"/"+CallInbox.batchName(chunk.first().dayMs,items.map { it.first }),CallInbox.batch(items,clock(),chunk.map { it.dayMs }))
+                    val before=chunk.mapNotNull { r -> runCatching { db.sentMs(r.recordId) }.getOrNull()?.let { r.recordingId to it } } // v5.4 D1
                     db.inTransaction { chunk.forEach { db.markSent(it.recordId,clock()) } };sent++;sentBatches++;chunk.forEach { sentNow(it.recordId) }
+                    resent.putAll(before)
                     val today=kstDay()
                     save { it.put(PipelineSettingsKeys.FIRST_PASS_BATCHES_TODAY,(if(it.optString(PipelineSettingsKeys.FIRST_PASS_BATCH_DAY)==today) it.optInt(PipelineSettingsKeys.FIRST_PASS_BATCHES_TODAY,0) else 0)+1)
                         .put(PipelineSettingsKeys.FIRST_PASS_BATCH_DAY,today) }
@@ -241,8 +248,14 @@ internal class CallRecordAnalysisRunner(
                 }
             }
           } finally {
+            // v5.4 D1: noted even when the pass broke off after some sends (their sent_ms is already overwritten).
+            if(resent.isNotEmpty()) runCatching { save { FirstUpload.note(it,resent,clock()) } }
             db.takePrivacyNotes().forEach { (k,n) -> privacyCounts[k]=(privacyCounts[k] ?: 0)+n }
-            if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) } } }
+            if(privacyCounts.isNotEmpty()) runCatching { save { o -> privacyCounts.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) }
+                // v5.4 (E9): the last pass that removed stored entries by a rule added after the phone dropped them.
+                val late=privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_ROWS] ?: 0
+                if(late>0) o.put(CallRecordStore.PRIVACY_LATE_RULE_LAST,JSONObject().put("ms",clock()).put("rows",late)
+                    .put("unlinked",privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED] ?: 0).toString()) } }
             if(consent) runCatching { warnIfStalled(db) } // from data on the phone, whatever failed above
             if(sent>0) runCatching { afterSend() }
           }

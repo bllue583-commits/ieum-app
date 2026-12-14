@@ -101,15 +101,23 @@ internal object FirstPass {
                           /** v4.2 r23-3: for each record still left "length", its recording length ([recLenBin]) and its age
                            * ([ageBin]); for each record left "noCandidate", its age. Every bin is always there (0 when none). */
                           val lengthRecLenSec:Map<String,Int> =emptyMap(),val lengthAgeDays:Map<String,Int> =emptyMap(),
-                          val noCandidateAgeDays:Map<String,Int> =emptyMap()) {
+                          val noCandidateAgeDays:Map<String,Int> =emptyMap(),
+                          /** v5.4: for each record still left "length", who the in-window entries are against the file name
+                           * ([LENGTH_PARTY_BINS]); for the "exact" ones, the length gap to that entry ([EXACT_GAP_BINS]) and
+                           * whether no other open recording has that entry in its window ([SOLE_BINS]); for each record left
+                           * "noCandidate", whether the file name's person has a call that day more than 30 minutes away
+                           * ([FAR_BINS]). Counts only, every bin always there. */
+                          val lengthParty:Map<String,Int> =emptyMap(),val lengthExactGap:Map<String,Int> =emptyMap(),
+                          val lengthExactSole:Map<String,Int> =emptyMap(),val noCandidateParty:Map<String,Int> =emptyMap()) {
         fun reasons()=JSONObject().put("noTime",noTime).put("noCandidate",noCandidate).put("length",length).put("nameNull",nameNull)
             .put("nameDiffers",nameDiffers).put("numberDiffers",numberDiffers).put("several",several).put("matched",matched).put("byEnd",byEnd)
             .put("missGapMin",JSONObject().apply { missGapMin.forEach { (k,v) -> put(k,v) } })
             .put("missGapHour",JSONObject().apply { missGapHour.forEach { (k,v) -> put(k,v) } }).put("byParty",byParty)
             .put("records24h",records24h).put("open24h",open24h).put("byPhoneBook",byPhoneBook).put("byPartyLength",byPartyLength)
             .put("lengthGapSec",JSONObject().apply { lengthGapSec.forEach { (k,v) -> put(k,v) } })
-            .put("lengthBy",JSONObject().put("recLenSec",bins(REC_LEN_BINS,lengthRecLenSec)).put("ageDays",bins(AGE_BINS,lengthAgeDays)))
-            .put("noCandidateBy",JSONObject().put("ageDays",bins(AGE_BINS,noCandidateAgeDays)))
+            .put("lengthBy",JSONObject().put("recLenSec",bins(REC_LEN_BINS,lengthRecLenSec)).put("ageDays",bins(AGE_BINS,lengthAgeDays))
+                .put("party",bins(LENGTH_PARTY_BINS,lengthParty)).put("exactGapSec",bins(EXACT_GAP_BINS,lengthExactGap)).put("exactSole",bins(SOLE_BINS,lengthExactSole)))
+            .put("noCandidateBy",JSONObject().put("ageDays",bins(AGE_BINS,noCandidateAgeDays)).put("party",bins(FAR_BINS,noCandidateParty)))
         private fun bins(keys:List<String>,m:Map<String,Int>)=JSONObject().apply { keys.forEach { put(it,m[it] ?: 0) } }
         /** The stored JSON with this pass added: "last" is this pass's reasons (the records still waiting are counted again
          * every pass, so they are not summed), "matched", "byEnd" and "gapSec" add up over all passes, "runs" counts passes.
@@ -131,6 +139,17 @@ internal object FirstPass {
     /** v4.2 r23-3: the age bins of a record (now minus the recording's start): le1 = "<=1" day, le7 = "<=7", gt7 = ">7". */
     val AGE_BINS=listOf("le1","le7","gt7")
     fun ageBin(ageMs:Long)=when { ageMs<=86_400_000L -> "le1";ageMs<=7*86_400_000L -> "le7";else -> "gt7" }
+    /** v5.4: a record left "length" by the in-window entries: exactly one is the file name's person ([exactParty]), several
+     * are, none is although the file name names someone, the file name names no one. */
+    val LENGTH_PARTY_BINS=listOf("exact","exactSeveral","other","unnamed")
+    /** v5.4: the length gap of an "exact" record to its entry (over [PARTY_LENGTH_GAP_MS], else it would have paired):
+     * le300 = 120..300 s, le900 = 300..900 s, gt900 = more. */
+    val EXACT_GAP_BINS=listOf("le300","le900","gt900")
+    fun exactGapBin(gapMs:Long)=when { gapMs<=300_000L -> "le300";gapMs<=900_000L -> "le900";else -> "gt900" }
+    val SOLE_BINS=listOf("yes","no")
+    /** v5.4: a record left "noCandidate": the file name's person has an answered call the same KST day more than
+     * [PARTY_RANGE_MS] away, has none that day, or the file name names no one. */
+    val FAR_BINS=listOf("farSameDay","noneSameDay","unnamed")
     /** [MatchStats.missGapMin] key of a noCandidate record with no answered entry within [MISS_RANGE_MS]. */
     const val MISS_FAR="far"
     /** r12-7: [MatchStats.missGapMin] key of a record from before [FROM_MS]: the call log is read from 10/1 only, so such a
@@ -264,18 +283,51 @@ internal object FirstPass {
             // v4.2 r23-3: is a record left "length" one of unknown length, or an old one; how old are the "noCandidate" ones?
             fun binsOf(reason:String,bin:(RecordForMatch)->String)=records.filter { it.recordId !in out && why[it.recordId]==reason }.groupingBy(bin).eachCount()
             val ageOf={ r:RecordForMatch -> ageBin(now-r.startedMs) }
+            // v5.4: is a record left "length" a cut recording of the same person's call, or the recording of another short call?
+            val open=records.filter { it.recordId !in out }
+            val party=HashMap<String,Int>();val exactGap=HashMap<String,Int>();val sole=HashMap<String,Int>();val far=HashMap<String,Int>()
+            fun add(m:HashMap<String,Int>,k:String) { m[k]=(m[k] ?: 0)+1 }
+            for(r in open) when(why[r.recordId]) {
+                "length" -> {
+                    val exact=between(r.startedMs-120_000L,r.startedMs+60_000L).filter { exactParty(r,it) }
+                    when {
+                        r.counterpartKey==null -> add(party,"unnamed")
+                        exact.size==1 -> { add(party,"exact");val e=exact[0]
+                            add(exactGap,exactGapBin(kotlin.math.abs(r.durationMs-e.durationMs)))
+                            add(sole,if(open.none { o -> o.recordId!=r.recordId && inWindow(o.startedMs,e.startMs) }) "yes" else "no") }
+                        exact.size>1 -> add(party,"exactSeveral")
+                        else -> add(party,"other")
+                    }
+                }
+                "noCandidate" -> {
+                    if(r.counterpartKey==null) { add(far,"unnamed");continue }
+                    val day=CallRecordStore.kstDay(r.startedMs)
+                    val sameDay=answeredLog.any { e -> sameParty(r,e) && CallRecordStore.kstDay(e.startMs)==day && kotlin.math.abs(e.startMs-r.startedMs)>PARTY_RANGE_MS }
+                    add(far,if(sameDay) "farSameDay" else "noneSameDay")
+                }
+            }
             stats(MatchStats(noCandidate=counts["noCandidate"] ?: 0,length=counts["length"] ?: 0,nameNull=counts["nameNull"] ?: 0,nameDiffers=counts["nameDiffers"] ?: 0,
                 numberDiffers=counts["numberDiffers"] ?: 0,several=counts["several"] ?: 0,matched=out.size,gapSec=gaps,missGapMin=miss,
                 byEnd=records.count { r -> out[r.recordId]?.let { byEnd(r,it) }==true },missGapHour=hours,
                 byParty=records.count { r -> out[r.recordId]?.let { !inWindow(r.startedMs,it.startMs) }==true },
                 byPartyLength=records.count { it.recordId in out && it.recordId in lengthOnly },lengthGapSec=lengthGaps,
-                lengthRecLenSec=binsOf("length") { recLenBin(it.durationMs) },lengthAgeDays=binsOf("length",ageOf),noCandidateAgeDays=binsOf("noCandidate",ageOf)))
+                lengthRecLenSec=binsOf("length") { recLenBin(it.durationMs) },lengthAgeDays=binsOf("length",ageOf),noCandidateAgeDays=binsOf("noCandidate",ageOf),
+                lengthParty=party,lengthExactGap=exactGap,lengthExactSole=sole,noCandidateParty=far))
         }
         return out
     }
 
     /** The phone's call log since [FROM_MS], every kind (missed, rejected, unanswered, answered); numbers the user's
      * exclusion rule keeps off are marked [LogEntry.excluded]. Stays on the phone. */
+    /** v5.4 (E9): the one test of a call-log entry against the user's exclusion rules: its number, or its phone-book name.
+     * The phone's list ([readCallLog]) and the stored call log ([CallRecordStore.reconcileCallLog]) both use it. */
+    fun excludedBy(rules:kr.callbrief.core.PrivacyRules):(number:String?,name:String?)->Boolean =
+        { number,name -> number!=null && number.isNotBlank() && rules.excluded(number,number) || name!=null && rules.excluded(name) }
+    /** [readCallLog] with [excludedBy]. */
+    fun readCallLog(context:Context,rules:kr.callbrief.core.PrivacyRules):List<LogEntry> {
+        val rule=excludedBy(rules)
+        return readCallLog(context,{ name -> rule(null,name) }) { n -> rule(n,null) }
+    }
     fun readCallLog(context:Context,excludedName:(String)->Boolean={ false },excluded:(String)->Boolean):List<LogEntry> {
         if(context.checkSelfPermission(Manifest.permission.READ_CALL_LOG)!=PackageManager.PERMISSION_GRANTED) return emptyList()
         val out=mutableListOf<LogEntry>()
@@ -294,7 +346,6 @@ internal object FirstPass {
     }
     /** [readCallLog] with the exclusion rules saved on this phone. */
     fun readCallLog(context:Context,settings:JSONObject):List<LogEntry> {
-        val rules=kr.callbrief.LocalPrivacy.rules(settings)
-        return readCallLog(context,{ name -> rules.excluded(name) }) { n -> rules.excluded(n,n) }
+        return readCallLog(context,kr.callbrief.LocalPrivacy.rules(settings))
     }
 }

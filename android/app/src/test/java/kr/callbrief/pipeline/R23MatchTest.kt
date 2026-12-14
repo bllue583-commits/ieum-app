@@ -46,6 +46,41 @@ class R23MatchTest {
         val merged=JSONObject(s.mergeInto(null,now)).getJSONObject("last")
         assertTrue(merged.has("lengthBy") && merged.has("noCandidateBy"))
     }
+    /** v5.4: a record left "length" by who the in-window entries are (the file name's person exactly once, several times,
+     * someone else, no one named), the exact ones by the length gap and whether another open recording shares the entry;
+     * a "noCandidate" one by whether its person has a call that day more than 30 minutes away. Made-up numbers. */
+    @Test fun lengthAndNoCandidateAreSplitByTheFileNamesPerson() {
+        fun n(k:Int)="0102000000$k"
+        fun rk(id:String,start:Long,lenMs:Long,key:String?)=FirstPass.RecordForMatch(id,start,key,key,lenMs)
+        fun ek(id:Long,start:Long,lenMs:Long,key:String)=FirstPass.LogEntry(id,key,null,start,lenMs,CallLog.Calls.INCOMING_TYPE)
+        val t=(1..9).map { now-it*day } // one day each, 09:00 KST
+        val records=listOf(
+            rk("exact-sole",t[0],30_000L,n(1)),            // its person's 5-minute call: gap 270 s
+            rk("exact-shared",t[1],30_000L,n(2)),          // its person's 20-minute call, another recording in that window
+            rk("unnamed",t[1]+30_000L,10_000L,null),
+            rk("other",t[2],30_000L,n(3)),                 // only someone else's call in the window
+            rk("several",t[3],30_000L,n(4)),               // its person twice in the window
+            rk("exact-mid",t[4],30_000L,n(5)),             // gap 570 s
+            rk("far",t[5],60_000L,n(6)),                   // its person called two hours later that day
+            rk("none",t[6],60_000L,n(7)),                  // nothing of its person
+            rk("lost",t[7],60_000L,null))                  // no one named, nothing near
+        val log=listOf(ek(1,t[0],5*min,n(1)),ek(2,t[1],20*min,n(2)),ek(3,t[2],10*min,n(9)),ek(4,t[3]-min,10*min,n(4)),ek(5,t[3]+30_000L,10*min,n(4)),
+            ek(6,t[4],10*min,n(5)),ek(7,t[5]+2*60*min,3*min,n(6)))
+        var stats:FirstPass.MatchStats?=null
+        assertTrue(FirstPass.match(records,log,now) { stats=it }.isEmpty())
+        val last=stats!!.reasons()
+        val len=last.getJSONObject("lengthBy")
+        assertEquals("""{"exact":3,"exactSeveral":1,"other":1,"unnamed":1}""",norm(len.getJSONObject("party")))
+        assertEquals("""{"le300":1,"le900":1,"gt900":1}""",norm(len.getJSONObject("exactGapSec")))
+        assertEquals("""{"yes":2,"no":1}""",norm(len.getJSONObject("exactSole")))
+        assertEquals("""{"farSameDay":1,"noneSameDay":1,"unnamed":1}""",norm(last.getJSONObject("noCandidateBy").getJSONObject("party")))
+        // Counts only through the heartbeat's filter; nothing of a number in the stored JSON.
+        val hb=PhoneStatus.counts(JSONObject().put("last",last)).getJSONObject("last")
+        assertEquals(3,hb.getJSONObject("lengthBy").getJSONObject("party").getInt("exact"))
+        assertEquals(1,hb.getJSONObject("noCandidateBy").getJSONObject("party").getInt("farSameDay"))
+        assertFalse(stats!!.mergeInto(null,now).contains("0102"))
+        assertEquals("gt900",FirstPass.exactGapBin(900_001));assertEquals("le900",FirstPass.exactGapBin(900_000));assertEquals("le300",FirstPass.exactGapBin(300_000))
+    }
     @Test fun noRecordsGiveZeroBins() {
         var stats:FirstPass.MatchStats?=null
         FirstPass.match(emptyList(),emptyList(),now) { stats=it }

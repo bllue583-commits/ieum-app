@@ -375,17 +375,30 @@ class CallPipelineDeviceTest {
             val transcriber=CallTranscriber { _,pcm,_ -> transcribed+=pcm.size;HeapPeak.held();Thread.sleep(150);listOf(CallTranscript.Segment(0,pcm.size*1000L/16000,"조각")) }
             val fake=object:PipelineSttModel { override val modelSha256="a".repeat(64);override val runtimeSha256="b".repeat(64);override val modelName="stand-in";override fun verifiedModelFile()=file }
             var info:PipelineAudioInfo?=null;var segments=0;var stopped=false;var resumedPieces=0
+            // v5.5 diagnosis (11/7 v3.6: the peak rose by about the file's size, 36 -> 50 MB): heap after the stopped first run
+            // (a) with its input still referenced here, (b) after letting go of it, (c) the peak of the resumed run alone, and
+            // whether the first run's input, runner or decoder is still reachable after a GC (weak references: true = held).
+            val diag=JSONObject()
             val newPeak=HeapPeak.measure {
                 CallTranscriptionStore(storage).use { store ->
-                    fun runner()=CallTranscriptionRunner(store,fake,PipelineAudioDecoder(),transcriber,read={error("unused")},skipReason={null},sink={null},stopped={transcribed.size>stopAt})
+                    fun runner(decoder:PipelineAudioDecoder=PipelineAudioDecoder())=CallTranscriptionRunner(store,fake,decoder,transcriber,read={error("unused")},skipReason={null},sink={null},stopped={transcribed.size>stopAt})
                     fun input()=file.inputStream().use{PipelineBytesInput.read(it,file.length())}
-                    try { input().use{runner().transcribeRecording(key,it,"audio/mp4",file)} } catch(_:CallTranscriptionRunner.Stopped) { stopped=true }
+                    var firstInput:PipelineBytesInput?=input();var firstDecoder:PipelineAudioDecoder?=PipelineAudioDecoder();var firstRunner:CallTranscriptionRunner?=runner(firstDecoder!!)
+                    val weakInput=java.lang.ref.WeakReference(firstInput);val weakRunner=java.lang.ref.WeakReference(firstRunner);val weakDecoder=java.lang.ref.WeakReference(firstDecoder)
+                    try { firstInput!!.use{firstRunner!!.transcribeRecording(key,it,"audio/mp4",file)} } catch(_:CallTranscriptionRunner.Stopped) { stopped=true }
+                    diag.put("firstRunPeakMb",HeapPeak.heldSoFar()/1048576.0).put("afterStopMb",HeapPeak.gcUsedOverBase()/1048576.0)
+                    firstInput=null;firstRunner=null;firstDecoder=null
+                    diag.put("afterReleaseMb",HeapPeak.gcUsedOverBase()/1048576.0)
+                        .put("inputHeld",weakInput.get()!=null).put("runnerHeld",weakRunner.get()!=null).put("decoderHeld",weakDecoder.get()!=null)
                     val before=transcribed.size;stopAt=Int.MAX_VALUE
+                    HeapPeak.startPhase()
                     val (i,s)=input().use{runner().transcribeRecording(key,it,"audio/mp4",file)}
+                    diag.put("resumedRunPeakMb",HeapPeak.phasePeak()/1048576.0)
                     info=i;segments=s.size;resumedPieces=transcribed.size-before
                     store.clearParts(key)
                 }
             }
+            result.put("diag",diag)
             val pieces=checkNotNull(info).chunks
             result.put("pieces",pieces).put("segments",segments).put("vadApplied",info!!.vadApplied).put("durationMs",info!!.durationMs)
                 .put("stoppedOnce",stopped).put("piecesAfterResume",resumedPieces).put("newPeakMb",newPeak/1048576.0).put("newSampledMb",HeapPeak.lastSampled/1048576.0)
@@ -475,10 +488,17 @@ class CallPipelineDeviceTest {
         private fun used()=Runtime.getRuntime().let{it.totalMemory()-it.freeMemory()}
         private val heldPeak=java.util.concurrent.atomic.AtomicLong(-1)
         @Volatile var lastSampled=0L;private set
-        fun held(){ if(heldPeak.get()<0)return;System.gc();System.runFinalization();System.gc();heldPeak.accumulateAndGet(used(),::maxOf) }
+        private val phase=java.util.concurrent.atomic.AtomicLong(-1)
+        @Volatile private var base=0L
+        fun held(){ if(heldPeak.get()<0)return;System.gc();System.runFinalization();System.gc();val u=used();heldPeak.accumulateAndGet(u,::maxOf);if(phase.get()>=0)phase.accumulateAndGet(u,::maxOf) }
+        /** v5.5 diagnosis: the held peak so far over the base, the heap after a full GC over the base, one phase's held peak. */
+        fun heldSoFar()=maxOf(0L,heldPeak.get()-base)
+        fun gcUsedOverBase():Long { repeat(3){System.gc();System.runFinalization()};Thread.sleep(200);return maxOf(0L,used()-base) }
+        fun startPhase()=phase.set(0)
+        fun phasePeak()=maxOf(0L,phase.getAndSet(-1)-base)
         fun measure(block:()->Any?):Long {
             repeat(3){System.gc();System.runFinalization()};Thread.sleep(200)
-            val base=used();val peak=java.util.concurrent.atomic.AtomicLong(base);val running=java.util.concurrent.atomic.AtomicBoolean(true)
+            base=used();val peak=java.util.concurrent.atomic.AtomicLong(base);val running=java.util.concurrent.atomic.AtomicBoolean(true)
             heldPeak.set(0)
             val sampler=Thread{ while(running.get()){ System.gc();peak.accumulateAndGet(used(),::maxOf);Thread.sleep(100) } }.apply{isDaemon=true;start()}
             try { block() } finally { running.set(false);sampler.join() }

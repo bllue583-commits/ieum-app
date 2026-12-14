@@ -404,6 +404,11 @@ internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_
     class Piece(val origin:Long){ val parts=ArrayList<Part>(2);var length=0L;private set
         fun add(p:Part){parts+=p;length+=p.to-p.from} }
     val pieces=ArrayList<Piece>()
+    /** v5.4 B1 (from PR #6's VadStats): raw chunks whose threshold the floor, the noise bound or the loud share set. Counted
+     * only; the threshold is the same expression as before. */
+    var byFloor=0;private set
+    var byNoise=0;private set
+    var byLoud=0;private set
     private val sizes=ArrayList<Int>();private val sums=ArrayList<Int>()
     var total=0L;private set
     val chunks get()=sizes.size
@@ -417,6 +422,7 @@ internal class PipelineSpeechPlan(private val rate:Int=PipelineAudioMath.TARGET_
         if(rms.isEmpty())return
         val sorted=rms.sorted();val low=sorted[rms.size/5];val loud=sorted[rms.size*9/10]
         val threshold=max(floor,min(low*3,loud*loudShare)) // continuous speech: the floor is speech itself
+        when { floor>=min(low*3,loud*loudShare) -> byFloor++;low*3<=loud*loudShare -> byNoise++;else -> byLoud++ }
         val gap=(keepGapMs/30).toInt();val pad=(padMs/30).toInt()
         val start=offsetMs*rate/1000
         var i=0
