@@ -53,14 +53,14 @@ class UpdateSigTest:ProtectedTextHostTestBase() {
     }
 
     /** [env] null = no envelope (404). */
-    private inner class Store(val version:String=versionJson(),val env:String?=envelope(versionJson()),var apkBytes:ByteArray=apk):CallInboxStore {
+    private inner class Store(val version:String=versionJson(),val env:String?=envelope(versionJson()),var apkBytes:ByteArray=apk,val envError:Exception?=null):CallInboxStore {
         var downloads=0;val reads=mutableListOf<String>()
         override fun put(path:String,json:String) {}
         override fun list(dir:String)=emptyList<Pair<String,String>>()
         override fun delete(path:String,sha:String) {}
         override fun get(path:String):String { reads+=path;return when(path) {
             "app/version.json" -> version
-            UpdateSig.ENVELOPE -> env ?: throw ClaudeCallException("INBOX_HTTP_404")
+            UpdateSig.ENVELOPE -> { envError?.let { throw it };env ?: throw ClaudeCallException("INBOX_HTTP_404") }
             else -> throw ClaudeCallException("INBOX_HTTP_404") } }
         override fun download(path:String,to:File,progress:(Long,Long)->Unit) { downloads++;to.writeBytes(apkBytes);progress(apkBytes.size.toLong(),apkBytes.size.toLong()) }
     }
@@ -96,7 +96,8 @@ class UpdateSigTest:ProtectedTextHostTestBase() {
         // CI wrote version.json and not yet its envelope: the envelope still vouches for the build before.
         val older=versionJson(code=next-1,sha256="0".repeat(64))
         val st=Store(env=envelope(older));assertTrue(CallUpdate.check(app,st));assertEquals(1,st.downloads)
-        val o=sig();assertEquals(1L,o.optLong("ok"));assertEquals(1L,o.optLong("stale"));assertEquals(0L,o.optLong("wouldBlock"))
+        val o=sig();assertEquals(1L,o.optLong("ok"));assertEquals(1L,o.optLong("stale"))
+        assertEquals("enforced, the phone would have stayed on the older build",1L,o.optLong("wouldBlock"));assertEquals(0L,o.optLong("okCodes"))
         assertFalse("a stale envelope does not vouch for this file",CallUpdate.signedMark(app))
     }
     @Test fun observeOtherKey() {
@@ -231,5 +232,45 @@ class UpdateSigTest:ProtectedTextHostTestBase() {
         assertEquals(UpdateSig.Verdict.OK,o.verdict)
         assertEquals(1200,UpdateSig.codeOf(o.payload));assertEquals("ab".repeat(32),UpdateSig.shaOf(o.payload))
         assertEquals("새 버전이에요",JSONObject(o.payload!!).getString("notes"))
+    }
+
+    // ---- review 12/14 ----
+    @Test fun theShippedKeyParsesWithItsFingerprint() {
+        UpdateSig.keyHook=null
+        assertTrue("ops/update-key.pub is in the build",UpdateSig.keyed());assertEquals("35f1f1ab",UpdateSig.pinnedFingerprint())
+    }
+    @Test fun aGarbageKeySleeps() {
+        UpdateSig.keyHook={ "not-a-key" }
+        val st=Store(env=null);assertTrue(CallUpdate.check(app,st));assertEquals(listOf("app/version.json"),st.reads)
+        assertFalse(UpdateSig.keyed());assertNull(UpdateSig.pinnedFingerprint());assertFalse(s().has(UpdateSig.KEY))
+    }
+    @Test fun aFailedEnvelopeReadOnlyCountsUnderObserve() {
+        for((i,e) in listOf<Exception>(java.io.IOException("reset"),ClaudeCallException("INBOX_HTTP_403")).withIndex()) {
+            val st=Store(envError=e);assertTrue(CallUpdate.check(app,st));assertEquals(1,st.downloads)
+            assertEquals(i+1L,sig().optLong("readFail"));assertEquals(0L,sig().optLong("wouldBlock"));assertEquals("",errorCode())
+            CallUpdate.discard(app)
+        }
+    }
+    @Test fun aBrokenEnvelopeDoesNotStopTheInstallUnderObserve() {
+        val good=JSONObject(envelope(versionJson()))
+        val broken=listOf("{not json",JSONObject().put("payload","x".repeat(70_000)).toString(),
+            JSONObject(good.toString()).put("payload","%%%").toString(),JSONObject(good.toString()).put("sig","***").toString())
+        for((i,env) in broken.withIndex()) {
+            val st=Store(env=env);assertTrue(CallUpdate.check(app,st));assertEquals(1,st.downloads)
+            assertEquals(i+1L,sig().optLong("bad"));assertEquals("SIG_FORM",sig().optString("lastCode"));assertEquals("",errorCode())
+            CallUpdate.discard(app)
+        }
+    }
+    @Test fun upToDateCountsButNotItsOwnBuild() {
+        val own=versionJson(code=kr.callbrief.BuildConfig.VERSION_CODE)
+        assertFalse(CallUpdate.check(app,Store(version=own,env=envelope(own))))
+        val o=sig();assertEquals(1L,o.optLong("ok"));assertEquals(0L,o.optLong("okCodes"));assertEquals(0L,o.optLong("stale"));assertEquals(0L,o.optLong("wouldBlock"))
+    }
+    @Test fun okCodesOnlyGoUp() {
+        fun ok(code:Int)=UpdateSig.Opened(UpdateSig.Verdict.OK,versionJson(code=code))
+        var o=JSONObject()
+        for(code in listOf(100,101,101,100,99,103,102)) o=UpdateSig.counted(o,ok(code),null,true,own=100)
+        assertEquals("101 and 103: its own 100, a repeat and the old ones put back do not count",2L,o.optLong("okCodes"));assertEquals(103,o.optInt("okLast"))
+        assertEquals(7L,o.optLong("ok"))
     }
 }

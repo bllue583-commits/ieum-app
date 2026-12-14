@@ -58,16 +58,20 @@ internal object UpdateSig {
     }.getOrNull()
     fun keyed()=publicKey()!=null
     /** First 8 hex digits of the SHA-256 of the key's SPKI bytes (what CI writes as "key"). */
-    fun fingerprint(k:PublicKey)=MessageDigest.getInstance("SHA-256").digest(k.encoded).take(4).joinToString("") { "%02x".format(it) }
+    fun fingerprint(k:PublicKey)=fingerprintOf(k.encoded)
+    fun fingerprintOf(spki:ByteArray)=MessageDigest.getInstance("SHA-256").digest(spki).take(4).joinToString("") { "%02x".format(it) }
+    /** The pinned key's fingerprint over the bytes the build carries (review 12/14 #3: not the provider's re-encoding of the
+     * parsed key, which another provider may write differently), null while asleep. */
+    fun pinnedFingerprint():String? = runCatching { if(!keyed()) null else fingerprintOf(Base64.getDecoder().decode(keyText().trim())) }.getOrNull()
 
     /** The pure check of one envelope text against [key]. Never throws. */
-    fun open(text:String?,key:PublicKey):Opened {
+    fun open(text:String?,key:PublicKey,fp:String=fingerprint(key)):Opened {
         if(text==null) return Opened(Verdict.MISSING)
         if(text.length>MAX_ENVELOPE) return Opened(Verdict.FORM)
         val o=runCatching { JSONObject(text) }.getOrNull() ?: return Opened(Verdict.FORM)
         val payload=runCatching { Base64.getDecoder().decode(o.getString("payload")) }.getOrNull() ?: return Opened(Verdict.FORM)
         val sig=runCatching { Base64.getDecoder().decode(o.getString("sig")) }.getOrNull() ?: return Opened(Verdict.FORM)
-        if(o.optString("key")!=fingerprint(key)) return Opened(Verdict.OTHER_KEY)
+        if(o.optString("key")!=fp) return Opened(Verdict.OTHER_KEY)
         val good=runCatching { Signature.getInstance("SHA256withECDSA").run { initVerify(key);update(payload);verify(sig) } }.getOrDefault(false)
         if(!good) return Opened(Verdict.BAD)
         // The bytes CI signed are UTF-8 JSON; a payload that is not text is not a version.json.
@@ -81,7 +85,7 @@ internal object UpdateSig {
 
     /** The signed version.json the phone may use, read from [store]: that one only, or [Refused]. Counts it. */
     fun readEnforced(c:Context,store:CallInboxStore,key:PublicKey):String {
-        val got=open(fetch(store),key)
+        val got=open(fetch(store),key,pinnedFingerprint() ?: fingerprint(key))
         count(c,got,versionText=null,enforcing=true)
         if(got.verdict!=Verdict.OK) throw Refused(got.verdict)
         return got.payload!!
@@ -92,7 +96,7 @@ internal object UpdateSig {
     fun observe(c:Context,store:CallInboxStore,versionText:String):String? = runCatching {
         val key=publicKey() ?: return null
         val text=try { fetch(store) } catch(e:Exception) { bumpOnly(c,"readFail");return null }
-        val got=open(text,key)
+        val got=open(text,key,pinnedFingerprint() ?: fingerprint(key))
         count(c,got,versionText,enforcing=false)
         got.payload
     }.getOrNull()
@@ -107,21 +111,29 @@ internal object UpdateSig {
      * okCodes always mean this build's key. */
     private fun counts(s:JSONObject):JSONObject {
         val o=runCatching { JSONObject(s.optString(KEY,"{}")) }.getOrElse { JSONObject() }
-        val fp=publicKey()?.let(::fingerprint) ?: return o
+        val fp=pinnedFingerprint() ?: return o
         return if(o.optString("okKey")==fp) o else JSONObject().put("okKey",fp)
     }
     private fun add(o:JSONObject,k:String)=o.put(k,o.optLong(k,0)+1)
     private fun bumpOnly(c:Context,k:String) { runCatching { settings(c).update { s -> s.put(KEY,add(counts(s),k).toString()) } } }
 
     /** Pure: the counts after one read ([versionText] null under enforce). */
-    internal fun counted(before:JSONObject,got:Opened,versionText:String?,enforcing:Boolean):JSONObject {
+    internal fun counted(before:JSONObject,got:Opened,versionText:String?,enforcing:Boolean,own:Int=kr.callbrief.BuildConfig.VERSION_CODE):JSONObject {
         val o=JSONObject(before.toString())
         when(got.verdict) {
             Verdict.OK -> {
                 add(o,"ok")
+                // okCodes: signed releases after this build, each once, only going up (review 12/14 #1: not this build's own
+                // envelope, not an old envelope put back).
                 val code=codeOf(got.payload)
-                if(code!=null && code!=o.optInt("okLast",0)) { add(o,"okCodes");o.put("okLast",code) }
-                if(versionText!=null && got.payload!=versionText) add(o,"stale")
+                if(code!=null && code>own && code>o.optInt("okLast",0)) { add(o,"okCodes");o.put("okLast",code) }
+                if(versionText!=null && got.payload!=versionText) {
+                    add(o,"stale")
+                    // #2: a good envelope for an older build than version.json names: enforced, the phone would quietly
+                    // stay where it is and miss the update.
+                    val shown=codeOf(versionText)
+                    if(!enforcing && (code==null || (shown!=null && code<shown))) add(o,"wouldBlock")
+                }
             }
             Verdict.MISSING -> add(o,"missing")
             else -> add(o,"bad")
