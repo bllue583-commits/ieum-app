@@ -1,0 +1,27 @@
+name: release-sign-gate
+
+# Checks that the release-sign environment only lets feature/lean-calls in (OPERATIONS "version.json 서명", step 2).
+# The job names the environment and reads no secret. On feature/lean-calls it must start ("allowed"); on any other branch
+# GitHub must refuse it before it starts ("Branch ... is not allowed to deploy to release-sign"). A job that starts on
+# another branch means the branch rule is missing: the seed would be readable from any branch's workflow.
+# By hand: gh api repos/<owner>/<repo>/actions/workflows/release-sign-gate.yml/dispatches -f ref=<branch>
+on:
+  push:
+    paths: ['.github/workflows/release-sign-gate.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    environment: release-sign
+    steps:
+      - name: Branch let into release-sign
+        run: |
+          echo "release-sign let $GITHUB_REF_NAME in"
+          if [ "$GITHUB_REF_NAME" != "feature/lean-calls" ]; then
+            echo "::error title=release-sign-gate::$GITHUB_REF_NAME got into release-sign: set Deployment branches to Selected (feature/lean-calls only)"
+            exit 1
+          fi

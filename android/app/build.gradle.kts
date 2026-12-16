@@ -28,6 +28,11 @@ android {
         val reviewKey=rootProject.file("../ops/review-key.pub").takeIf { it.isFile }?.readText()?.trim().orEmpty()
         require(reviewKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "ops/review-key.pub format" }
         buildConfigField("String","IEUM_REVIEW_KEY","\""+reviewKey+"\"")
+        // v5.5 K1 (design v5.5): the public key that signs app/version.json (base64 P-256 SPKI, printed by the update-key
+        // workflow from the release-sign environment's secret). Public by nature; empty file or none = the check sleeps.
+        val updateKey=rootProject.file("../ops/update-key.pub").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+        require(updateKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "ops/update-key.pub format" }
+        buildConfigField("String","IEUM_UPDATE_KEY","\""+updateKey+"\"")
         // v3.5 (DESIGN_V5): Kakao native app key (CI secret IEUM_KAKAO_APP_KEY, release-apk). Empty = the KakaoTalk morning
         // report hides itself in settings. Not a secret in itself, but the repository is public, so it is never in the code.
         val kakaoKey=(System.getenv("IEUM_KAKAO_APP_KEY") ?: "").trim()
