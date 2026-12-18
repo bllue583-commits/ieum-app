@@ -15,6 +15,9 @@ import re
 import sys
 
 CANDIDATES = {"a", "b", "c"}
+# v5.6: the same sets as DbRetire.DAYS and DbRetire.KEEPS on the phone.
+RETIRE_DAYS = (0, 30, 45, 60, 90)
+REQUEST_KEEP_DAYS = (3, 14)
 # v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
 FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
 WHOLE_W = (0.02, 0.05, 0.1, 0.2)
@@ -93,10 +96,16 @@ def problems(cfg):
             out.append("db must be an object")
         else:
             for k in d:
-                if k != "format":
+                if k not in ("format", "retireDays", "requestKeepDays"):
                     out.append(f"db: unknown key {k}")
             if "format" in d and not _int(d["format"], 1, 2):
                 out.append("db.format must be 1 or 2")
+            # v5.6 (design v5.7 R5, 9-3): days after which an old recording's discovery rows retire (0 = off), and how
+            # long the request of a stored version is kept. The same sets as DbRetire.DAYS and DbRetire.KEEPS.
+            if "retireDays" in d and not (_int(d["retireDays"], 0, 90) and d["retireDays"] in RETIRE_DAYS):
+                out.append("db.retireDays must be one of 0, 30, 45, 60, 90")
+            if "requestKeepDays" in d and not (_int(d["requestKeepDays"], 3, 14) and d["requestKeepDays"] in REQUEST_KEEP_DAYS):
+                out.append("db.requestKeepDays must be 3 or 14")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
@@ -177,8 +186,18 @@ def dropped(cfg, prev):
     """Blocks in STICKY that prev has and cfg lacks (cfg already passed problems(), so it is an object)."""
     if not isinstance(prev, dict):
         return []
-    return [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
-            for k in STICKY if k in prev and k not in cfg]
+    out = [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
+           for k in STICKY if k in prev and k not in cfg]
+    # v5.6 (review 12/13 H): a retirement switch the phone has stored stays in force when its key goes; the file would then
+    # look switched off while the phone is not. Switching off is an explicit 0 (retireDays) or 14 (requestKeepDays).
+    p, c = prev.get("db"), cfg.get("db")
+    if isinstance(p, dict) and isinstance(c, dict):
+        out += [f"db.{k} was in the previous file and is missing now (the phone keeps its stored value; "
+                f"switch off with {off} instead)" for k, off in STICKY_DB if k in p and k not in c]
+    return out
+
+
+STICKY_DB = (("retireDays", 0), ("requestKeepDays", 14))
 
 
 def _load(path):

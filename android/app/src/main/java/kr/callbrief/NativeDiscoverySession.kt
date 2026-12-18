@@ -39,13 +39,21 @@ internal class NativeDiscoverySession(
         if(inCycle&&cached!=null&&(!fresh||(cached.bootId==at.bootId&&at.elapsedMs-cached.readAt in 0 until config.quietMs)))return cached
         val inventory=source.inventory()
         // A source that does not drop old files itself (tests, older sources) is filtered here, before the page limits.
-        val kept=inventory.documents.filter { !DiscoveryCutoff.before(it.name,it.modified,minModifiedMs) }
+        val until=cutoff()
+        val kept=inventory.documents.filter { !DiscoveryCutoff.before(it.name,it.modified,until) }
         return Listing(kept.sortedBy { it.documentId },inventory.complete,inventory.truncated,at.bootId,at.elapsedMs).also {
             lastDocuments=it.documents.associateBy { d->d.documentId };lastListingTruncated=it.truncated;if(inCycle)listing=it }
     }
-    private fun skipped(d:SourceDocument)=DiscoveryCutoff.before(d.name,d.modified,minModifiedMs) || source.excluded(d)
+    /** v5.6 (design v5.7 R1, R2): the cutoff in force is the later of [minModifiedMs] and the retirement cutoff the prune
+     * stored in the store. It is read again inside each page's transaction (once per page), so a prune that raised it and
+     * deleted the old rows while this session held an older listing does not see those rows made again. */
+    private fun cutoff():Long {
+        if(pageDecisions>0) pageCutoff?.let { return it }
+        return maxOf(minModifiedMs,store.retireCutoffMs()).also { if(pageDecisions>0) pageCutoff=it }
+    }
+    private fun skipped(d:SourceDocument)=DiscoveryCutoff.before(d.name,d.modified,cutoff()) || source.excluded(d)
     /** Inside one page's decisions the privacy settings are read and digested once (review pipeline #7). */
-    private var pageDecisions=0;private var pageRevision:Pair<String,Long>?=null
+    private var pageDecisions=0;private var pageRevision:Pair<String,Long>?=null;private var pageCutoff:Long?=null
     private fun document(m:Metadata):SourceDocument=lastDocuments[m.documentId] ?: store.discoveryDocument(selection,m)
     private val documents=object:Documents {
         override fun hasReadGrant(s:Selection):Boolean=s==selection && runCatching { source.checkSelected() }.isSuccess
@@ -56,8 +64,8 @@ internal class NativeDiscoverySession(
             val page=sorted.take(limit)
             return Page(page.map { metadata(it) },if(sorted.size>limit)page.last().documentId else null,inventory.complete)
         }
-        override fun beginDecisions(s:Selection){if(pageDecisions++==0){pageRevision=null;source.beginBatch()}}
-        override fun endDecisions(s:Selection){if(pageDecisions>0&&--pageDecisions==0){pageRevision=null;source.endBatch()}}
+        override fun beginDecisions(s:Selection){if(pageDecisions++==0){pageRevision=null;pageCutoff=null;source.beginBatch()}}
+        override fun endDecisions(s:Selection){if(pageDecisions>0&&--pageDecisions==0){pageRevision=null;pageCutoff=null;source.endBatch()}}
         override fun acceptPage(s:Selection,page:Page) {
             check(s==selection);source.checkSelected()
             val accepted=page.documents.map { m->checkNotNull(lastDocuments[m.documentId]).also{check(metadata(it)==m) { "SOURCE_METADATA_CHANGED" }} }

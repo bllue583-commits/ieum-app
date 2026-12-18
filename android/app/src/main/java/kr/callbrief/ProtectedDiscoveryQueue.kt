@@ -10,7 +10,7 @@ import java.util.Base64
 
 /** Same registered protected SQL port as the canonical app. Never a plaintext queue file. */
 internal class ProtectedDiscoveryQueue(private val port: AndroidSqlPort, private val selection: Selection) : DiscoveryStore {
-    private val scope=JsonCanonical.digest(SqlCallRepository.map("owner",selection.ownerId,"root",selection.treeUri,"selection",selection.revision))
+    private val scope=scopeOf(selection)
     init {
         port.requireProtectedPersistence()
         port.transaction {
@@ -67,6 +67,9 @@ internal class ProtectedDiscoveryQueue(private val port: AndroidSqlPort, private
         revision
     }
     companion object {
+        /** The queue's scope of [selection]: owner, folder and the selection's revision (v5.6: the retirement tells the
+         * selection in force from older ones by it). */
+        fun scopeOf(selection:Selection):String=JsonCanonical.digest(SqlCallRepository.map("owner",selection.ownerId,"root",selection.treeUri,"selection",selection.revision))
         fun encodeCommit(commit:Commit):String {
             val row=Row().apply { recordingId=commit.recordingId;metadata=commit.metadata;decision=commit.decision;pending=commit }
             val state=DiscoveryStore.State().apply { selection=commit.selection;rows[commit.metadata.documentId]=row }

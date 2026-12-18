@@ -808,6 +808,27 @@ class V36PowerTest(unittest.TestCase):
         self.assertEqual([], titles(phone=phone(power=pw(waiting={"n": 2, "oldestMin": 8 * 60}), **late)))
         self.assertEqual([w.T_QUEUE], titles(phone=phone(power=pw(waiting={"n": 1, "oldestMin": 8 * 60}), **late)))
 
+    def test_a_used_up_battery_budget_waits_for_the_charger(self):
+        # 12/12 #52: the day's budget used up (budgetHit), the deferred recordings not in power.waiting: no alarm before 36 hours.
+        start = w.kst_day_start(NOW)
+        for k in ("today", "prev"):
+            for hit in ("min", "pct"):
+                spent = pw(**{k: {"budgetHit": hit, "budgetSkips": 7}}, waiting={"n": 1, "oldestMin": 60})
+                # prev counts only for a recording that entered the queue before today began
+                waited = start - H
+                self.assertEqual([], titles(phone=phone(power=spent, newQueuedCount=4, newOldestQueuedMs=waited)), (k, hit))
+                got = problems(phone=phone(power=spent, newQueuedCount=4, newOldestQueuedMs=start - 36 * H - 1))
+                self.assertEqual([w.T_QUEUE], [p["title"] for p in got], (k, hit))
+                self.assertIn("기준 36시간", got[0]["body"]);self.assertIn("충전이 오래 없었거나", got[0]["body"])
+        # prev used up, but the oldest one entered today: judged by 6 hours (a model gone overnight, say)
+        today_in = start + H
+        self.assertGreater(NOW - today_in, 6 * H)
+        prev_only = pw(prev={"budgetHit": "min"}, today={"budgetHit": "none"}, waiting={"n": 1, "oldestMin": 60})
+        self.assertEqual([w.T_QUEUE], titles(phone=phone(power=prev_only, newQueuedCount=4, newOldestQueuedMs=today_in)))
+        late = problems(phone=phone(power=pw(waiting={"n": 1, "oldestMin": 60}), newQueuedCount=4, newOldestQueuedMs=NOW - 7 * H))
+        self.assertEqual([w.T_QUEUE], [p["title"] for p in late]);self.assertIn("기준 6시간", late[0]["body"])
+        self.assertEqual([w.T_QUEUE], titles(phone=phone(power=pw(today={"budgetHit": ""}), newQueuedCount=4, newOldestQueuedMs=NOW - 7 * H)))
+
     def test_wasted_pieces_two_days(self):
         bad = {"battery": {"ms": 20 * w.MINUTE, "min": 20}, "plugged": {"ms": 80 * w.MINUTE, "min": 80}, "killedChunkMs": 15 * w.MINUTE, "deadlineMs": 6 * w.MINUTE}
         got = self.got(phone(power=pw(today=bad, prev=bad)))

@@ -4,6 +4,7 @@ import android.content.Context
 import kr.co.callsummary.core.android.AndroidSqlPort
 import kr.co.ieum.discovery.DiscoveryStateCodec
 import java.io.File
+import org.json.JSONObject
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Base64
@@ -22,8 +23,14 @@ import java.util.Base64
  *    first and returns before it reads this row; [EncryptedRecordingStore.recoverPending] runs only for `completed=0`.
  *    Same age and receipt conditions; no queue row's pending (or audit note) names it.
  *
- * Everything else stays (the immutable receipts, the vault receipts and references, the queue, the documents, every
- * new-content request a version points at). One transaction; running it again changes nothing. Before the first run that
+ *  - v5.1: the new-content request a stored version points at, [VERSION_KEEP_MS] (v5.6: 3 days with `db.requestKeepDays: 3`,
+ *    after a copy of its own) after its receipt, when no pending, audit note or open vault intake names it.
+ *  - v5.6 (design v5.7 R3, only with `db.retireDays` on, after a copy of its own): the finished queue rows of the selection in
+ *    force from before the retirement cutoff, every row, header and policy row of older selections, and the document rows
+ *    no remaining row names ([LedgerRetire]).
+ *
+ * Everything else stays (the immutable receipts, the vault receipts and references, the queue rows with work left or after
+ * the cutoff, their documents). One transaction; running it again changes nothing. Before the first run that
  * deletes anything the sealed file is copied once ([copyFile]; given up after [COPY_GIVE_UP_MS] of failures) and the copy is deleted [COPY_KEEP_MS] after (it still
  * holds what was deleted, including private calls). The copy opens only from the original path (its key name and
  * associated data come from that path): see docs/OPERATIONS.md. */
@@ -46,6 +53,16 @@ internal object LedgerPrune {
      * 12/2 and is gone); -1: given up after [COPY_GIVE_UP_MS] of failures. */
     private const val COPY_V51_MS="copy_v51_ms"
     private const val COPY_V51_FAIL_MS="copy_v51_fail_ms"
+    /** v5.6 (design v5.7 R6, 9-3; review 12/13 A, B): the first run with the retirement switched on, and the first with the
+     * 3-day request keep, each make a copy first (one copy when both are new in the same run). No copy, no deletion of that
+     * kind: it waits (never given up), the rest of the prune goes on; the wait shows as dbRetire.copyWaitMs. */
+    private const val COPY_V57_RETIRE_MS="copy_v57_retire_ms"
+    private const val COPY_V57_RETIRE_FAIL_MS="copy_v57_retire_fail_ms"
+    private const val COPY_V57_KEEP_MS="copy_v57_keep_ms"
+    private const val COPY_V57_KEEP_FAIL_MS="copy_v57_keep_fail_ms"
+    /** v5.6: heartbeat keys (`dbPrune.deleted`) of the retirement, present only on a run with the switch on. */
+    const val QUEUE_ROWS="queueRows"
+    const val DOCUMENTS="documents"
     private const val CHUNK=400
     /** Skip codes (heartbeat dbPrune.skipped). */
     const val SKIP_IN_CALL="IN_CALL"
@@ -55,7 +72,13 @@ internal object LedgerPrune {
 
     /** [deleted]: rows per table; [copyAtMs]: when the safety copy was made (null: none now); [copy]: "made" (this run),
      * "kept", "deleted" (after its 7 days), "none" (given up, the prune runs without one), null (no prune yet). */
-    data class Result(val deleted:Map<String,Int>,val charsBefore:Long,val charsAfter:Long,val skipped:String?,val ms:Long,val copyAtMs:Long?,val copy:String?=null)
+    data class Result(val deleted:Map<String,Int>,val charsBefore:Long,val charsAfter:Long,val skipped:String?,val ms:Long,val copyAtMs:Long?,val copy:String?=null,
+                      /** v5.6: the retirement counts of this run ([LedgerRetire.count], heartbeat dbRetire), null when not counted. */
+                      val retire:org.json.JSONObject?=null,
+                      /** v5.6: since when a v57 copy could not be made (the deletion it guards waits), null when none waits. */
+                      val copyWaitMs:Long?=null,
+                      /** v5.6: the store's characters right after the retirement's deletions, before the rest of the prune. */
+                      val charsAfterRetire:Long?=null)
     const val COPY_MADE="made";const val COPY_KEPT="kept";const val COPY_DELETED="deleted";const val COPY_NONE="none"
 
     /** Deletes a safety copy older than [COPY_KEEP_MS] by its file time, whatever the store says (it holds the whole store as it
@@ -104,8 +127,35 @@ internal object LedgerPrune {
 
     private fun state(port:AndroidSqlPort,key:String):Long? = (port.query("SELECT v FROM $STATE WHERE k=?",key).singleOrNull()?.get("v") as? Number)?.toLong()
 
-    /** [busy]: a skip code decided outside (a call now), or null. */
-    fun run(port:AndroidSqlPort,owner:String,now:Long,sealed:File,copy:File,busy:String?):Result = port.transaction {
+    /** v5.1: the requests of stored versions whose receipt is from [before] or earlier (nothing open in the vault names them). */
+    private fun versionRequests(port:AndroidSqlPort,names:Set<String>,owner:String,before:Long):List<String> = if(REQUESTS !in names) emptyList() else port.query("""SELECT d.operation_id AS id FROM $REQUESTS d
+            JOIN vault2_intake_receipts v ON v.event_id=d.operation_id AND v.owner_key=d.owner_key AND v.request_digest=d.request_digest
+            JOIN receipts r ON r.event_id=d.operation_id AND r.recording_id=v.recording_id AND r.source_version=v.source_version
+            JOIN source_versions s ON s.observation_event_id=d.operation_id AND s.recording_id=v.recording_id AND s.source_version=v.source_version
+            WHERE d.owner_key=? AND r.operation='OBSERVE' AND r.outcome='NEW_CONTENT_VERSION' AND r.created_at_ms<=?
+            ${if(PENDING in names) "AND NOT EXISTS(SELECT 1 FROM $PENDING p WHERE p.event_id=d.operation_id AND p.completed=0)" else ""}""",owner,before)
+            .map { it["id"].toString() }
+
+    /** [busy]: a skip code decided outside (a call now), or null. [retire] (v5.6): the retirement switches and the selection
+     * in force; the counts run first, before every skip and the early return (design v5.7 9-2 #2), and only read. */
+    fun run(port:AndroidSqlPort,owner:String,now:Long,sealed:File,copy:File,busy:String?,retire:LedgerRetire.Retire=LedgerRetire.Retire.OFF):Result = port.transaction {
+        // During a call nothing is read either (review 12/13 F): the run is retried an hour on, the counts with it.
+        if(busy!=null) return@transaction prune(port,owner,now,sealed,copy,busy,retire,null).copy(retire=JSONObject().put("skipped",busy))
+        val t0=System.nanoTime()
+        val names=tables(port)
+        // The queue decoded once (F) for the counts, the plan and the ids the prune keeps.
+        val q=runCatching { LedgerRetire.queue(port,names) }.getOrNull()
+        val counted=q?.let { runCatching {
+            val req3=runCatching { LedgerRetire.named(q)?.let { n -> versionRequests(port,names,owner,now-3*86_400_000L).count { it !in n.second } } }.getOrNull()
+            LedgerRetire.count(port,names,q,now,retire,req3) }.getOrNull() }
+        val countMs=(System.nanoTime()-t0)/1_000_000L
+        val r=prune(port,owner,now,sealed,copy,busy,retire,q)
+        counted?.put("ms",countMs)?.put("storedCutoffMs",runCatching { maxOf(kr.callbrief.pipeline.FirstPass.FROM_MS,LedgerRetire.storedCutoff(port)) }.getOrNull() ?: JSONObject.NULL)
+            ?.put("copyWaitMs",r.copyWaitMs ?: JSONObject.NULL)?.put("charsAfterRetire",r.charsAfterRetire ?: JSONObject.NULL)
+        r.copy(retire=counted)
+    }
+
+    private fun prune(port:AndroidSqlPort,owner:String,now:Long,sealed:File,copy:File,busy:String?,retire:LedgerRetire.Retire,q:LedgerRetire.Queue?):Result = port.transaction {
         val t0=System.nanoTime()
         fun ms()=(System.nanoTime()-t0)/1_000_000L
         // No change of rows or schema when it is there already: an unchanged transaction does not rewrite the file.
@@ -118,12 +168,53 @@ internal object LedgerPrune {
         val kept=if(copy.isFile) copyAt else null
         val copyState=when { copyAt==-1L -> COPY_NONE;copy.isFile -> COPY_KEPT;copyAt!=null -> COPY_DELETED;else -> null }
         val names=tables(port)
-        fun skip(code:String)=Result(emptyMap(),-1,-1,code,ms(),kept,copyState)
+        var skipDeleted=emptyMap<String,Int>();var skipCopyAt=kept;var skipCopy=copyState;var skipWait:Long?=null;var skipAfter:Long?=null
+        fun skip(code:String)=Result(skipDeleted,-1,-1,code,ms(),skipCopyAt,skipCopy,copyWaitMs=skipWait,charsAfterRetire=skipAfter)
         if(busy!=null) return@transaction skip(busy)
         // No skip while a transcription runs: every write of the store is one transaction under the same lock
         // (ProtectedDatabase.State.transaction is synchronized) and no transcription code reads or writes these two tables.
         if(listOf("vault2_intake_receipts","receipts","source_versions").any { it !in names } || (REQUESTS !in names && PENDING !in names)) return@transaction skip(SKIP_NO_LEDGER)
-        val named=referenced(port,names) ?: return@transaction skip(SKIP_QUEUE_UNREADABLE)
+        // v5.6 (design v5.7 R3-R6, 9-3): with a switch on, the retirement first, so the requests only the retired rows named
+        // go below in the same run. With both switches as they were (0, 14) nothing here runs, reads or writes.
+        val wantRetire=retire.on;val wantKeep=retire.keepDays<DbRetire.KEEP_DEFAULT
+        var retireOk=wantRetire && state(port,COPY_V57_RETIRE_MS)!=null
+        var keepOk=wantKeep && state(port,COPY_V57_KEEP_MS)!=null
+        var madeV57=false;var waitSince:Long?=null
+        val need=listOfNotNull(if(wantRetire && !retireOk) COPY_V57_RETIRE_MS to COPY_V57_RETIRE_FAIL_MS else null,
+            if(wantKeep && !keepOk) COPY_V57_KEEP_MS to COPY_V57_KEEP_FAIL_MS else null)
+        if(need.isNotEmpty()) {
+            if(makeCopy(sealed,copy,now)) {
+                need.forEach { (made,_) -> port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",made,now) }
+                port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_MS,now)
+                retireOk=wantRetire;keepOk=wantKeep;madeV57=true
+                skipCopyAt=now;skipCopy=COPY_MADE
+            } else waitSince=need.minOf { (_,fail) -> state(port,fail) ?: now.also { port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",fail,it) } }
+        }
+        skipWait=waitSince
+        var retiredRows=0;var retiredDocs=0;var goneRows=emptySet<Pair<String,String>>();var goneScopes=emptySet<String>()
+        // The measure before anything of this run goes (a whole-store read: only when the retirement runs).
+        val charsAtStart=if(retireOk) totalChars(port) else null
+        var charsAfterRetire:Long?=null
+        if(retireOk) {
+            val queue=q ?: LedgerRetire.queue(port,names)
+            val cut=LedgerRetire.raiseCutoff(port,LedgerRetire.cutoffFor(now,retire.days))
+            LedgerRetire.plan(port,names,queue,retire,cut)?.let { p ->
+                p.rows.forEach { r -> port.execute("DELETE FROM ${LedgerRetire.ROWS} WHERE scope=? AND document_id=?",r.scope,r.documentId) }
+                retiredRows=p.rows.size;goneRows=p.rows.map { it.scope to it.documentId }.toSet();goneScopes=p.oldScopes
+                p.oldScopes.chunked(CHUNK).forEach { c -> val marks=c.joinToString(",") { "?" }
+                    if(LedgerRetire.ROOTS in names) port.execute("DELETE FROM ${LedgerRetire.ROOTS} WHERE scope IN ($marks)",*c.toTypedArray())
+                    if(LedgerRetire.POLICY in names) port.execute("DELETE FROM ${LedgerRetire.POLICY} WHERE scope IN ($marks)",*c.toTypedArray()) }
+                p.docs.forEach { (root,id) -> port.execute("DELETE FROM ${LedgerRetire.DOCS} WHERE root=? AND document_id=?",root,id) }
+                retiredDocs=p.docs.size
+            }
+            charsAfterRetire=totalChars(port)
+        }
+        skipAfter=charsAfterRetire
+        val retireDeleted=if(retire.on) mapOf(QUEUE_ROWS to retiredRows,DOCUMENTS to retiredDocs) else emptyMap()
+        skipDeleted=retireDeleted
+        val versionKeepMs=if(keepOk) retire.keepDays*86_400_000L else VERSION_KEEP_MS
+        val named=(if(q!=null) LedgerRetire.named(q,goneRows,goneScopes)?.let { Named(it.first,it.second) } else referenced(port,names))
+            ?: return@transaction skip(SKIP_QUEUE_UNREADABLE)
         val cutoff=now-KEEP_MS
         val requests=if(REQUESTS !in names) emptyList() else port.query("""SELECT d.operation_id AS id FROM $REQUESTS d
             JOIN vault2_intake_receipts v ON v.event_id=d.operation_id AND v.owner_key=d.owner_key AND v.request_digest=d.request_digest
@@ -142,16 +233,10 @@ internal object LedgerPrune {
         // recoverLocalReceipt read version ids but have no caller outside tests, and throw RECEIPT_BINDING_MISMATCH for
         // such a version afterwards. Kept: anything a pending, an audit note or an open vault intake names, and the
         // last [VERSION_KEEP_MS] (the original audio itself goes 14 days after its transcript).
-        var versions=if(REQUESTS !in names) emptyList() else port.query("""SELECT d.operation_id AS id FROM $REQUESTS d
-            JOIN vault2_intake_receipts v ON v.event_id=d.operation_id AND v.owner_key=d.owner_key AND v.request_digest=d.request_digest
-            JOIN receipts r ON r.event_id=d.operation_id AND r.recording_id=v.recording_id AND r.source_version=v.source_version
-            JOIN source_versions s ON s.observation_event_id=d.operation_id AND s.recording_id=v.recording_id AND s.source_version=v.source_version
-            WHERE d.owner_key=? AND r.operation='OBSERVE' AND r.outcome='NEW_CONTENT_VERSION' AND r.created_at_ms<=?
-            ${if(PENDING in names) "AND NOT EXISTS(SELECT 1 FROM $PENDING p WHERE p.event_id=d.operation_id AND p.completed=0)" else ""}""",owner,now-VERSION_KEEP_MS)
-            .map { it["id"].toString() }.filter { it !in named.open && it !in requests }
-        if(requests.isEmpty() && pending.isEmpty() && versions.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0,VERSIONS to 0),c,c,null,ms(),kept,copyState) }
+        var versions=versionRequests(port,names,owner,now-versionKeepMs).filter { it !in named.open && it !in requests }
+        if(requests.isEmpty() && pending.isEmpty() && versions.isEmpty()) return@transaction totalChars(port).let { c -> Result(mapOf(REQUESTS to 0,PENDING to 0,VERSIONS to 0)+retireDeleted,charsAtStart ?: c,c,null,ms(),if(madeV57) now else kept,if(madeV57) COPY_MADE else copyState,copyWaitMs=waitSince,charsAfterRetire=charsAfterRetire) }
         // The first run that deletes anything copies the sealed file as it is now (nothing of this transaction is in it yet).
-        var madeAt=kept;var copyNow=copyState
+        var madeAt=if(madeV57) now else kept;var copyNow=if(madeV57) COPY_MADE else copyState
         if(state(port,COPY_MS)==null) {
             if(makeCopy(sealed,copy,now)) { port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_MS,now);madeAt=now;copyNow=COPY_MADE }
             else {
@@ -173,7 +258,7 @@ internal object LedgerPrune {
                 else port.execute("INSERT OR REPLACE INTO $STATE VALUES(?,?)",COPY_V51_MS,-1L)
             }
         }
-        val before=totalChars(port)
+        val before=charsAtStart ?: totalChars(port)
         val gone=requests+versions
         if(gone.isNotEmpty()) {
             // The request rows are guarded against delete; the guard goes for these rows only and comes back in this transaction.
@@ -183,6 +268,6 @@ internal object LedgerPrune {
             if(guard!=null) port.execute(guard)
         }
         pending.chunked(CHUNK).forEach { c -> port.execute("DELETE FROM $PENDING WHERE owner_key=? AND completed=1 AND event_id IN (${c.joinToString(",") { "?" }})",owner,*c.toTypedArray()) }
-        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size,VERSIONS to versions.size),before,totalChars(port),null,ms(),madeAt,copyNow)
+        Result(mapOf(REQUESTS to requests.size,PENDING to pending.size,VERSIONS to versions.size)+retireDeleted,before,totalChars(port),null,ms(),madeAt,copyNow,copyWaitMs=waitSince,charsAfterRetire=charsAfterRetire)
     }
 }
