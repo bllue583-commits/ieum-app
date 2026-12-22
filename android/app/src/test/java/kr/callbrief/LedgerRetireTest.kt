@@ -8,7 +8,7 @@ import kr.co.callsummary.vault.*
 import kr.co.ieum.discovery.DiscoveryTypes.*
 import kr.callbrief.pipeline.DbStore
 import kr.callbrief.pipeline.PhoneStatus
-import kr.callbrief.pipeline.StatusLights
+import kr.callbrief.pipeline.VaultPruneWork
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -103,7 +103,7 @@ class LedgerRetireTest {
             val rowsBefore=count("discovery_queue_rows");val docsBefore=count("discovery_documents")
             val r=s.pruneLedger(now,null,retire(src,revision=2))
             val c=checkNotNull(r.retire)
-            assertEquals(30,c.getInt("days"));assertEquals(LedgerRetire.cutoffFor(now,30),c.getLong("cutoffMs"))
+            assertEquals(30,c.getInt("days"));assertEquals("counted from the newest recording (v5.7)",LedgerRetire.cutoffFor(now-2*day,30),c.getLong("cutoffMs"))
             assertEquals(4,c.getJSONObject("bySelection").getInt("current"));assertEquals(4,c.getJSONObject("bySelection").getInt("old"))
             assertEquals("three old files of the selection in force",3,c.getInt("eligible"));assertEquals(0,c.getInt("held"))
             assertEquals(3,c.getJSONObject("byAge").getInt("d30"));assertEquals(3,c.getJSONObject("byAge").getInt("d90"))
@@ -202,7 +202,7 @@ class LedgerRetireTest {
             assertEquals(3,r.deleted[LedgerPrune.DOCUMENTS])
             assertEquals(LedgerPrune.COPY_MADE,r.copy);assertArrayEquals("the copy is the file before the retirement",bytesBefore,copy.readBytes())
             assertTrue(r.charsAfter<r.charsBefore)
-            assertEquals(LedgerRetire.cutoffFor(now,30),s.retireCutoffMs())
+            assertEquals("counted from the newest recording (v5.7)",LedgerRetire.cutoffFor(now-2*day,30),s.retireCutoffMs())
             assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_queue_rows").map { it["document_id"] })
             assertEquals(listOf("new"),rows("SELECT document_id FROM discovery_documents").map { it["document_id"] })
             assertEquals(1,count("discovery_queue_roots"));assertEquals(1,count("discovery_policy_revisions"))
@@ -347,6 +347,90 @@ class LedgerRetireTest {
             assertEquals(listOf("new","newer"),rows("SELECT document_id FROM discovery_queue_rows ORDER BY document_id").map { it["document_id"] })
             assertEquals(listOf("new","newer"),rows("SELECT document_id FROM discovery_documents ORDER BY document_id").map { it["document_id"] })
             assertEquals("only the newer file was added",kept.getValue("source_versions")+1,count("source_versions"))
+        }
+    }
+
+    /** v5.7: the phone clock 60 days ahead when the prune runs: the cutoff stops at the newest recording less the days, and a
+     * call recorded after the clock is right again is still collected. */
+    @Test fun R16AClockThatRanAheadDoesNotRaiseTheCutoffPastTheNewestRecording()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            val r=s.pruneLedger(now+60*day,null,retire(src,days=30,revision=2))
+            assertNull(r.skipped);assertEquals(7,r.deleted[LedgerPrune.QUEUE_ROWS])
+            assertEquals(LedgerRetire.cutoffFor(now-2*day,30),s.retireCutoffMs())
+            assertEquals("the counts use the line the deletion uses",s.retireCutoffMs(),checkNotNull(r.retire).getLong("cutoffMs"))
+            src.put("next",sample=7,modified=now-day)
+            session(s,src,t,revision=2).use{n->stored(n,t);stored(n,t)}
+            assertEquals(listOf("new","next"),rows("SELECT document_id FROM discovery_queue_rows ORDER BY document_id").map { it["document_id"] })
+        }
+    }
+
+    /** v5.7: no recording time in the selection in force (its folder was never read): the cutoff is not raised. */
+    @Test fun R17WithoutARecordingTimeTheCutoffIsNotRaised()=worker {
+        val src=Source();val t=Time()
+        store().use{s->s.initializeEmpty();oldFolder(s,src,t)
+            s.pruneLedger(now,null,retire(src,days=30,revision=3))
+            assertEquals(0L,s.retireCutoffMs())
+        }
+    }
+
+    /** v5.7: why a recording stays in RETRY. The intake is cut off after the audio is sealed, the board moves on (a result is
+     * applied), and from then on every try ends in the same conflict. The counts tell it: never stored, its intake open, the
+     * code the queue keeps, and the board past the intake's. */
+    @Test fun R18AnIntakeCutOffBeforeTheBoardMovedStaysInRetryAndIsCounted()=worker {
+        val src=Source().apply{put("old");put("new",sample=2,modified=now-2*day)};val t=Time()
+        store().use{s->s.initializeEmpty()
+            var cut=0
+            val broken=store { at -> if(at=="AFTER_ENCRYPT_BEFORE_JOURNAL" && cut++==0) throw IllegalStateException("SYNTHETIC_STOP") }
+            // One file only at the first look, so the cut falls on the old one.
+            val later=src.docs.remove("new")!!
+            NativeDiscoverySession(broken,src,selected(src),{JSONObject()},t,{now},true,config,FaultHook {}).use{n->
+                n.cycle(1,1);t.elapsed+=10;n.cycle(1,1)}
+            assertTrue(cut>0);assertEquals(0,count("source_versions"))
+            port().use{p->p.requireProtectedPersistence();p.transaction{p.execute("UPDATE board_state SET revision=revision+1");null}}
+            src.docs["new"]=later
+            session(s,src,t).use{n->repeat(3){stored(n,t)}
+                val old=n.engine.rows().single { it.metadata.documentId=="old" }
+                assertEquals(Status.RETRY,old.status);assertEquals("LOCAL_IO_FAILED",old.error);assertNotNull(old.pending);assertNull(old.current())}
+            assertEquals("the other file is stored",1,count("source_versions"))
+            val c=checkNotNull(s.pruneLedger(now,null,retire(src)).retire)
+            for(k in listOf("held","heldNew","heldPending","retryNew","retryPending","retryVault","retryStale")) assertEquals(k,1,c.getInt(k))
+            assertEquals("{\"LOCAL_IO_FAILED\":1}",c.getJSONObject("heldErr").toString());assertEquals("{\"LOCAL_IO_FAILED\":1}",c.getJSONObject("retryErr").toString())
+        }
+    }
+
+    /** v5.7: the error counts hold fixed codes only, the eight most frequent and the rest as `other`; the heartbeat drops any
+     * other key. */
+    @Test fun R19TheErrorCountsAreCodesOnly() {
+        fun row(e:String?)=Row().apply{error=e}
+        val rows=(1..9).flatMap { n -> List(n) { row("CODE_$n") } }+row("통화 홍길동.m4a")+row("TEL_01012345678")+row(null)+row(null)
+        val c=LedgerRetire.errCounts(rows)
+        assertEquals(9,c.length());assertEquals(9,c.getInt("CODE_9"));assertEquals(2,c.getInt("CODE_2"))
+        assertEquals("CODE_1, the two rows without an error and the two that are no codes",5,c.getInt("other"))
+        assertEquals(rows.size,c.keys().asSequence().toList().sumOf { c.getInt(it) })
+        val stored=JSONObject().put("retryNew",3).put("홍길동",1).put("retryErr",JSONObject(c.toString()).put("홍길동",1).put("TEL_01012345678",2).put("call 1.m4a",1)).put("heldErr","x")
+        val beat=DbStore.retireHeartbeat(DbStore.retireJson(stored,now))!!
+        assertEquals(c.toString(),JSONObject(beat.getJSONObject("retryErr").toString()).toString());assertEquals(0,beat.getJSONObject("heldErr").length())
+        assertEquals(3,beat.getInt("retryNew"));assertTrue(beat.isNull("heldNew"));assertFalse(beat.has("홍길동"))
+    }
+
+    /** v5.7: a prune that ends in an exception (the queue's table cannot be read) leaves a code and is tried again an hour on;
+     * nothing of it stays in the store. */
+    @Test fun R20APruneThatThrowsLeavesACodeAndIsTriedAgain()=worker {
+        val src=Source()
+        store().use{s->s.initializeEmpty()
+            port().use{p->p.requireProtectedPersistence();p.transaction{
+                p.execute("DROP TABLE IF EXISTS discovery_queue_rows");p.execute("CREATE TABLE discovery_queue_rows(scope TEXT,document_id TEXT)");null}}
+            for((n,days) in listOf(0,30).withIndex()) {
+                val r=VaultPruneWork.guarded { s.pruneLedger(now,null,retire(src,days=days)) }
+                assertTrue("${r.skipped}",r.skipped.orEmpty().startsWith(LedgerPrune.SKIP_ERROR+":"))
+                assertTrue("one more run an hour on",VaultPruneWork.note(context,r,now))
+                val set=SecureSettings(context).snapshot()
+                assertEquals(r.skipped,DbStore.pruneHeartbeat(set.opt(DbStore.PRUNE))!!.getString("skipped"))
+                assertFalse("not this build's first prune",set.has(DbStore.PRUNED_VERSION))
+                assertEquals(n+1,JSONObject(set.getString(VaultPruneWork.RETRY_KEY)).getInt("n"))
+                assertEquals("rolled back",0L,s.retireCutoffMs())
+            }
         }
     }
 }
