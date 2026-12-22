@@ -535,4 +535,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
   0보다 크면 선을 넘은 것이고 `format: 1`은 효과가 없다. `oneBytes`(형식 1이면 몇 바이트)와 `oneLeanBytes`(같은 순간의 형식 2 바이트)는 형식 2로
   쓰는 동안 하루 한 번 함께 잰다. 절감 바이트 = `oneBytes − oneLeanBytes`. 스위치 전(형식 1로 쓰는 동안)에는 둘 다 null이다.
 - **형식 2를 한 번이라도 켠 뒤로는 v5.2 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 형식 2 파일을 못 열어 DB가 막힌다).
-- `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시, `빌드:시도 횟수`)는 내용 없는 작은 파일이다. 같은 빌드에서 두 번 실패하면 그 빌드는 형식 1, 새 빌드는 다시 증명한다.
+- `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시, `빌드:시도 횟수`)는 내용 없는 작은 파일이다. v5.7부터 이 표시는 빌드 번호가 아니라
+  고정값 `DbFormat.PROOF_TAG`(지금 `v1082`, v5.6이 폰에서 증명한 표시)다. 새 빌드라고 다시 증명하지 않는다. `ProtectedDatabase.java`를 바꾸면
+  이 값을 새 값으로 올리고 `DbFormatTest`의 짝 목록에 한 줄 더한다(안 하면 시험이 실패한다). 같은 표시로 두 번 실패하거나 결과가 다르면,
+  표시를 올린 빌드가 나올 때까지 형식 1로 쓴다.
