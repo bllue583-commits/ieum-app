@@ -258,8 +258,17 @@ keep_log "cold"
 # ---- 잠금: 화면을 끄고 잠근 채 벨 → 카드 알림(글 있음), 창은 기록만 (v3.4, DESIGN_V4 4.4-1, 4.2-1) -------------------
 begin locked
 adb shell locksettings set-disabled false >/dev/null 2>&1 || true
-adb shell input keyevent 26; sleep 2
-lock_on=$(adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true")
+# KEYCODE_POWER (26) toggles: on a screen that is already off it turns it on (device-test 289: lock screen on=false). SLEEP
+# (223) only ever turns it off; then wait until the power service says asleep and the keyguard shows, logged either way.
+wakefulness() { adb shell dumpsys power 2>/dev/null | grep -oE "mWakefulness=[A-Za-z]+" | head -1 | cut -d= -f2; }
+keyguard_on() { adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true"; }
+say "locked: before sleep wakefulness=$(wakefulness)"
+lock_on=0
+for i in 1 2 3; do
+  adb shell input keyevent KEYCODE_SLEEP
+  for j in 1 2 3 4 5; do sleep 1; [ "$(wakefulness)" != Awake ] && lock_on=$(keyguard_on) && [ "$lock_on" -gt 0 ] && break 2; done
+done
+say "locked: after sleep wakefulness=$(wakefulness), tries=$i"
 gsm call "$known"
 l_notice=false; wait_for 10 notice_words && l_notice=true
 locked_window=$(b window_up)
