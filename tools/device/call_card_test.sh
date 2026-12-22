@@ -239,8 +239,13 @@ for i in 1 2 3 4 5 6; do adb shell am kill "$pkg" >> "$log" 2>&1; sleep 1; [ -z 
 if [ -n "$(app_pid)" ]; then
   # Still busy (a job after the last call keeps it out of the background): the process ends the way the low-memory killer
   # ends it. The app is not stopped, so the call's broadcast still starts it.
-  adb shell run-as "$pkg" kill -9 "$(app_pid)" >> "$log" 2>&1 || true; sleep 1
-  [ -z "$(app_pid)" ] && how=runAsKill
+  # A job cut off that way may start the process again at once, so up to 5 times, with what kept it in the log.
+  say "cold: still up after am kill, pid=$(app_pid), $(adb shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -E "(Proc|PERS).*$pkg" | head -1 | tr -s ' ' | cut -c1-160)"
+  for i in 1 2 3 4 5; do
+    old=$(app_pid); [ -n "$old" ] && adb shell run-as "$pkg" kill -9 "$old" >> "$log" 2>&1
+    sleep 1; new=$(app_pid); say "cold: own kill $i, pid $old -> ${new:-none}"
+    [ -z "$new" ] && { how=runAsKill; break; }
+  done
 fi
 before=$(app_pid)
 say "cold: process gone by $how"
