@@ -289,7 +289,7 @@ if [ "$lockedSetup" = true ]; then
   say "locked: $(call_state), pid=$(app_pid), any notice=$(b notice_up), service=$(b service_up)"; notice_lines
   sleep 0.5; shot locked
   say "locked: notice with words=$l_notice, window=$locked_window"
-  lockedNotice=$l_notice
+  [ "$l_notice" = true ] && lockedNotice=true
   hang_up "$known"
 else say "locked: the lock screen did not come on, no call made"; lockedNotice=null; fi
 unlock
