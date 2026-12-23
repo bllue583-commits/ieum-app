@@ -12,11 +12,14 @@ import kr.callbrief.pipeline.report.SiteConfig
  * switch keeps its value in settings, so what a read changed is in the next heartbeat. */
 internal object RemoteConfig {
     const val PATH="app/config.json"
-    /** Called by the heartbeat ([PhoneStatus.publish]) once it is sent, or failed. A network error leaves every switch as it is. Never throws; one
-     * switch that fails does not keep the others from being read. */
-    fun onHeartbeat(app:Context,store:CallInboxStore,now:Long=System.currentTimeMillis()) { runCatching {
-        val text=try { store.get(PATH) } catch(e:Exception) { if(e.message=="INBOX_HTTP_404") null else return }
+    /** Called by the heartbeat ([PhoneStatus.publish]) once it is sent, or failed. No file, a network error or a file that is
+     * no JSON object leaves every switch as it is; a file without a block means what each switch says of it below. Never throws; one switch that
+     * fails does not keep the others from being read. */
+    fun onHeartbeat(app:Context,store:CallInboxStore) { runCatching {
         val settings=SecureSettings(app)
+        val text=runCatching { store.get(PATH).also { org.json.JSONObject(it) } }.getOrNull()
+        // Without a readable file only this runs: enforce, once on, puts back whichever of its two places is missing.
+        if(text==null) { UpdateSig.onConfig(app,settings,null);return }
         // power.*: the day's battery budget (v4.3), its share and the night's minutes.
         runCatching { PowerConfig.apply(settings,text) }
         // db.format (v5.2), db.limitMiB (v5.8), db.retireDays and db.requestKeepDays (v5.6): the sealed store.
@@ -30,18 +33,15 @@ internal object RemoteConfig {
         runCatching { KakaoConfig.apply(settings,text) }
         // site (v4.5): the site of the forecast (no phone location).
         runCatching { SiteConfig.apply(settings,text) }
-        runCatching { kr.callbrief.pipeline.review.ReviewConfig.apply(settings,text) }
-        runCatching { kr.callbrief.pipeline.review.Review.onHeartbeat(app,store) }
         // update.enforce (v5.5): on only; a missing file or false never turns it off.
         runCatching { UpdateSig.onConfig(app,settings,text) }
-        kr.callbrief.pipeline.bench.Bench.onConfig(app,text,now)
     } }
 }
 
 /** v4.3 r24-3 (DESIGN_V8 6-4): `power.budgetMin` (v4.6 r27-1: and `power.budgetPct`, 3..15; v5.0 r31-1: and `power.nightMin`, 0..180) of the mailbox's app/config.json, read at every
- * heartbeat ([RemoteConfig.onHeartbeat]). A whole number 10..60 is kept in settings and put in force; no file, no `power` block or
- * a value out of range (5, 100, "40") means the default (the stored value goes). A network error never reaches here (the
- * last value stays). */
+ * heartbeat ([RemoteConfig.onHeartbeat]). A whole number 10..60 is kept in settings and put in force; no `power` block or
+ * a value out of range (5, 100, "40") means the default (the stored value goes). No file, a network error or an unreadable
+ * file never reach here (the last value stays). */
 internal object PowerConfig {
     /** The budget [text] (the config file, null: none) asks for, null for the default. */
     fun budgetOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("budgetMin") }.getOrNull()
@@ -66,7 +66,7 @@ internal object PowerConfig {
 }
 
 /** v4.4 r25 review: `kakao.webMax` of the mailbox's app/config.json, read like [PowerConfig]: a whole number 1000..6000 is kept
- * in settings ([KakaoReport.WEB_MAX_KEY]); no file, no `kakao` block or a value out of range means
+ * in settings ([KakaoReport.WEB_MAX_KEY]); no `kakao` block or a value out of range means
  * the default (the stored value goes). */
 internal object KakaoConfig {
     fun webMaxOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("kakao")?.opt("webMax") }.getOrNull()

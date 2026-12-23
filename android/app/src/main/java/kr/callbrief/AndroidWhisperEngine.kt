@@ -121,7 +121,7 @@ internal class AndroidWhisperEngine(private val context:Context,private val api:
         const val MAX_OUTPUT_BYTES=1048576
         /** F4 initial prompt (site vocabulary). Off: a prompt can make Whisper repeat itself or write the listed words where
          * they were not said. v3.3 (DESIGN_V4 3.2-7, B3): switched on only if the real-recording golden measurement shows
-         * company and title hits going up while CER gets no more than 2 points worse ([GoldenScore]); the prompt is then
+         * company and title hits going up while CER gets no more than 2 points worse (tools/audio/golden_score.py); the prompt is then
          * the sentence-style one of [SttPrompt.sentence], limited in tokens ([SttPrompt.MAX_TOKENS]), not in letters. */
         const val PROMPT_ENABLED=false
         const val SITE_PROMPT="건설 현장 통화입니다. 견적서, 철근, 레미콘, 타설, 거푸집, 슬래브, 단가, 납품, 발주, 현장 소장."

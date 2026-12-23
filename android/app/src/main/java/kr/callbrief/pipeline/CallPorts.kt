@@ -153,8 +153,6 @@ object PipelineSettingsKeys {
     /** r13-1: check items and promises marked tentative by the number guard, by reason, a JSON object
      * {"number","date","asr","quote","confusable"} (running counts; heartbeat guard). */
     const val GUARD_STATS="guardStats"
-    /** r13-2: the last golden measurement on real recordings, a JSON string of numbers only (heartbeat golden). */
-    const val GOLDEN="golden"
 
     // ---- v3.4 (DESIGN_V4 4절, key commit): names only, each bundle writes its own value. ----
     /** r14-3: `endedMs` of the hourly routine's self-report (status/last-run-hourly.json) as last read by the results pass;

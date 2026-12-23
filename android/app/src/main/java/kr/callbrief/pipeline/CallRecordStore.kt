@@ -1064,18 +1064,6 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         port.execute("INSERT INTO workflow_item_history VALUES(?,?,?,?)","wf_"+UUID.randomUUID().toString().replace("-",""),item,revision+1,before.toString())
         port.execute("UPDATE board_state SET revision=revision+1 WHERE owner_key=?",GeneralLocalStore.OWNER);null
     }.also { ContactCards.touch(this) { cardKeysOfItem(item) } }
-    /** 확인 요청 (DESIGN_V8 10): the reviewer's answer on one check item. [wrong]: "not a promise" — the same as the user's
-     * [틀렸어요] ([markWrong], undone the same way). Else [note] replaces the item's memo line ("관리자 확인: …"). Only open
-     * items; true when something changed. */
-    fun reviewMark(item:String,wrong:Boolean,note:String?):Boolean {
-        val r=rows("SELECT status,revision FROM workflow_items WHERE id=? AND kind='TODO'",item).singleOrNull() ?: return false
-        if(r.str("status") in setOf("done","merged",WRONG)) return false
-        if(wrong) { markWrong(item,r.long("revision") ?: return false);return true }
-        val text=note?.trim()?.takeIf { it.isNotEmpty() }?.take(120) ?: return false
-        port.execute("UPDATE workflow_items SET ai_note=? WHERE id=?",text,item)
-        ContactCards.touch(this) { cardKeysOfItem(item) }
-        return true
-    }
     /** Takes a [markWrong] back: the earlier [status] again, still marked as touched by the user. [revision]: the one [markWrong] left. */
     fun undoWrong(item:String,status:String,revision:Long)=port.transaction {
         val now=rows("SELECT revision,status FROM workflow_items WHERE id=?",item).single()
@@ -2002,31 +1990,6 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         return o
     }
     // ---- r14-3 end ----
-
-    // ---- r18-bench (DESIGN_V7 4.4): what the engine bench and the samples read. Read only; only numbers leave the phone. ------
-    /** One work call the bench may measure: its result said business, its number is not one found personal, and its words
-     * and line times are still kept ([trim] clears them 7 days after the result). Calls only (no texts or mail). */
-    internal data class BenchRow(val recordingId:String,val startedMs:Long,val durationMs:Long,val transcript:String,val segmentsJson:String)
-    /** [needText] false: also calls whose words were already cleared (the samples check that a sent call is still a work call). */
-    fun benchRows(sinceMs:Long,limit:Int=400,needText:Boolean=true):List<BenchRow> =
-        rows("""SELECT c.recording_id,COALESCE(c.started_ms,c.created_ms) AS at_ms,c.duration_ms,c.transcript,c.segments_json,c.analysis_json FROM call_records c
-            WHERE c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' AND c.state='ANALYZED' AND (c.transcript!='' OR ${if(needText) 0 else 1}=1)
-            AND COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER)
-            AND NOT EXISTS(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key)
-            ORDER BY at_ms DESC LIMIT $limit""",sinceMs).filter { r ->
-            // A result that is not there or cannot be read counts as not known to be work: left out.
-            r.str("analysis_json")?.let { j -> runCatching { JSONObject(j).optJSONObject("analysis")?.optBoolean("business",false) }.getOrNull() }==true
-        }.map { r -> BenchRow(r.str("recording_id")!!,r.long("at_ms") ?: 0,r.long("duration_ms") ?: 0,r.str("transcript").orEmpty(),r.str("segments_json").orEmpty()) }
-    /** 12/8 review B6 (v5.3): what decides the review's population, without reading any text: the analyzed work-call texts
-     * since [sinceMs] (how many, the newest result) and how many personal numbers. Read only. */
-    fun reviewStamp(sinceMs:Long):String {
-        val r=rows("""SELECT COUNT(*) AS n,MAX(c.analyzed_ms) AS last,(SELECT COUNT(*) FROM personal_numbers) AS pn FROM call_records c
-            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND c.state='ANALYZED'
-            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' AND c.transcript!=''""",sinceMs).firstOrNull()
-        return "${r?.long("n") ?: 0}:${r?.long("last") ?: 0}:${r?.long("pn") ?: 0}"
-    }
-    /** The ledger's people and company names (the bench's name hits; never sent). */
-    fun benchNames():List<String> = rows("SELECT name FROM people UNION SELECT name FROM companies").mapNotNull { it.str("name")?.trim()?.takeIf { n -> n.isNotEmpty() } }
 
     // ---- v3.7 r17-3 (DESIGN_V7 3.3): measurement reads for the heartbeat. Read only, numbers out. ----------------------------
     private fun hasTable(name:String)=rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",name).isNotEmpty()

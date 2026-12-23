@@ -66,11 +66,11 @@ class ClaudeCallAnalyzerTest {
         val many=(1..45).map { ClaudeCallRequest.OpenTask("wf_$it","일 $it","","open",owner="me",quote="근거 원문 $it 번째입니다") }
         val n=JSONArray(Regex("\\[이 상대의 열린 체크할 일\\(JSON\\)\\] (\\[.*])").find(ClaudeCallAnalyzer.userMessage(request(many)))!!.groupValues[1]).length()
         assertEquals(30,n)
-        assertTrue(ClaudeCallAnalyzer.SYSTEM.contains("owner(그때 정한 맡는 쪽), person(요청한 통화 상대 이름), quote(그때 근거 원문의 앞 40자)"))
+        assertTrue(RoutineDocTest.rules().contains("owner(그때 정한 맡는 쪽), person(요청한 통화 상대 이름), quote(그때 근거 원문의 앞 40자)"))
     }
 
     @Test fun instructionsAreGroupedHaveTwoExamplesAndTellWhoSpoke() {
-        val sys=ClaudeCallAnalyzer.SYSTEM
+        val sys=RoutineDocTest.rules()
         listOf("[데이터]","[출력 형식]","[근거와 인용]","[누가 말했나]","[날짜]","[숫자와 용어]","[체크할 일]","[이름]","[문자]","[개인 내용]","[예시 1","[예시 2").forEach { assertTrue(it,sys.contains(it)) }
         assertTrue(sys.contains("화자")||sys.contains("누가 말했는지 표시가 없습니다"));assertTrue(sys.contains("owner는 \"unknown\""));assertTrue(sys.contains("데이터"))
         assertFalse("promises section is gone",sys.contains("promises"))
@@ -81,13 +81,13 @@ class ClaudeCallAnalyzerTest {
         val r=ClaudeCallRequest("말","2026-11-20 10:00 (금)","김과장",60_000,emptyList(),emptyList(),
             recentlyDone=listOf(ClaudeCallRequest.DoneItem("주간 안전 점검표 제출","△△철강"),ClaudeCallRequest.DoneItem("도면 받기")))
         assertTrue(ClaudeCallAnalyzer.userMessage(r).contains("[최근 끝낸 체크할 일] 주간 안전 점검표 제출(△△철강), 도면 받기"))
-        val sys=ClaudeCallAnalyzer.SYSTEM
+        val sys=RoutineDocTest.rules()
         listOf("업체를 아는 일은 제목 뒤 괄호에 업체를 적었습니다","같은 업체의 같은 일이 다시 나오면","업체가 적혀 있지 않으면 같은 업체로 봅니다",
             "끝낸 지 3일이 넘은 일(목록에 없는 일)과 같은 제목의 일이 이번 통화에서 다시 약속되면 새 체크할 일로").forEach { assertTrue(it,sys.contains(it)) }
     }
 
     @Test fun rulesV4CarryTheNewWordingWithTheKeptExceptions() {
-        val sys=ClaudeCallAnalyzer.SYSTEM
+        val sys=RoutineDocTest.rules()
         assertEquals(10,ClaudeCallAnalyzer.PROMPT_VERSION)
         listOf("speakerNotes","줄바꿈은 말이 끊긴 자리일 뿐 화자가 바뀐 표시가 아닙니다","(숫자 확인 필요)","\"다음 주 초\"는 다음 주 월요일","\"내일모레\"는 이틀 뒤",
             "호칭(과장, 소장, 님)은 이름에 붙이지 말고 role","[이 번호를 쓰는 사람들]","[통화 방향]",

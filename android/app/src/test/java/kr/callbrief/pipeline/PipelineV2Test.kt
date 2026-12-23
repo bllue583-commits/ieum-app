@@ -101,12 +101,6 @@ class PipelineV2Test:ProtectedTextHostTestBase() {
         assertEquals(2,calls)
     }
 
-    // ---- F2 ----
-    @Test fun threadsFollowChargerAndBattery() {
-        assertEquals(6,TranscriptionThreads.threadsFor(true,10));assertEquals(6,TranscriptionThreads.threadsFor(false,50))
-        assertEquals(6,TranscriptionThreads.threadsFor(false,100));assertEquals(4,TranscriptionThreads.threadsFor(false,49));assertEquals(4,TranscriptionThreads.threadsFor(false,25))
-    }
-
     // ---- A4 / A5 ----
     @Test fun callLogWorkWaitsForCallLogChangesAndFollowupWaits150Seconds() {
         val spec=AutomaticRecordingDiscovery.callLogRequest().workSpec.constraints

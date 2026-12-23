@@ -13,34 +13,31 @@ class ConfigCheckTest(unittest.TestCase):
         with open(os.path.join(HERE, "..", "..", "ops", "inbox-config.json"), encoding="utf-8") as f:
             self.assertEqual(cc.problems(json.load(f)), [])
 
-    def test_the_documented_example_is_valid_and_on(self):
-        cfg = {"bench": {"on": True, "candidates": ["b", "c"], "calls": 20, "run": 1},
-               "samples": {"on": True, "calls": 12, "maxMinutes": 40}}
-        self.assertEqual(cc.problems(cfg), [])
-        self.assertEqual(cc.summary(cfg), "bench=on samples=on budgetMin=20 budgetPct=5 webMax=2000 site=default")
+    def test_the_blocks_of_removed_parts_may_stay_or_go(self):
+        old = {"bench": {"on": False}, "samples": {"on": False}, "review": {"on": False, "perDay": 6}}
+        self.assertEqual(cc.problems(old), [])
+        self.assertEqual(cc.dropped({}, old), [])
+        self.assertTrue(cc.problems({"review": True}))
 
-    def test_a_string_true_is_refused_because_the_phone_reads_it_as_off(self):
-        self.assertTrue(cc.problems({"bench": {"on": "true"}}))
-        self.assertTrue(cc.problems({"samples": {"on": 1}}))
+    def test_the_update_block(self):
+        for v in (True, False):
+            self.assertEqual(cc.problems({"update": {"enforce": v}}), [])
+        for bad in ({"enforce": "true"}, {"enforce": 1}, {}, {"enforce": True, "x": 1}, True):
+            self.assertTrue(cc.problems({"update": bad}), bad)
+        self.assertEqual(len(cc.dropped({}, {"update": {"enforce": True}})), 1)
 
-    def test_typos_and_out_of_range_values_are_refused(self):
+    def test_unknown_blocks_are_refused(self):
         self.assertTrue(cc.problems({"bnch": {"on": True}}))
-        self.assertTrue(cc.problems({"bench": {"on": True, "candidate": ["b"]}}))
-        self.assertTrue(cc.problems({"bench": {"on": True, "candidates": ["d"]}}))
-        self.assertTrue(cc.problems({"bench": {"on": True, "calls": 41}}))
-        self.assertTrue(cc.problems({"bench": {"on": True, "threads": {"b": 9}}}))
-        self.assertTrue(cc.problems({"samples": {"on": True, "calls": 31}}))
-        self.assertTrue(cc.problems({"samples": {"on": True, "maxMinutes": 121}}))
         self.assertTrue(cc.problems([]))
 
     def test_an_empty_object_is_valid_and_off(self):
         self.assertEqual(cc.problems({}), [])
-        self.assertEqual(cc.summary({}), "bench=off samples=off budgetMin=20 budgetPct=5 webMax=2000 site=default")
+        self.assertEqual(cc.summary({}), "budgetMin=20 budgetPct=5 webMax=2000 site=default")
 
     def test_the_battery_budget(self):
         # v4.3 r24-3: a whole number 10..60; the phone takes anything else as 20, so the copy step refuses it.
         self.assertEqual(cc.problems({"power": {"budgetMin": 40}}), [])
-        self.assertEqual(cc.summary({"power": {"budgetMin": 40}}), "bench=off samples=off budgetMin=40 budgetPct=5 webMax=2000 site=default")
+        self.assertEqual(cc.summary({"power": {"budgetMin": 40}}), "budgetMin=40 budgetPct=5 webMax=2000 site=default")
         self.assertEqual(cc.problems({"power": {}}), [])
         for bad in (5, 100, "40", 40.5, True, None):
             self.assertTrue(cc.problems({"power": {"budgetMin": bad}}), bad)
@@ -51,7 +48,7 @@ class ConfigCheckTest(unittest.TestCase):
         # v4.6 r27-1: a whole number 3..15; the phone takes anything else as 5, so the copy step refuses it.
         cfg = {"power": {"budgetMin": 40, "budgetPct": 10}}
         self.assertEqual(cc.problems(cfg), [])
-        self.assertEqual(cc.summary(cfg), "bench=off samples=off budgetMin=40 budgetPct=10 webMax=2000 site=default")
+        self.assertEqual(cc.summary(cfg), "budgetMin=40 budgetPct=10 webMax=2000 site=default")
         self.assertEqual(cc.problems({"power": {"budgetPct": 3}}), [])
         self.assertEqual(cc.problems({"power": {"budgetPct": 15}}), [])
         for bad in (2, 16, "10", 10.5, True, None):
@@ -71,7 +68,7 @@ class ConfigCheckTest(unittest.TestCase):
     def test_the_web_view_cap(self):
         # v4.4 r25 review: a whole number 1000..6000; the phone takes anything else as 2000, so the copy step refuses it.
         self.assertEqual(cc.problems({"kakao": {"webMax": 3500}}), [])
-        self.assertEqual(cc.summary({"kakao": {"webMax": 3500}}), "bench=off samples=off budgetMin=20 budgetPct=5 webMax=3500 site=default")
+        self.assertEqual(cc.summary({"kakao": {"webMax": 3500}}), "budgetMin=20 budgetPct=5 webMax=3500 site=default")
         for bad in (999, 6001, "3500", 3500.5, True, None):
             self.assertTrue(cc.problems({"kakao": {"webMax": bad}}), bad)
         self.assertTrue(cc.problems({"kakao": {"max": 3000}}))
@@ -83,7 +80,7 @@ class ConfigCheckTest(unittest.TestCase):
         # phone takes anything else as Incheon, so the copy step refuses it.
         good = {"site": {"lat": 37.39, "lon": 126.64, "label": "송도"}}
         self.assertEqual(cc.problems(good), [])
-        self.assertEqual(cc.summary(good), "bench=off samples=off budgetMin=20 budgetPct=5 webMax=2000 site=37.39,126.64")
+        self.assertEqual(cc.summary(good), "budgetMin=20 budgetPct=5 webMax=2000 site=37.39,126.64")
         self.assertEqual(cc.problems({"site": {"lat": 37, "lon": 127}}), [])
         # r26-3: a null label is no label (the phone says "현장").
         self.assertEqual(cc.problems({"site": {"lat": 37, "lon": 127, "label": None}}), [])
@@ -93,26 +90,6 @@ class ConfigCheckTest(unittest.TestCase):
                     {"lat": 37.4, "lon": 126.6, "name": "인천"}):
             self.assertTrue(cc.problems({"site": bad}), bad)
         self.assertTrue(cc.problems({"site": "인천"}))
-
-    def test_the_review_block(self):
-        # 확인 요청 (12/4): on as a real boolean, perDay 1..20, randomShare 0.1..1 (the random calls are the only unbiased sample).
-        self.assertEqual(cc.problems({"review": {"on": False}}), [])
-        self.assertEqual(cc.problems({"review": {"on": True, "perDay": 6, "randomShare": 0.2}}), [])
-        for bad in ({"on": "true"}, {"on": True, "perDay": 0}, {"on": True, "perDay": 21}, {"on": True, "randomShare": 0},
-                    {"on": True, "randomShare": 1.5}, {"on": True, "randomShare": True}, {"on": True, "every": 3}):
-            self.assertTrue(cc.problems({"review": bad}), bad)
-        self.assertTrue(cc.problems({"review": True}))
-        # v5.3: the coins take only the phone's sets (the same lists as ReviewPick.kt, read from the source).
-        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "android", "app", "src", "main", "java", "kr",
-                                "callbrief", "pipeline", "review", "ReviewPick.kt"), encoding="utf-8").read()
-        for name, mine in (("FLAG_Q", cc.FLAG_Q), ("WHOLE_W", cc.WHOLE_W)):
-            m = re.search(r"val %s=listOf\(([^)]*)\)" % name, src)
-            self.assertEqual(tuple(float(x) for x in m.group(1).split(",")), mine, name)
-        self.assertEqual(cc.problems({"review": {"on": True, "flagQ": 0.2, "wholeW": 0.05}}), [])
-        self.assertEqual(cc.problems({"review": {"on": True, "flagQ": 0.5, "wholeW": 0.2}}), [])
-        for bad in ({"on": True, "flagQ": 0.25}, {"on": True, "wholeW": 0.5}, {"on": True, "flagQ": "0.2"},
-                    {"on": True, "wholeW": True}, {"on": True, "flagQ": None}):
-            self.assertTrue(cc.problems({"review": bad}), bad)
 
     def test_the_db_format(self):
         for ok in (1, 2):
@@ -169,10 +146,10 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
 
     def test_sticky_blocks_cannot_be_dropped(self):
-        # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
-        prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}
-        self.assertEqual(cc.dropped({"review": {"on": False}, "db": {"format": 1}}, prev), [])
-        self.assertEqual(len(cc.dropped({"review": {"on": True}}, prev)), 1)
+        # Roadmap N8: a push that loses the block fails the copy step.
+        prev = {"update": {"enforce": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}
+        self.assertEqual(cc.dropped({"update": {"enforce": True}, "db": {"format": 1}}, prev), [])
+        self.assertEqual(len(cc.dropped({"update": {"enforce": True}}, prev)), 1)
         self.assertEqual(len(cc.dropped({}, prev)), 2)
         self.assertEqual(cc.dropped({}, {"power": {"budgetMin": 40}}), [])  # other blocks may go
         self.assertEqual(cc.dropped({}, None), [])  # no previous file
@@ -190,9 +167,9 @@ class ConfigCheckTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             new, old = os.path.join(d, "new.json"), os.path.join(d, "old.json")
             with open(new, "w") as f:
-                json.dump({"bench": {"on": False}}, f)
+                json.dump({"kakao": {"webMax": 3000}}, f)
             with open(old, "w") as f:
-                json.dump({"review": {"on": True}}, f)
+                json.dump({"tasks": {"autoClose": "count"}}, f)
             self.assertEqual(cc.main(["x", new, "--previous", old]), 1)
             self.assertEqual(cc.main(["x", new, "--previous", os.path.join(d, "none.json")]), 0)
             self.assertEqual(cc.main(["x", new]), 0)

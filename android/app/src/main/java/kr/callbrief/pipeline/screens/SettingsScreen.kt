@@ -48,12 +48,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         const val LOCK_SWITCH="잠금 화면에서도 이름과 한 줄 보기"
         /** v3.4 (DESIGN_V4 4.1-1): the optional outgoing-call role. */
         const val ROLE_OFFER="거는 전화에 번호를 더 빨리 알기"
-        /** The golden measurement screen (r13-2, DESIGN_V4 3.2-4), found by name: no line when the build has no such screen.
-         * r13-2 names it GoldenMeasureActivity ("골든 측정"). */
-        const val GOLDEN_ACTIVITY="kr.callbrief.pipeline.GoldenMeasureActivity"
-        /** Test hook: whether the golden screen is in this build (null: look for the class). */
-        @androidx.annotation.VisibleForTesting @Volatile internal var goldenHook:(()->Boolean)?=null
-        fun goldenInBuild():Boolean=goldenHook?.invoke() ?: runCatching { Class.forName(GOLDEN_ACTIVITY);true }.getOrDefault(false)
         /** v3.5 r15-3 (DESIGN_V5 2.3-1): the morning report's group (was the "알림 시각" part of 정리 for the morning hour). */
         const val MORNING_NAME="아침 보고"
         const val KAKAO_SWITCH="카카오톡으로 받기"
@@ -529,15 +523,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         }
     }
 
-    // ---- v3.3 (DESIGN_V4 3.2-4): the golden measurement, a quiet line at the end of 상태와 도움 ----
-    private fun goldenLink() {
-        if(!goldenInBuild()) return
-        body.addView(CallUi.linkButton(a,"골든 측정 ›") {
-            runCatching { a.startActivity(android.content.Intent().setClassName(a,GOLDEN_ACTIVITY)) }
-                .onFailure { Toast.makeText(a,"이 버전에는 아직 없어요.",Toast.LENGTH_SHORT).show() }
-        }.apply { tag="golden_link";contentDescription="골든 측정, 자막 정확도 재기" },LinearLayout.LayoutParams(-2,-2).apply { marginStart=-CallUi.dp(a,6) })
-    }
-
     // ---- v3.1 r12-6: 지금 할 일과 진행 상황 ----
     /** 처음 정리 while it runs, the missing-recordings line (r12-1) and whether installing by itself is not allowed yet (r12-2),
      * read with the rest of the page. */
@@ -804,7 +789,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         mergeUndo(s)
         roleOffer(s)
         if(kr.callbrief.BuildConfig.SYNTHETIC_TOOLS_ENABLED&&!CallInboxConfig.enabled&&modelState=="READY") { body.addView(CallUi.divider(a));body.addView(act("속도 측정 (시험용)","benchmark","재는 중이에요") { done -> benchmark(done) }) }
-        goldenLink()
         body=sheet
     }
 

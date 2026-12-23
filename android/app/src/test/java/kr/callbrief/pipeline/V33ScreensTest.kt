@@ -40,7 +40,7 @@ class V33ScreensTest:ProtectedTextHostTestBase() {
     private fun settle(check:()->Boolean) { repeat(400) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle") }
     private val app:Context get()=RuntimeEnvironment.getApplication()
     private fun port()=AndroidSqlPort(app,GeneralLocalStore.DATABASE,app.assets.open("call_core_schema.sql"))
-    @After fun reset() { SettingsScreen.goldenHook=null;IeumApplication.shutdown();CallUi.applyTheme(app) }
+    @After fun reset() { IeumApplication.shutdown();CallUi.applyTheme(app) }
 
     // ---- 3.3-1 합친 사람 되돌리기 ----
     private fun person(p:AndroidSqlPort,id:String,name:String,phone:String?,lid:String?=null,updated:Long=1) {
@@ -118,19 +118,6 @@ class V33ScreensTest:ProtectedTextHostTestBase() {
         lock.performClick()
         settle { SecureSettings(app).snapshot().has(PipelineSettingsKeys.LOCK_SCREEN_DETAIL) }
         assertFalse(SecureSettings(app).snapshot().getBoolean(PipelineSettingsKeys.LOCK_SCREEN_DETAIL))
-        // v3.3 integration: the golden screen (r13-2) is in the build, so its line shows.
-        assertNotNull(tag(a,"golden_link"))
-    }
-
-    @Test fun theGoldenLineShowsOnlyWhenTheScreenIsInTheBuild() {
-        assertTrue(SettingsScreen.goldenInBuild())
-        SettingsScreen.goldenHook={ false }
-        val b=launchMain(Screen.SETTINGS)
-        settle { tag(b,"settings_status")!=null }
-        assertNull(tag(b,"golden_link"))
-        SettingsScreen.goldenHook={ true }
-        val a=launchMain(Screen.SETTINGS)
-        settle { tag(a,"golden_link")!=null }
     }
 
     @Test fun anAmberLightPutsTheStatusFirst() {

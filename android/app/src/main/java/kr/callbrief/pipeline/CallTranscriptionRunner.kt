@@ -39,17 +39,6 @@ internal fun interface CallTranscriber {
     }
 }
 
-/** F2: 6 threads while charging or with at least half the battery, otherwise 4. v3.6: the background run takes its count from
- * [PowerPolicy] (wired 6, wireless and battery 4), capped by the cores the process may use (P7, [CpuSet]); this stays for the
- * golden measurement screen, with the same cap. */
-internal object TranscriptionThreads {
-    fun threadsFor(charging:Boolean,percent:Int)=if(charging||percent>=50) 6 else 4
-    fun current(context:Context):Int {
-        val b=context.getSystemService(android.os.BatteryManager::class.java) ?: return 4
-        return PowerPolicy.threads(threadsFor(b.isCharging,b.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)),CpuSet.readAllowed())
-    }
-}
-
 /** Production transcriber: the pinned JNI runtime with the verified large model, Korean. */
 internal class WhisperCallTranscriber(private val engine:AndroidWhisperEngine,private val model:PipelineSttModel,private val threadCount:Int?=null,
     /** Thread count read when a recording starts (battery state); ignored when [threadCount] is given. */
@@ -757,8 +746,6 @@ class CallTranscriptionWork(context:Context,params:WorkerParameters):Worker(cont
 
     companion object {
         private const val ONCE="calls-transcription"
-        /** r18-bench: the engine bench gives way while this unique work is queued or running ([kr.callbrief.pipeline.bench.Bench]). */
-        internal const val ONCE_NAME=ONCE
         const val PERIODIC="calls-transcription-hourly"
         /** v3.6: the delayed retry (heat, battery gap) and the charger trigger, each under its own name. */
         const val LATER="calls-transcription-later"

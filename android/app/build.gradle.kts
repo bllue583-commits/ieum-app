@@ -23,11 +23,6 @@ android {
         require(inboxToken.matches(Regex("[A-Za-z0-9_]*"))) { "IEUM_INBOX_TOKEN format" }
         buildConfigField("String","IEUM_INBOX_TOKEN","\""+inboxToken+"\"")
         buildConfigField("String","IEUM_INBOX_REPO","\"bllue583-commits/ieum-inbox\"")
-        // 확인 요청 (DESIGN_V8 10, user 12/4): the reviewer's public key (base64 P-256 SPKI, made on docs/review/), pinned in the
-        // build so a config change cannot redirect the clips. Public by nature; empty file or none = the feature stays off.
-        val reviewKey=rootProject.file("../ops/review-key.pub").takeIf { it.isFile }?.readText()?.trim().orEmpty()
-        require(reviewKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "ops/review-key.pub format" }
-        buildConfigField("String","IEUM_REVIEW_KEY","\""+reviewKey+"\"")
         // v5.5 K1 (design v5.5): the public key that signs app/version.json (base64 P-256 SPKI, printed by the update-key
         // workflow from the release-sign environment's secret). Public by nature; empty file or none = the check sleeps.
         val updateKey=rootProject.file("../ops/update-key.pub").takeIf { it.isFile }?.readText()?.trim().orEmpty()
@@ -68,12 +63,8 @@ android {
     }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/ieum-whisper/assets"))
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/ieum-whisper/jniLibs"))
-    // r18-bench (DESIGN_V7 4.4): sherpa-onnx 2.0.1's arm64-v8a libraries and their pin (tools/fetch_sherpa_onnx.py), for the
-    // engine bench only; kept as published (not stripped again), since the app checks their SHA-256 before it loads them.
-    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/ieum-sherpa/assets"))
-    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/ieum-sherpa/jniLibs"))
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += setOf("**/libieum_whisper.so","**/libonnxruntime.so","**/libsherpa-onnx-jni.so") }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += setOf("**/libieum_whisper.so") }
         // Notice files some library jars ship twice; left out so packaging never fails on a duplicate.
         resources { excludes += setOf("META-INF/NOTICE.md","META-INF/LICENSE.md") }
     }
@@ -96,9 +87,6 @@ dependencies {
     implementation("com.kakao.sdk:v2-user:2.24.0")
     implementation("com.kakao.sdk:v2-talk:2.24.0")
     implementation("com.kakao.sdk:v2-share:2.24.0")
-    // r18-bench: the Kotlin API of sherpa-onnx 2.0.1, the classes.jar of the official AAR (Apache-2.0, docs/ASSETS.md). Its native
-    // libraries come from the same AAR at build time (tools/fetch_sherpa_onnx.py); its classes load them only when used.
-    implementation(files("../../third_party/sherpa-onnx-2.0.1/sherpa-onnx-2.0.1-classes.jar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

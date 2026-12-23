@@ -35,12 +35,11 @@ class R20OneTest:ProtectedTextHostTestBase() {
     private fun settle(check:()->Boolean) { repeat(400) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle") }
     private val app:Context get()=RuntimeEnvironment.getApplication()
     private fun ui()=app.getSharedPreferences("ieum_ui",Context.MODE_PRIVATE)
-    @After fun reset() { SettingsScreen.goldenHook=null;IeumApplication.shutdown();CallUi.applyTheme(app) }
+    @After fun reset() { IeumApplication.shutdown();CallUi.applyTheme(app) }
     /** [v] sits inside [outer] (or is it). */
     private fun inside(v:View,outer:View):Boolean { var p:View?=v;while(p!=null) { if(p===outer) return true;p=p.parent as? View };return false }
 
     @Test fun theAdminToolsAreFoldedAtTheBottomAndWorkOnceOpened() {
-        SettingsScreen.goldenHook={ true }
         val a=launchMain(Screen.SETTINGS)
         settle { tag(a,SettingsScreen.ADMIN_TOGGLE)!=null }
         // 관리 is the last group, shut.
@@ -50,7 +49,7 @@ class R20OneTest:ProtectedTextHostTestBase() {
         val toggle=tag(a,SettingsScreen.ADMIN_TOGGLE) as TextView
         assertEquals(SettingsScreen.ADMIN_OPEN,toggle.text.toString())
         // What was in 상태와 도움 is in it, unchanged; 문제 알리기 and 현장 메모 stay where they were.
-        listOf("handled_calls","rebuild_cards","golden_link").forEach { assertTrue(it,inside(tag(a,it),inner)) }
+        listOf("handled_calls","rebuild_cards").forEach { assertTrue(it,inside(tag(a,it),inner)) }
         listOf("report_problem","site_memo_toggle","app_version").forEach { assertFalse(it,inside(tag(a,it),inner)) }
         assertFalse(tag(a,"rebuild_cards").isShown)
         // Opened: shown, and the buttons do what they did.

@@ -8,19 +8,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 
-/** docs/routines/hourly.md is the routine's prompt (design C1, C2): its [분석 규칙] and [결과 형식] must be the app's
- * SYSTEM and SCHEMA, since requests no longer carry them. IEUM_WRITE_ROUTINE_DOC=1 rewrites the two blocks from the code. */
+/** docs/routines/hourly.md is the routine's prompt (design C1, C2): its [결과 형식] must be the app's
+ * SCHEMA and its version the app's PROMPT_VERSION. The rules live only there (v6.1). IEUM_WRITE_ROUTINE_DOC=1 rewrites the format from the code. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class RoutineDocTest {
-    private fun doc():File = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it,"docs/routines/hourly.md") }.first { it.isFile }
-    private fun block(text:String,name:String,fence:String):String {
-        val start=text.indexOf("<!-- $name:BEGIN -->");val end=text.indexOf("<!-- $name:END -->")
-        assertTrue("$name block missing",start>=0 && end>start)
-        val inner=text.substring(start,end)
-        val open=inner.indexOf("```$fence\n")+fence.length+4;val close=inner.lastIndexOf("\n```")
-        return inner.substring(open,close)
-    }
+    private fun doc():File = hourly()
     private fun replaceBlock(text:String,name:String,fence:String,body:String):String {
         val start=text.indexOf("<!-- $name:BEGIN -->");val end=text.indexOf("<!-- $name:END -->")
         return text.substring(0,start)+"<!-- $name:BEGIN -->\n```$fence\n"+body+"\n```\n"+text.substring(end)
@@ -29,10 +22,10 @@ class RoutineDocTest {
     @Test fun hourlyDocCarriesTheCodeRulesAndFormat() {
         val f=doc()
         if(System.getenv("IEUM_WRITE_ROUTINE_DOC")=="1" && codeAtDocVersion)
-            f.writeText(replaceBlock(replaceBlock(f.readText(),"SYSTEM","text",ClaudeCallAnalyzer.SYSTEM),"SCHEMA","json",ClaudeCallAnalyzer.SCHEMA.toString(2)))
+            f.writeText(replaceBlock(f.readText(),"SCHEMA","json",ClaudeCallAnalyzer.SCHEMA.toString(2)))
         val text=f.readText()
         if(codeAtDocVersion) {
-            assertEquals("[분석 규칙] must be ClaudeCallAnalyzer.SYSTEM",ClaudeCallAnalyzer.SYSTEM,block(text,"SYSTEM","text"))
+            assertTrue(block(text,"SYSTEM","text").startsWith("당신은 업무 통화를 정리해 주는 비서입니다."))
             assertEquals("[결과 형식] must be ClaudeCallAnalyzer.SCHEMA",ClaudeCallAnalyzer.SCHEMA.toString(),JSONObject(block(text,"SCHEMA","json")).toString())
         } else {
             // v7 hand-over (r13-2 wrote the doc; ClaudeCallAnalyzer is r13-1's): the doc's format is the code's plus "corrected".
@@ -53,8 +46,7 @@ class RoutineDocTest {
         assertTrue(text.contains("이름이 selftest-로 시작하는 파일"));assertTrue(text.contains("장부(현장 메모, 업체, 사람, issues"))
         // v5: the memos and the trade left the result; the task still keeps them in the ledger, and phones not yet updated still send 4.
         listOf("siteMemo","companyMemo","companyTrade").forEach { assertFalse(it,ClaudeCallAnalyzer.SCHEMA.getJSONObject("properties").has(it)) }
-        listOf("- siteMemo: 현장의 지금 상황","memo는 그 업체의 지금 상태","[공종 목록] 중 하나로","\"promptVersion\": 4와 5는 폰이 업데이트되기 전의 과도기 요청",
-            "옛 형식","\"system\"을 규칙으로").forEach { assertTrue(it,text.contains(it)) }
+        listOf("- siteMemo: 현장의 지금 상황","memo는 그 업체의 지금 상태","[공종 목록] 중 하나로","옛 형식","\"system\"을 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         assertTrue(text.contains(REPO))
         // v2.9 (r10-3): the routine runs every 30 minutes; the line sits above "---", so it is not part of the prompt.
         val head=text.substringBefore("\n---\n")
@@ -100,15 +92,13 @@ class RoutineDocTest {
         val corrected=JSONObject(block(text,"SCHEMA","json")).getJSONObject("properties").getJSONObject("corrected")
         assertEquals(listOf("heard","written"),corrected.getJSONObject("items").getJSONObject("properties").keys().asSequence().toList())
         assertTrue(corrected.getString("description").contains("숫자, 날짜, 규격은 고치지 않음"))
-        assertTrue(text.contains("\"promptVersion\": 6도 폰이 업데이트되기 전의 과도기 요청"))
         // The routine never logs a transcript.
         assertTrue(text.contains("\"loggedTranscript\":false"));assertTrue(text.contains("`loggedTranscript`: 자막이나 문자 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`"))
         // v8 (DESIGN_V4 4.3-1, 4.3-2, 4.3-7): the failure path, 20 items a run, its own self-report with repoOk and pushed, the
         // watchdog as the last step through gh api, the company rename edit; request version 7 is a hand-over one.
         val prompt=text.substringAfter("\n---\n")
         listOf("\"확인 필요: 저장소 접근\"","`git pull`이 실패하면","결과를 만드는 항목은 20건까지","status/last-run-hourly.json","\"repoOk\":true","\"pushed\":true",
-            "python3 tools/watchdog.py --root . --apply bllue583-commits/ieum-inbox","\"확인 필요: 감시 이슈 n건\"","renameCompany({\"from\",\"to\"}",
-            "\"promptVersion\": 7도 과도기 요청","\"promptVersion\": 8도 과도기 요청","\"promptVersion\": 9도 과도기 요청","과도기 버전 4, 5, 6, 7, 8, 9는 제외").forEach { assertTrue(it,prompt.contains(it)) }
+            "python3 tools/watchdog.py --root . --apply bllue583-commits/ieum-inbox","\"확인 필요: 감시 이슈 n건\"","renameCompany({\"from\",\"to\"}").forEach { assertTrue(it,prompt.contains(it)) }
         // v9 (DESIGN_V7 3.3): mail is gone from the rules, the result format, the reply line and the self-report; the mask of an
         // address inside a text stays (rule 17), and an old mail request from a phone not yet updated is answered and counted as sms.
         assertFalse(rules.contains("[문자와 메일]"));assertFalse(rules.contains("보낸 사람"));assertFalse(rules.contains("첨부"))
@@ -116,6 +106,8 @@ class RoutineDocTest {
         assertFalse(block(text,"SCHEMA","json").contains("메일"))
         assertTrue(prompt.contains("처리 N건 (통화 a, 문자 b, 처음 정리 d)"));assertTrue(prompt.contains("\"kinds\":{\"call\":0,\"sms\":0,\"selftest\":0}"))
         assertFalse(prompt.contains("\"mail\":0"));assertTrue(prompt.contains("\"종류\"가 메일인 요청은 문자와 같은 규칙으로 처리해 sms로 센다"))
+        // v6.1: no older app is left, so no request version is let through as a hand-over one.
+        assertFalse(prompt.contains("과도기"));assertTrue(prompt.contains("이 지시문 버전($DOC_VERSION)과 다르면"))
         assertFalse("hourly no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
         // v3.3's rules for the merge edits stay.
         listOf("mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart").forEach { assertTrue(it,prompt.contains(it)) }
@@ -227,12 +219,22 @@ class RoutineDocTest {
         assertTrue(doc().readText().contains("\"cron\":\"${ResultChain.DEFAULT_CRON}\""))
     }
 
-    private companion object {
+    internal companion object {
+        private fun hourly():File = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it,"docs/routines/hourly.md") }.first { it.isFile }
+        private fun block(text:String,name:String,fence:String):String {
+            val start=text.indexOf("<!-- $name:BEGIN -->");val end=text.indexOf("<!-- $name:END -->")
+            assertTrue("$name block missing",start>=0 && end>start)
+            val inner=text.substring(start,end)
+            val open=inner.indexOf("```$fence\n")+fence.length+4;val close=inner.lastIndexOf("\n```")
+            return inner.substring(open,close)
+        }
+        /** The analysis rules as the routine has them. */
+        fun rules()=block(hourly().readText(),"SYSTEM","text")
         /** The version docs/routines/hourly.md is at (v7: DESIGN_V4 3.2-3, r13-2; v8: DESIGN_V4 4.3, r14-3, same rules and format;
          * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago). */
         const val DOC_VERSION=10
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
-         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]). */
+         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1). */
         const val TIDY_VERSION=14
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
