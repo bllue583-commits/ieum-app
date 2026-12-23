@@ -97,6 +97,7 @@ jobs:
             gradle-user/wrapper
           key: device-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Build APKs
+        id: build
         env:
           NATIVE_CACHED: ${{ steps.native.outputs.cache-hit }}
         run: |
@@ -104,6 +105,14 @@ jobs:
             IEUM_ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$NDK_VERSION" IEUM_CMAKE_BINARY="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/cmake"
           if [ "$NATIVE_CACHED" = true ]; then export IEUM_SKIP_ANDROID_NATIVE=1; cat android/app/build/generated/ieum-whisper/assets/local-stt/runtime-pin.json; fi
           python3 run_gradle.py --log device-build.log :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Show the build error
+        # run_gradle.py writes Gradle's words to a file only, and runs 332 and 339 failed here without a reason in the job log.
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          grep -nE '^e: |FAILED|What went wrong|OutOfMemory|Could not|Exception' evidence/device-build.log | head -40 || true
+          echo '--- last lines'
+          tail -n 80 evidence/device-build.log
+          free -m; df -h .
       - name: Save native build
         if: steps.native.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -200,7 +209,8 @@ jobs:
           script: IEUM_MODEL=${{ steps.mode.outputs.model }} IEUM_MODEL_FILE=model-cache/${{ steps.mode.outputs.name }}.bin IEUM_REPEAT=1 IEUM_THREADS=6 IEUM_CALL_LIKE=false IEUM_GOLDEN=${{ inputs.golden || 'base' }} IEUM_TESTS=${{ inputs.only }} bash tools/run_device_test.sh
       - name: Call card on emulator
         # v3.0 (design 7.4): the in-call card on the emulator: incoming, answered strip, hang-up, outgoing, unknown and personal numbers.
-        if: always()
+        # Without a build there is nothing to test, and the emulator would wait ten minutes without acceleration.
+        if: "!cancelled() && steps.build.outcome == 'success'"
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
