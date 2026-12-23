@@ -396,6 +396,10 @@ class LedgerRetireTest {
             val c=checkNotNull(s.pruneLedger(now,null,retire(src)).retire)
             for(k in listOf("held","heldNew","heldPending","retryNew","retryPending","retryVault","retryStale")) assertEquals(k,1,c.getInt(k))
             assertEquals("{\"LOCAL_IO_FAILED\":1}",c.getJSONObject("heldErr").toString());assertEquals("{\"LOCAL_IO_FAILED\":1}",c.getJSONObject("retryErr").toString())
+            // How old it is: one over 60 days (its time is the file's, 2023-11-14).
+            val age=DbStore.retireHeartbeat(DbStore.retireJson(c,now))!!
+            assertEquals(1,age.getJSONObject("retryAge").getInt("d60"));assertEquals(1,LedgerRetire.RETRY_AGES.sumOf { age.getJSONObject("retryAge").getInt(it) })
+            val days=(now-1_700_000_000_000L)/day;assertEquals(days,age.getLong("retryOldestDays"));assertEquals(days,age.getLong("retryNewestDays"))
         }
     }
 

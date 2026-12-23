@@ -947,13 +947,14 @@ def w_code(raw):
     return "".join(c for c in raw.strip()[:60] if c.isascii() and (c.isalnum() or c in "_-:"))
 
 
-def plan(problems, open_issues):
+def plan(problems, open_issues, unknown=()):
     """open_issues: [{"number", "title"}] of open issues with the watchdog label. A problem with an open issue of the same
-    title is left alone (no comment either); an open issue whose problem is gone is closed."""
+    title is left alone (no comment either); an open issue whose problem is gone is closed.
+    unknown: titles that could not be checked this time; an open issue of theirs stays open."""
     open_titles = {i.get("title") for i in open_issues}
     now_titles = {p["title"] for p in problems}
     return {"create": [p for p in problems if p["title"] not in open_titles],
-            "close": [i["number"] for i in open_issues if i.get("title") not in now_titles]}
+            "close": [i["number"] for i in open_issues if i.get("title") not in now_titles and i.get("title") not in unknown]}
 
 
 def read_json(path):
@@ -1045,7 +1046,7 @@ def gh_api(args):
         return 1, ""
 
 
-def apply_plan(repo, problems, gh=gh_api, label=LABEL):
+def apply_plan(repo, problems, gh=gh_api, label=LABEL, unknown=()):
     """What watchdog.yml did, through the REST API (v3.4: the routine runs it). Lists the open issues with the label, makes the
     plan, opens one issue per new problem and closes those whose problem is gone. Returns (plan, opened, closed); raises
     RuntimeError when the open issues cannot be listed (nothing is opened then: a second copy of every issue would follow)."""
@@ -1057,7 +1058,7 @@ def apply_plan(repo, problems, gh=gh_api, label=LABEL):
     if not isinstance(listed, list):
         raise RuntimeError("cannot list open issues")
     open_issues = [{"number": i.get("number"), "title": i.get("title")} for i in listed if isinstance(i, dict) and "pull_request" not in i]
-    p = plan(problems, open_issues)
+    p = plan(problems, open_issues, unknown)
     opened = closed = 0
     if p["create"]:
         gh(["-X", "POST", f"repos/{repo}/labels", "-f", f"name={label}", "-f", "color=D93F0B", "-f", "description=ieum watchdog"])  # already there: fine
@@ -1098,7 +1099,7 @@ def main(argv=None, gh=gh_api):
     summary = None
     if a.apply:
         try:
-            result, opened, closed = apply_plan(a.apply, problems, gh)
+            result, opened, closed = apply_plan(a.apply, problems, gh, unknown=(T_WATCH_STOPPED,) if watch is None else ())
         except RuntimeError:
             print("watchdog: cannot list open issues (gh api); nothing opened")
             return 1

@@ -130,6 +130,14 @@ class EncryptedRecordingStore(
         if (port.query("SELECT 1 FROM vault2_refs WHERE ciphertext_sha256=? AND owner_key=?", ref.ciphertextSha256, owner).isEmpty()) fail("ENCRYPTED_REFERENCE_REQUIRED")
         return vault.deleteBlob(ref.ciphertextSha256, token)
     }
+    /** Deletes the sealed copy an intake given up had noted ([OldIntakes.ended]). Refused while any reference names the file
+     * or the recording is not given up; no reference can be made to it afterwards ([attach]). False when it was gone already. */
+    internal fun dropGivenUp(recording: String, ciphertext: String): Boolean {
+        requireIo()
+        if (!OldIntakes.has(port, recording)) fail("INTAKE_NOT_GIVEN_UP")
+        if (port.query("SELECT 1 FROM vault2_refs WHERE ciphertext_sha256=?", ciphertext).isNotEmpty()) fail("IMMUTABLE_VAULT_REFERENCE")
+        return vault.deleteBlob(ciphertext, token)
+    }
     private fun preRead(observation: FileCollector.Observation, excluded: () -> Boolean) {
         val p = observation.metadata
         repository.checkSelectedFolder(p["owner_key"].toString(), p["grant_id"].toString(),
@@ -155,6 +163,12 @@ class EncryptedRecordingStore(
         if (p["task_id"] != null || listOf(a, b).any { !it.has("recording") || !it.has("task") || !it.isNull("recording") || !it.isNull("task") }) return false
         val at = DiscoveryCutoff.startedAtMs(p["display_name"]?.toString().orEmpty()) ?: (p["modified_at_ms"] as? Number)?.toLong() ?: 0L
         return at > 0 && now() - at <= RESUME_MS
+    }
+    /** True when what the intake saw as it began is no longer so: it is not attached ([attach]). [p]: its metadata. Its snapshot
+     * never changes, so an intake refused for its age is refused for good ([OldIntakes]). */
+    internal fun refused(pending: Map<String, Any?>, p: Map<String, Any?>): Boolean {
+        val present = fence(p["recording_id"].toString(), p["task_id"])
+        return present != pending["fence_json"] && !onlyBoardMoved(pending["fence_json"].toString(), present, p)
     }
     private fun digest(p: Map<String, Any?>, hash: String) = JsonCanonical.digest(SqlCallRepository.map("metadata", p, "plaintext_sha256", hash))
     private fun committed(event: String, requestDigest: String): Map<String, Any?>? {
@@ -210,8 +224,8 @@ class EncryptedRecordingStore(
         token.check(); val p = observation.metadata; preRead(observation, excluded)
         val event = pending["event_id"].toString(); val request = pending["request_digest"].toString()
         committed(event, request)?.let { return@transaction it }
-        val present = fence(ref.source.recordingId, p["task_id"])
-        if (present != pending["fence_json"] && !onlyBoardMoved(pending["fence_json"].toString(), present, p)) fail("INTAKE_REVISION_CONFLICT")
+        if (OldIntakes.has(port, ref.source.recordingId)) fail("INTAKE_GIVEN_UP")
+        if (refused(pending, p)) fail("INTAKE_REVISION_CONFLICT")
         val observed = repository.observe(p, ref.source.plaintextSha256, now())
         if (number(observed, "source_version") != ref.source.sourceVersion) fail("VAULT_SOURCE_BINDING_MISMATCH")
         val existing = port.query("SELECT * FROM vault2_refs WHERE recording_id=? AND source_version=? AND owner_key=?",
@@ -261,6 +275,8 @@ class EncryptedRecordingStore(
         remember(event, ref)
         return attach(pending, observation, excluded, ref)
     }
+    /** The sealed files no reference names ([OldIntakes.Result]). */
+    internal fun looseBlobs(): Set<String> { requireIo();return blobs().toSet() - named() }
     private fun blobs(): List<String> = Files.list(vaultRoot).use { stream ->
         stream.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.map { it.fileName.toString() }.toArray().map { it.toString() }
     }.filter { BLOB.matches(it) }.map { it.removeSuffix(".vault") }
