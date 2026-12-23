@@ -24,7 +24,7 @@
 | 8 | 보안 | 배포본 `buildType=release`, 서명 시드 독립, 폰이 인증서 비교, 번호 해시 소금, 비밀 스캔 발견 0 | `app/version.json`(`buildType`, `seedIndependent`), 하트비트 `security`(`certCheck`, `saltedHash`), `status/secrets-scan.json` | APK 하나로 서명·무인 설치까지 이어지는 연쇄를 끊음 |
 | 9 | 운영 | 14일 동안 예약 작업 슬롯 ≥ 98%, 아침 보고서 매일, 카톡이 간 날 ≥ 90%, 자막 실패율 ≤ 2%(창 안에 생긴 녹음 중 최종 실패한 서로 다른 녹음) | `status/last-run-hourly.json`·`last-run-tidy.json` 이력, 하트비트 `kakao.sent`, `transcription.window14`(v3.7부터; 그 전은 누적 실패 수 차이로 어림) | 사람이 안 봐도 도는가 |
 | 10 | 쓰임과 만족 (v4) | 카톡 보고가 간 평일 ÷ 평일 ≥ 90%(14일), 통화 화면에서 카드 또는 대체 알림이 보인 통화 비율 ≥ 95%(v5, 3번과 같은 식, 14일, 30건 이상; 그려진 것만은 `card.reference_v4`), SUS ≥ 80, "없어지면 매우 아쉽다". 옛 기준(앱 열기 주 5일, [다 됐어요] 주 10회)의 값은 `reference`로 계속 출력 | 하트비트 `kakao.sent`·`callCard.today`, `status/survey.json`; 참고 숫자는 `use.prev` | 아내는 앱을 열지 않고 카톡 보고와 통화 카드로 쓴다 — 쓰임은 접점에서 잰다. SUS 평균은 68, 80은 상위권(Sauro & Lewis, 2016) |
-| 11 | 요약 없는 아침 (v6) | 14일 동안 0일: 분석된 어제 통화가 있는데(`yesterdayCalls − pending − failed` > 0) 요약이 한 줄도 안 나감(`inReport` 0, 또는 카톡을 켰는데 `source`가 none). 14일 모두 관측 | 하트비트 `report.coverage` | 12/1과 12/19에 분석이 끝난 통화가 폰에 있는데도 빈 아침이었다 |
+| 11 | 요약 없는 아침 (v6) | 14일 동안 0일: 분석된 어제 통화가 있는데(`analyzed` > 0, v6.6부터 폰이 셈) 요약이 한 줄도 안 나감(`inReport` 0, 또는 카톡을 켰는데 `source`가 none). 14일 모두 관측 | 하트비트 `report.coverage` | 12/1과 12/19에 분석이 끝난 통화가 폰에 있는데도 빈 아침이었다 |
 | 12 | 못 한 건수를 안 말한 아침 (v6) | 14일 동안 0일: 못 한 통화가 있는데(`pending` > 0) 나간 글이 건수를 말하지 않음(`toldPending` 거짓). 14일 모두 관측 | 하트비트 `report.coverage.toldPending`(v6.6부터) | 빠진 것을 모르는 보고는 다 된 것처럼 읽힌다 |
 | 13 | 겹친 분석 실행 (v6) | 14일 동안 0번: `skipped` > 0이고 `processed` 0인 매시간 실행. 14일 모두 관측 | `status/last-run-hourly.json` 이력 | 34일에 13번 헛돌아 전체 실행 시간의 14%를 썼다 |
 

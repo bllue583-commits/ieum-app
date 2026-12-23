@@ -172,17 +172,41 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     }
     // ---- v6.8 (design v6.6-v7.0 6절) ------------------------------------------------------------------------------------
     private fun hide(rule:String)=AutoHide.heartbeat(settings.snapshot()).getJSONObject("hide").getJSONObject(rule)
-    /** It goes out switched off: with every rule listed but "count" (or nothing at all) nothing is worked out, hidden, stored or said. */
+    /** It goes out switched off: with every rule listed but "count" or "off" (or nothing at all) nothing is worked out, hidden, stored or
+     * said: the lists, the tidy's state, the phone's report, the request, the call card and what a result changes are as before. */
     @Test fun switchedOffEverythingIsAsBefore() {
-        val id=call("가나건재","인사",task("create","창호 도면 송부",due="2026-11-02")).single().itemId;now+=80*day
-        val sealed=StatusLights.dbFile(context);val before=sealed.readBytes()
-        for(config in listOf("{}","""{"tasks":{"autoClose":"count","rules":["r1","r1b","r2","r3","guard60","now"],"quietDays":14,"pastDays":7}}""")) {
-            switch(config);night();assertEquals(listOf(id),shown())
+        val id=call("가나건재","인사",task("create","창호 도면 송부",due="2026-11-02")).single().itemId
+        val b=call("가나건재","인사",task("create","벽지 고르기")).single().itemId;sql { p -> p.execute("UPDATE workflow_items SET status='needs_confirmation' WHERE id=?",b) }
+        now+=80*day;val both=setOf(id,b)
+        for(mode in listOf("","count","off")) {
+            val before=StatusLights.dbFile(context).readBytes()
+            switch(if(mode.isEmpty()) "{}" else """{"tasks":{"autoClose":"$mode","rules":["r1","r1b","r2","r3","guard60","now"],"quietDays":14,"pastDays":7}}""")
+            now+=day;night();assertEquals(mode,both,shown().toSet())
             val s=settings.snapshot();assertFalse(s.has(AutoHide.KEY));assertFalse(s.has(AutoHide.STATS));assertFalse(AutoHide.demotes(context))
-            store { val t=it.tidyState(true,now);assertFalse(t.has("quiet"));assertFalse(t.has("demotePast"));assertEquals(1,t.getJSONArray("tasks").length()) }
+            store { val t=it.tidyState(true,now);assertFalse(t.has("quiet"));assertFalse(t.has("demotePast"));assertEquals(2,t.getJSONArray("tasks").length()) }
             assertEquals("important",kr.callbrief.pipeline.report.ReportFetch.phoneReport(context,CallRecordStore.kstDay(now)).getJSONArray("today").getJSONObject(0).getString("tag"))
+            assertArrayEquals(before,StatusLights.dbFile(context).readBytes())
+            // A call of the same company that names one of them again: sent with both, a duplicate as ever, and the card keeps both.
+            val n=++calls;val t=CallTranscript("rec$n",1,"%064x".format(n),now,60_000,"010-5555-6666","자막 $n",emptyList(),"m","b".repeat(64),true);val r=CallRecordStore.recordId(t)
+            store { db -> db.insert(t);assertEquals(mode,2,db.request(db.record(r)!!).openTasks.size)
+                val a=db.applyAnalysis(r,ClaudeCallAnalysis.parse(JSONObject().put("summary","인사").put("keyPoints",JSONArray()).put("counterpartCompany","가나건재").put("tasks",JSONArray().put(task("create","벽지 고르기"))))).single()
+                assertTrue(a.duplicate);assertFalse(a.applied)
+                assertEquals("still to be checked","needs_confirmation",db.openItems().single { it.id==b }.status)
+                ContactCards.flushPending(db);assertEquals(mode,both,ContactCards.get(context,"010-5555-6666")!!.openTasks.map { it.id }.toSet()) }
+            assertFalse(settings.snapshot().has(AutoHide.STATS))
         }
-        assertArrayEquals(before,sealed.readBytes())
+    }
+    /** An item another rule holds now, or that the longer days hold still, is counted there as hidden and may be met once more. */
+    @Test fun aHiddenItemThatChangesItsRuleIsCountedThereToo() {
+        switch("""{"tasks":{"autoClose":"on","rules":["now","r2"]}}""");val id=call("가나건재","인사",task("create","현장으로 이동").put("nature","now")).single().itemId
+        now+=day;night();call("가나건재","인사만 나눔");assertEquals(1,hide("now").getInt("seen"))
+        now+=14*day;night();assertEquals(mapOf(id to "r2"),AutoHide.ids(context));assertEquals(1,hide("r2").getInt("hid"));assertEquals(0,hide("r2").getInt("seen"))
+        repeat(2) { call("가나건재","인사만 나눔") };assertEquals(1,hide("r2").getInt("seen"));assertEquals(1,hide("now").getInt("seen"));assertEquals(1,hide("now").getInt("hid"))
+        // The stop: longer days from nothing, and the item is quiet for longer than those too.
+        now+=15*day;settings.update { it.put(AutoHide.STATS,JSONObject().put("on",JSONArray(listOf("now","r2"))).put("by",JSONObject().put("r2",JSONObject().put("sinceMs",now-15*day).put("hid",51).put("seen",40).put("near",7))).toString()) }
+        night();hide("r2").let { assertEquals(1,it.getInt("stage"));assertEquals(1,it.getInt("hid"));assertEquals(0,it.getInt("near")) }
+        call("가나건재","인사만 나눔");assertEquals(1,hide("r2").getInt("seen"))
+        now+=day;night();assertEquals("the same rule: not again",1,hide("r2").getInt("hid"))
     }
     /** The names of v6.8 are taken, one unknown name still leaves the whole list as it was. */
     @Test fun theSixNames() {

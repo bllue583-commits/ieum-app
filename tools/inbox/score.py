@@ -446,13 +446,13 @@ def morning_coverage(window, asof, daily):
 
 
 def item_silent_mornings(cfg, window, asof, daily):
-    """11. 분석된 통화가 있는데 요약이 한 줄도 안 나간 아침(채점표 v6). 카톡을 켰는데 아무 보고도 못 간 날(source none)도 센다."""
-    seen = morning_coverage(window, asof, daily)
+    """11. 분석된 통화가 있는데 요약이 한 줄도 안 나간 아침(채점표 v6). 카톡을 켰는데 아무 보고도 못 간 날(source none)도 센다.
+    분석된 수는 폰이 센 analyzed(v6.6부터)만 쓴다: 전체에서 대기와 실패를 빼면 기록 없이 끝난 녹음까지 분석된 것이 된다."""
+    seen = {day: v for day, v in morning_coverage(window, asof, daily).items() if isinstance(v[1].get("analyzed"), int)}
     silent = []
     for day, (beat, cov) in seen.items():
-        analyzed = cov.get("yesterdayCalls", 0) - cov.get("pending", 0) - cov.get("failed", 0)
         unsent = cov.get("source") == "none" and bool((beat.get("kakao") or {}).get("on"))
-        if analyzed > 0 and (cov.get("inReport", 0) == 0 or unsent):
+        if cov["analyzed"] > 0 and (cov.get("inReport", 0) == 0 or unsent):
             silent.append(day.isoformat())
     return zero_days(cfg, window, seen, silent)
 

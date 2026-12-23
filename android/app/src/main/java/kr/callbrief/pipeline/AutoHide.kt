@@ -114,14 +114,19 @@ internal object AutoHide {
         val s=kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()
         val old=stored(s.opt(KEY)) ?: JSONObject();val day=Telemetry.day(now)
         if(rules(s).none || old.optString("day")==day) return
+        val stages=NAMES.associateWith { by(stored(s.opt(STATS)),it)?.optInt("stage") ?: 0 }
         judge(s,now)?.let { stats -> kr.callbrief.SecureSettings(context.applicationContext ?: context).update { it.put(STATS,stats.toString()) };s.put(STATS,stats.toString()) }
         val rules=rules(s)
         val began=clock()
         val got=try { db.autoCloseQuiet(now,rules) { if(clock()-began>AutoClose.MAX_MS) throw AutoClose.Stopped(AutoClose.SLOW);if(inCall()) throw AutoClose.Stopped(AutoClose.IN_CALL) } }
             catch(e:AutoClose.Stopped) { if(e.code==AutoClose.IN_CALL) return;null } catch(e:Exception) { null }
         val head=JSONObject().put("day",day).put("atMs",now).apply { if(got==null) put("err",AutoClose.FAILED);for(k in listOf("since","met")) old.optJSONObject(k)?.let { put(k,it) } }
-        val before=ids(context);val fresh=got.orEmpty()-before.keys
-        if(fresh.isNotEmpty()) (head.optJSONObject("since") ?: JSONObject().also { head.put("since",it) }).let { o -> fresh.keys.forEach { o.put(it,now) } }
+        // Counted as hidden: what was not before, what another rule holds now, and what the longer days hold still ([judge] began their
+        // count anew). Each may be met once more. When it was hidden stays.
+        val before=ids(context);val longer=NAMES.filter { stages[it]==0 && by(stored(s.opt(STATS)),it)?.optInt("stage")==LONGER }
+        val fresh=got.orEmpty().filter { (id,r) -> before[id]!=r || r in longer }
+        if(fresh.isNotEmpty()) { (head.optJSONObject("since") ?: JSONObject().also { head.put("since",it) }).let { o -> fresh.keys.filter { it !in before }.forEach { o.put(it,now) } }
+            head.optJSONObject("met")?.let { o -> fresh.keys.forEach(o::remove) } }
         put(context,got ?: allowed(before,rules),head,idsOf(old)) { x -> if(fresh.isNotEmpty()) stats(x) { n -> fresh.values.forEach { r -> n(r).let { if(!it.has("sinceMs")) it.put("sinceMs",now);add(it,"hid") } } } }
     }.onFailure { Log.w(TAG,"not worked out: ${it.javaClass.simpleName}") } }
     private fun add(o:JSONObject,k:String) { o.put(k,o.optLong(k,0)+1) }

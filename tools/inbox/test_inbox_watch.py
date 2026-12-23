@@ -99,6 +99,12 @@ class InboxWatchTest(unittest.TestCase):
         self.at(hourly=kst(23, 22, 40), tidy=kst(23, 5, 12))
         self.assertEqual(0, self.run_at(kst(24, 2, 0), event="workflow_dispatch")[0], "by hand at night")
 
+    def test_one_missed_run_at_dawn_is_no_alarm(self):
+        self.at(hourly=kst(23, 3, 36), tidy=kst(23, 5, 12))
+        self.assertEqual(0, self.run_at(kst(23, 6, 41), MORNING)[0])
+        self.at(hourly=kst(22, 22, 38), tidy=kst(23, 5, 12))
+        self.assertEqual(1, self.run_at(kst(23, 6, 41), MORNING)[0], "both missed")
+
     def test_the_analysis_stopped(self):
         self.at(hourly=kst(23, 9, 38), tidy=kst(23, 5, 12))
         self.assertEqual(1, self.run_at(kst(23, 13, 12))[0])
