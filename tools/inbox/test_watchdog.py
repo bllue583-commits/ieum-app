@@ -103,6 +103,16 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual([w.T_PROMPT], titles(last_run={"processed": 1, "promptMismatch": True}))
         self.assertEqual([w.T_UPDATE], titles(phone={"atMs": NOW, "lastUpdateError": "STATUS_FAILURE"}))
 
+    def test_prompt_mismatch_of_a_hand_over_version_opens_nothing(self):
+        def run(own, seen):
+            return titles(last_run={"processed": 1, "promptMismatch": True, "promptVersion": own, "requestVersions": seen})
+        for seen in ([11], [10, 11, 12], ["11"]):
+            self.assertEqual([], run("12", seen), seen)
+        # The app is ahead of the routine's text, an app too old, or nothing said: still an issue.
+        for seen in ([13], [11, 13], [9], [], None, ["x"], [None], [True]):
+            self.assertEqual([w.T_PROMPT], run("12", seen), seen)
+        self.assertEqual([w.T_PROMPT], run("", [11]))
+
     def test_token_expiry_comes_from_the_phone(self):
         p = problems(phone=phone(tokenExpiresMs=NOW + 13 * DAY))
         self.assertEqual([w.T_TOKEN], [x["title"] for x in p])

@@ -153,6 +153,9 @@ REPORT_DUE_MIN = 5 * 60 + 30
 KAKAO_DUE_MIN = 9 * 60
 REPORT_DIR = "report"
 REPORT_PROMPT_VERSION = 7
+# v6.3: hourly.md answers the requests of the two versions before its own as its own (the app is updated some time after the
+# routines are): the same line here, so that a run that still says promptMismatch for them opens nothing.
+HANDOVER_VERSIONS = 2
 
 # v3.6 (DESIGN_V6 3.3): the heartbeat's power block (numbers and codes only).
 T_BATTERY_HEAVY = "폰 배터리를 많이 써요"
@@ -553,6 +556,17 @@ def v31_rules(now_ms, phone, last_run, version, version_ms, history, add):
     v31_phone_rules(now_ms, phone, history, add)
 
 
+def hand_over(last_run):
+    """True when every request version the run read is the routine's own or one of the [HANDOVER_VERSIONS] before it. A newer one
+    (the routine's text is behind the app), an older one or a report that does not say: False."""
+    def whole(v):
+        return int(v) if not isinstance(v, bool) and str(v).strip().isdecimal() else None
+    own, seen = whole(last_run.get("promptVersion")), last_run.get("requestVersions")
+    if own is None or not isinstance(seen, list) or not seen:
+        return False
+    return all(v is not None and own - HANDOVER_VERSIONS <= v <= own for v in map(whole, seen))
+
+
 def routine_old(last_run, version, version_ms):
     """The (나) sentence for one self-report, as a list of zero or one body."""
     out = []
@@ -861,7 +875,7 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
         if last_run.get("limitHit"):
             add(T_LIMIT, f"마지막 루틴 실행이 사용 한도 오류로 끝났어요. 모델: {last_run.get('model', '?')}, "
                 f"실패 {last_run.get('failed', '?')}건.\n\n추정 원인: 구독 사용 한도예요. 한도가 풀리면 다음 실행에서 이어져요.")
-        if last_run.get("promptMismatch"):
+        if last_run.get("promptMismatch") and not hand_over(last_run):
             add(T_PROMPT, "루틴이 자기 지시문과 다른 버전의 요청을 받았어요 (promptMismatch).\n\n"
                 "해야 할 일: 앱 저장소 docs/routines 의 최신 지시문을 이 저장소의 routines/ 로 복사해 주세요.")
 
