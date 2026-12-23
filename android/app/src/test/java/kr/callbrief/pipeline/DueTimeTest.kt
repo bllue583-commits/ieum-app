@@ -191,6 +191,24 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         of("△△철강","회의는 내일 세 시에 하기로 했어요","2026-11-05","15:00");assertEquals("the same company","2026-11-05" to "15:00",s.only())
     }
 
+    /** A finished one of the same title is found first: the open one of another day is still left as it is. */
+    @Test fun aFinishedTwinDoesNotOpenTheWayToTheOneAhead() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val first=s.openItems().single()
+        call(s,"3층 타설은 다음 주 목요일 세 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-12","15:00")
+        s.completeItem(first.id,first.revision)
+        call(s,"3층 타설은 그다음 주 네 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-19","16:00")
+        assertTrue(s.openItems().toString(),s.openItems().any { it.due=="2026-11-12" && it.dueTime=="15:00" })
+    }
+
+    @Test fun withoutACompanyTheNumberTells() = store().use { s ->
+        fun from(number:String,quote:String,time:String) { calls++;now=started+calls*600_000L
+            val c=CallTranscript("rec$calls",1,"a".repeat(64),now,60_000,number,quote,emptyList(),"m","b".repeat(64),true)
+            s.insert(c);s.applyAnalysis(CallRecordStore.recordId(c),ClaudeCallAnalysis("요약",emptyList(),null,null,emptyList(),listOf(ClaudeCallAnalysis.Task("create",null,"현장 회의 참석 확인","2026-11-05",quote,dueTime=time)))) }
+        from("010-5555-6666","회의는 내일 두 시에 하기로 했어요","14:00");from("010-7777-8888","회의는 내일 네 시에 하기로 했어요","16:00")
+        assertEquals("someone else's","2026-11-05" to "14:00",s.only())
+        from("010-5555-6666","회의는 내일 세 시에 하기로 했어요","15:00");assertEquals("2026-11-05" to "15:00",s.only())
+    }
+
     @Test fun anAppointmentMadeAgainIsOpenAgain() = store().use { s ->
         call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
         call(s,"3층 타설은 없던 걸로 하기로 했어요","done_suggested",id,"3층 타설 일정 확인",null,null)

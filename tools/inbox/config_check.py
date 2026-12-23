@@ -25,6 +25,9 @@ AUTO_CLOSE = ("off", "count", "on")
 HIDE_RULES = ("r1", "r2", "r3")
 QUIET_DAYS = (14, 21)
 PAST_DAYS = (3, 7, 14)
+# v6.4: the same words and set as Remind.of and Remind.LEADS on the phone.
+REMIND_MODES = ("off", "count", "on")
+LEAD_MIN = (30, 60, 90)
 # v6.1: the engine bench, its samples and 확인 요청 are gone from the app.
 GONE = ("bench", "samples", "review")
 
@@ -38,7 +41,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in GONE + ("power", "kakao", "site", "db", "tasks", "update"):
+        if k not in GONE + ("power", "kakao", "site", "db", "tasks", "remind", "update"):
             out.append(f"unknown block: {k}")
     # v6.1: blocks of parts the app no longer has. The phone does not read them; they may stay or go.
     for k in GONE:
@@ -110,6 +113,19 @@ def problems(cfg):
                 out.append("tasks.quietDays must be 14 or 21")
             if "pastDays" in t and not (_int(t["pastDays"], 3, 14) and t["pastDays"] in PAST_DAYS):
                 out.append("tasks.pastDays must be 3, 7 or 14")
+    # v6.4: the line before an agreed time (absent: count, 60 minutes).
+    rm = cfg.get("remind")
+    if rm is not None:
+        if not isinstance(rm, dict):
+            out.append("remind must be an object")
+        else:
+            for k in rm:
+                if k not in ("mode", "leadMin"):
+                    out.append(f"remind: unknown key {k}")
+            if "mode" in rm and not (isinstance(rm["mode"], str) and rm["mode"] in REMIND_MODES):
+                out.append("remind.mode must be off, count or on")
+            if "leadMin" in rm and not (_int(rm["leadMin"], 30, 90) and rm["leadMin"] in LEAD_MIN):
+                out.append("remind.leadMin must be 30, 60 or 90")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
@@ -160,7 +176,7 @@ def summary(cfg):
     return "budgetMin=%d budgetPct=%d webMax=%d site=%s" % (budget, pct, web, where)
 
 
-STICKY = ("db", "update", "tasks")
+STICKY = ("db", "update", "tasks", "remind")
 
 
 def dropped(cfg, prev):
@@ -179,6 +195,10 @@ def dropped(cfg, prev):
     if isinstance(p, dict) and isinstance(c, dict):
         out += [f"tasks.{k} was in the previous file and is missing now (the phone keeps its stored value; write it out)"
                 for k in ("autoClose", "rules", "quietDays", "pastDays") if k in p and k not in c]
+    p, c = prev.get("remind"), cfg.get("remind")
+    if isinstance(p, dict) and isinstance(c, dict):
+        out += [f"remind.{k} was in the previous file and is missing now (the phone keeps its stored value; write it out)"
+                for k in ("mode", "leadMin") if k in p and k not in c]
     return out
 
 

@@ -29,6 +29,8 @@ internal object RemoteConfig {
         // tasks.autoClose (v5.9: the count), then tasks.rules, quietDays, pastDays (v6.0: what is hidden).
         runCatching { AutoClose.apply(settings,text) }
         runCatching { AutoHide.apply(app,settings,text) }
+        // remind.mode, leadMin (v6.4): the line before an agreed time.
+        runCatching { Remind.apply(settings,text) }
         // kakao.webMax (v4.4): the web view's fragment cap.
         runCatching { KakaoConfig.apply(settings,text) }
         // site (v4.5): the site of the forecast (no phone location).

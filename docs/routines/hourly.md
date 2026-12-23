@@ -215,7 +215,7 @@ analysis 객체는 아래 JSON 스키마에 정확히 맞아야 한다. 모든 �
               "string",
               "null"
             ],
-            "description": "HH:MM(24시간) 또는 null, 정했던 시각을 없앨 때만 none"
+            "description": "HH:MM(24시간) 또는 null, 정했던 시각을 없애거나 새 시각을 쓸 수 없을 때 none"
           },
           "quote": {
             "type": "string",

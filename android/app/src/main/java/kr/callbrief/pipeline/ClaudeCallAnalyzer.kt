@@ -167,7 +167,7 @@ internal class ClaudeCallAnalyzer {
             "counterpart" to obj("personName" to nullable("string"),"companyName" to nullable("string"),"role" to nullable("string"),"isStaff" to JSONObject().put("type","boolean")),
             "business" to JSONObject().put("type","boolean").put("description","업무와 관련 있으면 true, 개인적인 통화나 문자면 false"),
             "speakerNotes" to nullable("string").put("description","누가 말했는지 판단한 근거 한두 문장, 화면에 쓰지 않음"),
-            "tasks" to array(obj("op" to enum("create","update","done_suggested"),"taskId" to nullable("string"),"title" to str(),"due" to date(),"dueTime" to nullable("string").put("description","HH:MM(24시간) 또는 null, 정했던 시각을 없앨 때만 none"),
+            "tasks" to array(obj("op" to enum("create","update","done_suggested"),"taskId" to nullable("string"),"title" to str(),"due" to date(),"dueTime" to nullable("string").put("description","HH:MM(24시간) 또는 null, 정했던 시각을 없애거나 새 시각을 쓸 수 없을 때 none"),
                 "quote" to str("자막이나 texts 원문 그대로, 8글자 이상"),"company" to nullable("string"),
                 "owner" to enum("me","them","unknown").put("description","일을 하는 쪽: 사용자 me, 상대 them, 애매하면 unknown"),
                 "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative")),
