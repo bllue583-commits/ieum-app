@@ -114,8 +114,24 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         call(s,"계약서는 금요일 세 시에 쓰기로 하죠","create",null,"계약서 작성","2026-11-06","15:00")
         assertEquals("15:00",s.openItems().single { it.title=="계약서 작성" }.dueTime)
         val hb=DueTime.heartbeat(saved.opt(DueTime.KEY),s.timedOpen())
-        assertEquals("{\"given\":2,\"unquoted\":1,\"open\":1}",hb.toString())
-        assertEquals("{\"given\":0,\"unquoted\":0,\"open\":0}",DueTime.heartbeat(null,0).toString())
+        assertEquals("{\"given\":2,\"unquoted\":1,\"open\":1,\"sameDay\":0}",hb.toString())
+        assertEquals("{\"given\":0,\"unquoted\":0,\"open\":0,\"sameDay\":0}",DueTime.heartbeat(null,0).toString())
+    }
+
+    /** v6.7: times agreed for the day of the call itself, and those already over when the result came; by the day it came, for a week. */
+    @Test fun aTimeOfTheCallsOwnDayIsCountedAndWhetherItWasOverOnArrival() {
+        val day=java.time.LocalDate.of(2026,11,4)
+        fun at(t:String,d:java.time.LocalDate=day)=d.atTime(java.time.LocalTime.parse(t)).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
+        assertEquals(listOf("same@2026-11-04"),DueTime.arrival("2026-11-04","15:00",at("10:00"),at("11:30")))
+        assertEquals(listOf("same@2026-11-04","pastOnArrival@2026-11-04"),DueTime.arrival("2026-11-04","15:00",at("14:00"),at("15:30")))
+        assertEquals("the result came the next day",listOf("same@2026-11-05","pastOnArrival@2026-11-05"),DueTime.arrival("2026-11-04","15:00",at("14:00"),at("07:30",day.plusDays(1))))
+        assertEquals("another day",emptyList<String>(),DueTime.arrival("2026-11-05","15:00",at("14:00"),at("15:30")))
+        assertEquals("no day",emptyList<String>(),DueTime.arrival(null,"15:00",at("14:00"),at("15:30")))
+        assertEquals("a late first pass",emptyList<String>(),DueTime.arrival("2026-11-04","15:00",at("14:00"),at("15:30",day.plusDays(8))))
+        val o=JSONObject("""{"given":9,"same@2026-10-28":4,"same@2026-10-29":1,"same@2026-11-04":2,"pastOnArrival@2026-11-04":1}""")
+        assertEquals(3L,DueTime.week(o.toString(),DueTime.SAME,day));assertEquals(1L,DueTime.week(o,DueTime.PAST,day));assertEquals(0L,DueTime.week(null,DueTime.PAST,day))
+        assertEquals("{\"given\":9,\"unquoted\":0,\"open\":2,\"sameDay\":3}",DueTime.heartbeat(o.toString(),2,day).toString())
+        DueTime.prune(o,day);assertFalse(o.has("same@2026-10-28"));assertTrue(o.has("same@2026-10-29"));assertEquals(9,o.getInt("given"))
     }
 
     /** A quote close to the call but not letter for letter may carry an invented hour: the call itself must say it. */
@@ -156,7 +172,7 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         call(s,"3층 타설은 한 시간만 늦추죠","update",id,"3층 타설 일정 확인",null,"15:00");assertEquals("2026-11-05" to null,s.only());again()
         call(s,"3층 타설은 한 시간만 늦추죠","update",id,"3층 타설 일정 확인","2026-11-05","15:00");assertEquals("the same date with it","2026-11-05" to null,s.only());again()
         call(s,"3층 타설 시각은 다시 정하기로 해요","update",id,"3층 타설 일정 확인",null,"none");assertEquals("2026-11-05" to null,s.only());again()
-        assertEquals("taken back is not counted as unquoted","{\"given\":6,\"unquoted\":2,\"open\":1}",DueTime.heartbeat(saved.opt(DueTime.KEY),s.timedOpen()).toString())
+        assertEquals("taken back is not counted as unquoted","6/2/1",DueTime.heartbeat(saved.opt(DueTime.KEY),s.timedOpen()).let { "${it.getInt("given")}/${it.getInt("unquoted")}/${it.getInt("open")}" })
         val none=ClaudeCallAnalysis.parse(ClaudeCallAnalysis("요약",emptyList(),null,null,emptyList(),listOf(ClaudeCallAnalysis.Task("update","i1","가",null,"나",timeNone=true))).toJson().let { JSONObject(it.toString()) }).tasks.single()
         assertTrue("stored and read again",none.timeNone);assertNull(none.dueTime)
     }
@@ -255,7 +271,7 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         assertNull("past",DueTime.words("2026-11-03","14:00",day));assertNull("no time, no day",DueTime.words("2026-11-05",null,day));assertNull(DueTime.words("","14:00",day))
         val t=ContactCard.Task("i1","3층 타설 일정 확인",started,"open",null,dueMs=ContactCards.dueMs("2026-11-05"),dueTime="14:00")
         assertEquals("내일 14:00",CallCardView.Content.statusWords(t,started));assertEquals("오늘 요청",CallCardView.Content.statusWords(t.copy(dueTime=null),started))
-        assertEquals("끝났는지 확인",CallCardView.Content.statusWords(t.copy(status="needs_confirmation"),started))
+        assertEquals("v6.7: never asked, no agreed time","오늘 요청",CallCardView.Content.statusWords(t.copy(status="needs_confirmation"),started))
         val card=ContactCard("k",emptyList(),null,null,null,emptyList(),listOf(t),emptyList(),emptyList(),started)
         assertEquals("14:00",ContactCard.parse("k",card.toJson()).openTasks.single().dueTime)
     }

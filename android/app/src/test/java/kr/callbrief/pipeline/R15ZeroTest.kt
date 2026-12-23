@@ -216,8 +216,8 @@ class R15ZeroTest:ProtectedTextHostTestBase() {
         assertEquals(1,again.size);assertNotEquals("over a day: given up and committed again",first,again.single())
         assertFalse(CallUpdate.confirmOverdue(app,now))
         // The reports' line, only while it waits.
-        val m=CallDigestText.Message("체크할 일 1개","지금 할 일: 견적서",listOf("지금 할 일: 견적서"))
-        assertEquals(listOf("지금 할 일: 견적서",CallDigestText.UPDATE_LINE),CallDigestText.withUpdate(m,true).lines)
+        val m=CallDigestText.Message("견적서","어제 요청",listOf("견적서, 어제 요청"))
+        assertEquals(listOf("견적서, 어제 요청",CallDigestText.UPDATE_LINE),CallDigestText.withUpdate(m,true).lines)
         assertEquals(m,CallDigestText.withUpdate(m,false))
         val full=m.copy(lines=(1..CallDigestText.MAX_LINES).map { "줄 $it" })
         assertEquals(CallDigestText.MAX_LINES,CallDigestText.withUpdate(full,true).lines.size)

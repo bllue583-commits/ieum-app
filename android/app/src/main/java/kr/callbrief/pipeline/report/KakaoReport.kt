@@ -55,7 +55,10 @@ object KakaoReport {
         /** r18 (user 11/13): the to-dos as list bubbles (1 or 2; empty when there are fewer than two to-dos). */
         val list:List<Message.ListCard> = emptyList(),
         /** v4.4 r25-2: the web view the bubbles carry (its fragment's length and how many blocks gave up lines), null without one. */
-        val web:Web?=null)
+        val web:Web?=null,
+        /** v6.6: the phone's own report only: yesterday's calls in one text ([yesterdayText]), sent after the bubbles, and how many
+         * of them have their line in it. */
+        val yesterday:Message.Text?=null,val yesterdayLines:Int=0)
     /** Sending seam (real Kakao SDK in the app, a fake in tests and device-test). Returns null on success, else an error code.
      * [uploadImage] returns the uploaded image's URL (null, or a thrown [Failure] with its code, when it did not go up). */
     interface Sender {
@@ -187,7 +190,10 @@ object KakaoReport {
                                /** v4.4 r25-2: answers awaited (tidy.md v12 `waiting`, 20 at most), for the first bubble's header. */
                                val waiting:Int=0,
                                /** v4.5 r26-2 (r26-3: today only): "오늘 흐림 2°/9°" from the forecast sent with the report ("" without one). */
-                               val weather:String="")
+                               val weather:String="",
+                               /** v6.6: of [pending], the calls that have no text yet (head.untranscribedCalls, counted by the phone right before
+                                * the send); the others wait for their analysis. 0 when not known: "아직 정리하지 못했어요" is true of both. */
+                               val untranscribed:Int=0)
     private val WEEK=arrayOf("월","화","수","목","금","토","일")
     /** "11/7(금)". */
     internal fun dayLabel(d:LocalDate)="${d.monthValue}/${d.dayOfMonth}(${WEEK[d.dayOfWeek.value-1]})"
@@ -204,33 +210,34 @@ object KakaoReport {
         val day=runCatching { LocalDate.parse(o.optString("day")) }.getOrElse { CallRecordStore.kstDay(clock()) }
         val head=o.optJSONObject("head") ?: JSONObject()
         val yesterday=objects(o.optJSONArray("yesterday")).take(8).mapNotNull { y ->
-            val who=clean(y.optString("who"));val what=clean(y.optString("what"))
+            val who=MorningBoard.text(y,"who");val what=MorningBoard.text(y,"what")
             when { what.isEmpty() -> who.ifEmpty { null };who.isEmpty() -> what;else -> clean("$who: $what") } }
         val todays=objects(o.optJSONArray("today")).take(TODAY_MAX)
         val items=todays.mapNotNull { t ->
-            val what=clean(t.optString("what")).ifEmpty { return@mapNotNull null }
-            val who=clean(t.optString("who"));val since=clean(t.optString("since"))
+            val what=MorningBoard.text(t,"what").ifEmpty { return@mapNotNull null }
+            val who=MorningBoard.text(t,"who");val since=MorningBoard.text(t,"since")
             ListItem(what,clean(listOf(since,who).filter { it.isNotEmpty() }.joinToString(LIST_DOT)),tagOf(t))
         }.sortedBy { TAGS.indexOf(it.tag) }
         val today=todays.mapNotNull { t ->
-            val what=clean(t.optString("what")).ifEmpty { return@mapNotNull null }
+            val what=MorningBoard.text(t,"what").ifEmpty { return@mapNotNull null }
             // The context line: who asked, and the state when there is one, else when it was asked (DESIGN_V5 1절 ③).
-            val note=listOf(clean(t.optString("who")),clean(t.optString("status")).ifEmpty { clean(t.optString("since")) }).filter { it.isNotEmpty() }
+            val note=listOf(MorningBoard.text(t,"who"),MorningBoard.text(t,"status").ifEmpty { MorningBoard.text(t,"since") }).filter { it.isNotEmpty() }
             if(note.isEmpty()) what else clean("$what (${note.joinToString(", ")})") }
         // r25 review M: a v12 issue ({what, status}) reads "제목: 현황" as the v11 line did; a doubt says "(확인 필요)".
         val inProgress=objects(o.optJSONArray("inProgress")).take(3).mapNotNull { i ->
-            val what=clean(i.optString("what")).ifEmpty { return@mapNotNull null };val status=MorningBoard.text(i,"status")
+            val what=MorningBoard.text(i,"what").ifEmpty { return@mapNotNull null };val status=MorningBoard.text(i,"status")
             clean((if(status.isEmpty()) what else "$what: $status")+(if(i.opt("unsure")==true) " ($UNSURE_WORDS)" else "")) }
         val check=objects(o.optJSONArray("check")).take(3).mapNotNull { c ->
-            val what=clean(c.optString("what")).ifEmpty { return@mapNotNull null };val who=clean(c.optString("who"))
+            val what=MorningBoard.text(c,"what").ifEmpty { return@mapNotNull null };val who=MorningBoard.text(c,"who")
             if(who.isEmpty()) what else clean("$what ($who)") }
         val late=objects(o.optJSONArray("late")).take(LATE_ITEMS).mapNotNull { y ->
-            val who=clean(y.optString("who"));val what=clean(y.optString("what"))
+            val who=MorningBoard.text(y,"who");val what=MorningBoard.text(y,"what")
             when { what.isEmpty() -> who.ifEmpty { null };who.isEmpty() -> what;else -> clean("$who: $what") } }
         fun n(key:String,fallback:Int)=head.optInt(key,-1).takeIf { it>=0 } ?: fallback
         val board=MorningBoard.read(o,day)
         return Report(day,n("calls",yesterday.size),n("newChecks",0),n("todayChecks",today.size),yesterday,today,inProgress,check,phoneFallback,
-            n("pendingCalls",0),late,items,n("failedCalls",0),board.waiting.size,Weather.todayLine(board.weather,day) ?: "")
+            n("pendingCalls",0),late,items,n("failedCalls",0),board.waiting.size,Weather.todayLine(board.weather,day) ?: "",
+            n("untranscribedCalls",0).coerceAtMost(n("pendingCalls",0)))
     }
     // ---- r18 (user 11/13): the list report ----
     /** The five tags (tidy.md v9 9-1), in the order they are shown; the thumbnails are res/drawable-nodpi/kakao_tag_<tag>.png. */
@@ -260,19 +267,22 @@ object KakaoReport {
         var at=0
         return sizes.mapIndexed { i,n ->
             val items=r.items.subList(at,at+n);at+=n
-            val header=if(i==0) firstHeader(label,total,r.failed,r.waiting) else "$label 챙길 일 이어서"+(if(total>shown) LIST_DOT+"외 ${total-shown}개" else "")
+            val header=if(i==0) firstHeader(label,total,r.failed,r.waiting,r.pending) else "$label 챙길 일 이어서"+(if(total>shown) LIST_DOT+"외 ${total-shown}개" else "")
             Message.ListCard(header,items,TASKS_LINK,webUrl,if(custom && n==5) templateId else 0)
         }
     }
     /** The list bubble's header holds this many characters (the longest so far: "11/30(일) 챙길 일 10개 · 어제 글자로 못 바꾼 통화 100건"). */
     const val HEADER_MAX=39
-    /** "11/23(월) 챙길 일 10개", then one tail: the calls whose text could not be made first (r21-1), else v4.4 r25-2
+    /** "11/23(월) 챙길 일 10개", then one tail: v6.6 yesterday's calls the report leaves out when some still wait (those without
+     * a text ever are among them), else the calls whose text could not be made (r21-1), else v4.4 r25-2
      * " · 기다리는 답 14건" when answers are awaited; a tail that would pass [HEADER_MAX] is left out. */
-    internal fun firstHeader(label:String,total:Int,failed:Int,waiting:Int):String {
+    internal fun firstHeader(label:String,total:Int,failed:Int,waiting:Int,pending:Int=0):String {
         val head="$label 챙길 일 ${total}개"
-        val tail=failedTag(failed).ifEmpty { waitingTag(waiting) }
+        val tail=leftOutTag(pending,failed).ifEmpty { failedTag(failed) }.ifEmpty { waitingTag(waiting) }
         return if(length(head+tail)<=HEADER_MAX) head+tail else head
     }
+    internal fun leftOutTag(pending:Int,failed:Int)=if(pending>0) "${LIST_DOT}어제 $LEFT_OUT_WORDS ${pending+failed}건" else ""
+    const val LEFT_OUT_WORDS="못 정리한 통화"
     internal fun waitingTag(n:Int)=if(n>0) "${LIST_DOT}기다리는 답 ${n}건" else ""
     /** The arguments of the user's own template (docs/OPERATIONS.md): H, T1 to T5, D1 to D5, I1 to I5, WEB (the web view's path
      * after the domain, "" without one). */
@@ -302,9 +312,9 @@ object KakaoReport {
     fun webMaxIn(s:JSONObject?):Int = validWebMax(s?.opt(WEB_MAX_KEY)) ?: WEB_FRAGMENT_MAX
     /** Which block gives up lines, in order, and how many it keeps at that step: first 달라진 것, 뒤늦게 정리된 통화, 어제 정리,
      * 진행 중인 일 after its first 3 and 답을 기다리는 중 after its 5 oldest (the most recent waits go first); then, if it still does
-     * not fit, 끝났는지 확인할 일, 확인 필요, the rest of 진행 중, 이번 주 일정 from its last day, 기다리는 중, 전화할 곳 and 챙길 일. */
+     * not fit, 확인 필요, the rest of 진행 중, 이번 주 일정 from its last day, 기다리는 중, 전화할 곳 and 챙길 일. */
     internal val WEB_CUTS=listOf("changed" to 0,"late" to 0,"yesterday" to 0,"inProgress" to 3,"waiting" to 5,
-        "doneCheck" to 0,"check" to 0,"inProgress" to 0,"week" to 0,"waiting" to 0,"calls" to 0,"today" to 0,WEB_CUT_WEATHER to 0)
+        "check" to 0,"inProgress" to 0,"week" to 0,"waiting" to 0,"calls" to 0,"today" to 0,WEB_CUT_WEATHER to 0)
     /** v4.5 r26-2: the last step, the forecast numbers of the days still there (small and worth keeping). */
     const val WEB_CUT_WEATHER="wx"
     /** A built web view: the address, its fragment's length and how many blocks gave up lines (heartbeat kakao.webLen, kakao.webCut). */
@@ -315,18 +325,19 @@ object KakaoReport {
         fun n(k:String)=head.optInt(k,0).coerceAtLeast(0)
         fun arr(name:String,max:Int,keys:List<String>):JSONArray = JSONArray().apply {
             objects(o.optJSONArray(name)).take(max).forEach { x ->
-                val row=JSONObject();keys.forEach { k -> row.put(k,clean(x.optString(k))) }
+                val row=JSONObject();keys.forEach { k -> row.put(k,MorningBoard.text(x,k)) }
                 if(row.optString("what").isNotEmpty() || row.optString("who").isNotEmpty()) put(row) } }
         val today=JSONArray()
         objects(o.optJSONArray("today")).take(TODAY_MAX).map { t -> t to tagOf(t) }.sortedBy { TAGS.indexOf(it.second) }.forEach { (t,tag) ->
-            val what=clean(t.optString("what"));if(what.isEmpty()) return@forEach
-            today.put(JSONObject().put("what",what).put("who",clean(t.optString("who"))).put("since",clean(t.optString("since")))
-                .put("status",clean(t.optString("status"))).put("tag",tag)) }
+            val what=MorningBoard.text(t,"what");if(what.isEmpty()) return@forEach
+            today.put(JSONObject().put("what",what).put("who",MorningBoard.text(t,"who")).put("since",MorningBoard.text(t,"since"))
+                .put("status",MorningBoard.text(t,"status")).put("tag",tag)) }
         val day=runCatching { LocalDate.parse(o.optString("day")) }.getOrElse { CallRecordStore.kstDay(clock()) }
         val board=MorningBoard.read(o,day)
         return JSONObject().put("v",1).put("day",day.toString()).put("label",dayLabel(day)).put("phone",phone)
             .put("head",JSONObject().put("calls",n("calls")).put("newChecks",n("newChecks")).put("todayChecks",n("todayChecks"))
-                .put("issues",n("issues")).put("pendingCalls",n("pendingCalls")).put("failedCalls",n("failedCalls")))
+                .put("issues",n("issues")).put("pendingCalls",n("pendingCalls")).put("failedCalls",n("failedCalls"))
+                .apply { if(head.has("untranscribedCalls")) put("untranscribedCalls",n("untranscribedCalls")) })
             .put("today",today).put("inProgress",MorningBoard.webIssues(board)).put("check",arr("check",3,listOf("what","who")))
             .put("yesterday",arr("yesterday",8,listOf("who","what"))).put("late",arr("late",LATE_ITEMS,listOf("who","what")))
             .also { MorningBoard.putWeb(it,board,day) }
@@ -369,9 +380,21 @@ object KakaoReport {
         return if(f.length<=max) Web(base+"#d="+f,f.length,cut.size) else null
     }
     internal fun webPath(url:String):String { val rest=url.substringAfter("://","");val i=rest.indexOf('/');return if(i<0) "" else rest.substring(i+1) }
-    /** v3.7 r17-2 (M3): "어제 통화 14건을 정리했어요. 9건은 아직 글자로 바꾸는 중이에요" (no second sentence when nothing waits). */
-    internal fun headLine(r:Report)=(if(r.calls>0) "어제 통화 ${r.calls}건을 정리했어요" else "어제 정리한 통화가 없어요")+pendingSentence(r.pending)+failedSentence(r.failed)
-    internal fun pendingSentence(n:Int)=if(n>0) ". ${n}건은 아직 글자로 바꾸는 중이에요" else ""
+    /** v3.7 r17-2 (M3): "어제 통화 14건을 정리했어요. 9건은 아직 글자로 바꾸는 중이에요" (no second sentence when nothing waits).
+     * v6.6: the calls that have their text but no analysis are told apart, ". 5건은 아직 정리하지 못했어요". */
+    internal fun headLine(r:Report)=(if(r.calls>0) "어제 통화 ${r.calls}건을 정리했어요" else "어제 정리한 통화가 없어요")+pendingWords(r).joinToString("") { (n,words) -> ". ${n}건은 $words" }+failedSentence(r.failed)
+    const val TRANSCRIBING_WORDS="아직 글자로 바꾸는 중이에요"
+    const val UNANALYZED_WORDS="아직 정리하지 못했어요"
+    /** How many of yesterday's calls still wait, by what they wait for; nothing for a 0. */
+    internal fun pendingWords(r:Report):List<Pair<Int,String>> {
+        val text=r.untranscribed.coerceIn(0,r.pending)
+        return listOf(text to TRANSCRIBING_WORDS,r.pending-text to UNANALYZED_WORDS).filter { it.first>0 }
+    }
+    /** True when [m] says that calls of yesterday still wait (heartbeat `report.coverage.toldPending`), read from its words. */
+    internal fun tellsPending(m:Message):Boolean {
+        val words=when(m) { is Message.Text -> m.text;is Message.Feed -> m.body;is Message.ListCard -> m.header }
+        return listOf(TRANSCRIBING_WORDS,UNANALYZED_WORDS,LEFT_OUT_WORDS).any { it in words }
+    }
     /** v4.0 r21-1: ". 글자로 못 바꾼 통화가 1건 있어요" after the head line; nothing when there is none. */
     internal fun failedSentence(n:Int)=if(n>0) ". ${FAILED_WORDS}가 ${n}건 있어요" else ""
     /** v4.0 r21-1: the first list bubble's header goes on with " · 어제 글자로 못 바꾼 통화 1건" (review L9: "어제", so it is not
@@ -412,18 +435,29 @@ object KakaoReport {
         val web=if(r.items.size>=2) web(webBase,report,phoneFallback,webMax) else null
         val cards=list(r,label,templateId,web?.url)
         if(phoneFallback) {
-            // 1절: no report from the night's tidy: one text only, from what the phone has.
-            val head=listOfNotNull("[이음 아침 보고] $label (새벽 정리 없이 폰에서 만든 보고)",
-                r.pending.takeIf { it>0 }?.let { "어제 통화 ${it}건은 아직 글자로 바꾸는 중이에요" },
-                r.failed.takeIf { it>0 }?.let { "어제 ${FAILED_WORDS}가 ${it}건 있어요" },"오늘 챙길 일 ${r.todayChecks}개",r.weather.ifEmpty { null })
+            // 1절: no report from the night's tidy: from what the phone has, the to-dos and (v6.6) yesterday's calls in a text of its own.
+            val head=listOfNotNull("[이음 아침 보고] $label (새벽 정리 없이 폰에서 만든 보고)","오늘 챙길 일 ${r.todayChecks}개",r.weather.ifEmpty { null })
             val items=numbered(r.today.take(TODAY_TEXT_ITEMS)).ifEmpty { listOf("새로 챙길 일 없음") }
             val more=(r.today.size-TODAY_TEXT_ITEMS).coerceAtLeast(0)
-            return Composed(null,Message.Text(fit(head,items,more=more).first,TASKS_LINK),emptyList(),list=cards,web=web)
+            val today=Message.Text(fit(head,items,more=more).first,TASKS_LINK)
+            val (yesterday,lines)=yesterdayText(r) ?: return Composed(null,today,emptyList(),list=cards,web=web)
+            return Composed(null,today,listOf(today,yesterday),list=cards,web=web,yesterday=yesterday,yesterdayLines=lines)
         }
         val feed=if(!picture) null else runCatching { render(report,appContext) }.onFailure { Log.w(TAG,"report not drawn: ${it.javaClass.simpleName}") }.getOrNull()
             ?.takeIf { it.size<=MAX_PNG }
             ?.let { Message.Feed(it,"[이음 아침 보고] $label",headLine(r)+"\n"+countsLine(r),callsLink(r.day)) }
         return Composed(feed,todayText(r,label),fallback(r,label),chat(r,label),cards,web)
+    }
+    /** v6.6: yesterday's calls as the phone knows them at 06:00: how many are done, how many still wait and for what, then the newest
+     * ones that fit ("외 n건" for the rest). With how many lines went in; null on a day without calls. */
+    private fun yesterdayText(r:Report):Pair<Message.Text,Int>? {
+        if(r.calls<=0 && r.pending<=0 && r.failed<=0 && r.yesterday.isEmpty()) return null
+        val head=listOf("[어제 정리] 새벽 정리 없이 폰에서 만든 보고")+
+            listOfNotNull(r.calls.takeIf { it>0 }?.let { "어제 통화 ${it}건을 정리했어요" })+
+            pendingWords(r).map { (n,words) -> "어제 통화 ${n}건은 $words" }+
+            listOfNotNull(r.failed.takeIf { it>0 }?.let { "어제 ${FAILED_WORDS}가 ${it}건 있어요" })
+        val (text,used)=fit(head,numbered(r.yesterday),more=(r.calls-r.yesterday.size).coerceAtLeast(0))
+        return Message.Text(text,callsLink(r.day)) to used
     }
     // ---- v3.7 (user 11/12): the whole report as texts, read inside KakaoTalk ----
     private class Block(val title:String,val items:List<String>)
@@ -628,7 +662,8 @@ object KakaoReport {
         val gen=report.optLong("generatedMs",0).takeIf { it>0 && source==SOURCE_ROUTINE }
         val cov=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { (coverageOf ?: ::storeCoverage)(app,reportDay.minusDays(1),gen) }.getOrNull() }
         val sent=if(cov==null) report else JSONObject(report.toString()).apply {
-            put("head",(optJSONObject("head")?.let { JSONObject(it.toString()) } ?: JSONObject()).put("pendingCalls",cov.pending).put("failedCalls",cov.failed)) }
+            put("head",(optJSONObject("head")?.let { JSONObject(it.toString()) } ?: JSONObject()).put("pendingCalls",cov.pending)
+                .put("untranscribedCalls",cov.untranscribed).put("failedCalls",cov.failed)) }
         // v3.7 (user 11/12): texts read inside KakaoTalk; the picture only when the PICTURE setting asks for it.
         // r18 (user 11/13): the to-dos as list bubbles when there are two or more (also the phone's 06:00 report); the texts
         // when there are fewer, or when the list does not go. The user's own template only with the web view (its buttons are fixed).
@@ -642,7 +677,9 @@ object KakaoReport {
         val useList=made.list.isNotEmpty() && (source==SOURCE_PHONE || !picture)
         val out=if(useList) {
             val cards=withThumbnails(app,s,sender,made.list)
-            deliverList(sender,cards,if(source==SOURCE_PHONE) listOfNotNull(made.todayText) else made.chat)
+            // v6.6: the phone's report goes on with yesterday's calls in a text after the bubbles; both as texts when the bubbles do not go.
+            if(source==SOURCE_PHONE) deliverList(sender,cards,made.fallback.ifEmpty { listOfNotNull(made.todayText) },listOfNotNull(made.yesterday))
+            else deliverList(sender,cards,made.chat)
         } else deliver(sender,composed)
         val now=clock()
         fun noteStyle(o:JSONObject) {
@@ -665,8 +702,10 @@ object KakaoReport {
         save(app) { o ->
             noteStyle(o)
             if(out.sent>0) o.put(PipelineSettingsKeys.REPORT_DAY,day).put(PipelineSettingsKeys.REPORT_SOURCE,source)
-            // The heartbeat's report.coverage (DESIGN_V7 3.3): the phone's own count; the phone's 06:00 report lists no call of yesterday.
-            if(out.sent>0 && cov!=null) ReportCoverage.note(o,reportDay,cov,if(source==SOURCE_PHONE) 0 else cov.analyzed,source,now)
+            // The heartbeat's report.coverage (DESIGN_V7 3.3): the phone's own count; of the phone's 06:00 report the lines that really
+            // went out (v6.6), so a morning whose text did not go, or that told 3 of 27, does not read as a whole one.
+            val told=out.went.any(::tellsPending)
+            if(out.sent>0 && cov!=null) ReportCoverage.note(o,reportDay,cov,if(source!=SOURCE_PHONE) cov.analyzed else if(made.yesterday?.let { it in out.went }==true) made.yesterdayLines else 0,source,now,told)
             if(out.plainRetried>0) o.put(PLAIN_RETRIED,o.optLong(PLAIN_RETRIED,0)+out.plainRetried)
             if(out.sent>0) o.put(LAST_TEXTS,out.sent)
             if(out.error==null) {
@@ -686,7 +725,9 @@ object KakaoReport {
         val plainRetried:Int=0,
         /** r18: what went ("list", "text" or "picture"), list bubbles that went, 1 when the list did not go and the texts went
          * in its place, and whether a bubble went with [웹으로 보기]. */
-        val style:String=STYLE_TEXT,val cards:Int=0,val listFallback:Int=0,val web:Boolean=false)
+        val style:String=STYLE_TEXT,val cards:Int=0,val listFallback:Int=0,val web:Boolean=false,
+        /** v6.6: the messages that went, as they were composed. */
+        val went:List<Message> =emptyList())
     const val STYLE_LIST="list";const val STYLE_TEXT="text";const val STYLE_PICTURE="picture"
     /** Settings keys for the heartbeat (`kakao.style`, `kakao.cards`, `kakao.listFallback`, `kakao.web`, `kakao.tags`) and the
      * thumbnails uploaded to Kakao ({tag:{url,atMs}}, a JSON text). */
@@ -726,8 +767,10 @@ object KakaoReport {
 
     /** r18: the list bubbles. The first: when Kakao does not take it (not a token error), once more without [웹으로 보기] if it
      * had one, and when it still does not go, the texts ([chat]) in its place (nothing of the list went, so nothing goes twice).
-     * After the first went: the second, and once more (without the web button if it had one); then it stays an error. */
-    internal suspend fun deliverList(sender:Sender,cards:List<Message.ListCard>,chat:List<Message.Text>):Outcome {
+     * After the first went: the second, and once more (without the web button if it had one); then it stays an error.
+     * v6.6: [after] (the phone's text of yesterday's calls) goes after the bubbles, also when the second did not go; not after a
+     * token error. When the texts go instead, [chat] already holds it. */
+    internal suspend fun deliverList(sender:Sender,cards:List<Message.ListCard>,chat:List<Message.Text>,after:List<Message.Text> =emptyList()):Outcome {
         var web=false
         suspend fun once(m:Message.ListCard):String? =
             runCatching { sender.send(m,null) }.getOrElse { if(it is kotlinx.coroutines.CancellationException) throw it;(it as? Failure)?.code ?: "SEND_"+it.javaClass.simpleName }?.let(::code)
@@ -752,14 +795,22 @@ object KakaoReport {
             pause(GAP_MS)
             return deliver(sender,Composed(null,null,chat)).copy(style=STYLE_TEXT,listFallback=1)
         }
-        var sent=1
+        val went=mutableListOf<Message>(cards[0])
         var error:String?=null
         for(c in cards.drop(1)) {
             pause(GAP_MS)
             val e=card(c,retry=true)
-            if(e==null) sent++ else { error=e;break }
+            if(e==null) went+=c else { error=e;break }
         }
-        return Outcome(sent,error,style=STYLE_LIST,cards=sent,web=web)
+        val bubbles=went.size;var plain=0
+        if(after.isNotEmpty() && error?.startsWith(TOKEN_PREFIX)!=true) {
+            pause(GAP_MS)
+            val t=deliver(sender,Composed(null,null,after))
+            went+=t.went;plain=t.plainRetried
+            // A dead token is the error to keep: it takes the link down.
+            if(error==null || t.error?.startsWith(TOKEN_PREFIX)==true) error=t.error ?: error
+        }
+        return Outcome(went.size,error,plain,STYLE_LIST,bubbles,web=web,went=went)
     }
     /** Settings keys (heartbeat `kakao.plainRetried`, `kakao.texts`): how often a text without a link had to be tried again
      * with the app's link (Kakao may not take a text that leads nowhere), and how many messages the last report was. */
@@ -767,17 +818,17 @@ object KakaoReport {
     /** The feed, then after a pause the text; when the picture or the feed fails, the text fallback, each text tried twice.
      * A token error stops at once (nothing else would go either). */
     internal suspend fun deliver(sender:Sender,c:Composed):Outcome {
-        var sent=0;var plain=0
+        val went=mutableListOf<Message>();var plain=0
         suspend fun once(m:Message,url:String?):String? =
             runCatching { sender.send(m,url) }.getOrElse { (it as? Failure)?.code ?: "SEND_"+it.javaClass.simpleName }?.let(::code)
         /** One text, and once more after a pause when it failed (not for a token error). */
         suspend fun twice(m:Message):String? {
-            val e=once(m,null) ?: run { sent++;return null }
+            val e=once(m,null) ?: run { went+=m;return null }
             if(e.startsWith(TOKEN_PREFIX)) return e
             pause(GAP_MS)
             // v3.7: a text without a link that did not go is tried again as before, with the app's link and button.
             val again=if(m is Message.Text && m.link==NO_LINK) { plain++;m.copy(link=TASKS_LINK) } else m
-            return once(again,null) ?: run { sent++;null }
+            return once(again,null) ?: run { went+=m;null }
         }
         suspend fun texts(list:List<Message.Text>):String? {
             var first:String?=null
@@ -796,24 +847,24 @@ object KakaoReport {
                 { e -> null to ((e as? Failure)?.code?.let(::code) ?: "UPLOAD_"+e.javaClass.simpleName) })
             val error=upload.second ?: once(feed,upload.first)
             if(error==null) {
-                sent++
-                val t=c.todayText ?: return Outcome(sent,null,plain,STYLE_PICTURE)
+                went+=feed
+                val t=c.todayText ?: return Outcome(went.size,null,plain,STYLE_PICTURE,went=went)
                 pause(GAP_MS)
                 val e=twice(t)
-                return Outcome(sent,e,plain,STYLE_PICTURE)
+                return Outcome(went.size,e,plain,STYLE_PICTURE,went=went)
             }
             if(error.startsWith(TOKEN_PREFIX)) return Outcome(0,error,plain)
             Log.w(TAG,"feed not sent ($error): text fallback")
             val list=c.fallback.ifEmpty { listOfNotNull(c.todayText) }
             if(list.isEmpty()) return Outcome(0,error,plain)
             val e=texts(list)
-            return Outcome(sent,e,plain)
+            return Outcome(went.size,e,plain,went=went)
         }
         // No picture (the phone's own report, or a drawing that failed): the texts.
         val list=c.fallback.ifEmpty { listOfNotNull(c.todayText) }
         if(list.isEmpty()) return Outcome(0,NO_REPORT,plain)
         val e=texts(list)
-        return Outcome(sent,e,plain)
+        return Outcome(went.size,e,plain,went=went)
     }
 
     /** Settings [지금 보내 보기]: today's report if fetched, else the phone fallback, as a test send (once a day by

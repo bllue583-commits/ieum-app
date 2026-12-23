@@ -80,7 +80,10 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         fun look(inCall:Boolean=false):JSONObject? { var t=0L;return store { AutoClose.mentionMs(it,now,{ inCall },{ t++ }) } }
         val id=call("가나건재","인사만 나눔",task("create","창호 도면 송부")).single().itemId;assertNull("nothing to look through",look())
         now+=20*day;val before=StatusLights.dbFile(context).readBytes();val m=look()!!
-        assertEquals(1,m.getInt("n"));assertTrue(m.toString(),m.getLong("p50")>0 && m.getLong("max")>=m.getLong("p50"));assertNull(look(inCall=true))
+        // A clock that jumps past the limit: the time runs out, and that is told.
+        fun slow(step:Long)=store { var t=0L;AutoClose.mentionMs(it,now,{ false },{ t+=step;t }) }!!
+        slow(AutoClose.MAX_MS+1).let { assertEquals(0,it.getInt("n"));assertEquals(1,it.getInt("cut"));assertTrue(it.isNull("p50")) }
+        assertEquals(1,m.getInt("n"));assertEquals(0,m.getInt("cut"));assertTrue(m.toString(),m.getLong("p50")>0 && m.getLong("max")>=m.getLong("p50"));assertNull(look(inCall=true))
         assertEquals(listOf(id),shown());assertArrayEquals(before,StatusLights.dbFile(context).readBytes())
         fun plan()=store { AutoClose.count(it,now,{ false },{ 0L }) }!!.getJSONObject("plan").getJSONObject("talk1")
         assertEquals(1,plan().getInt("r2"));sql { it.execute("UPDATE workflow_items SET revision=revision+1 WHERE id=?",id) };plan().let { assertEquals("changed by the user",1,it.getInt("user"));assertEquals(1,it.getInt("left")) }
@@ -238,7 +241,7 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     /** Only with guard60: from the 8th day past its date an item is no longer "important". */
     @Test fun longPastItsDateIsNotImportant() {
         val today=java.time.LocalDate.parse("2026-12-23")
-        fun tag(due:String,demote:Boolean)=kr.callbrief.pipeline.report.ReportFetch.tag(OpenItem("i","견적 회신",due,"open",1,"",null,null,now),today,false,demote)
+        fun tag(due:String,demote:Boolean)=kr.callbrief.pipeline.report.ReportFetch.tag(OpenItem("i","견적 회신",due,"open",1,"",null,null,now),today,demote)
         assertEquals("important",tag("2026-12-16",true));assertEquals("request",tag("2026-12-15",true));assertEquals("important",tag("2026-12-15",false));assertEquals("important",tag("2026-12-23",true))
         switch("""{"tasks":{"autoClose":"on","rules":["guard60"]}}""");assertTrue(AutoHide.demotes(context));assertTrue(store { it.tidyState(true,now) }.getBoolean("demotePast"))
     }

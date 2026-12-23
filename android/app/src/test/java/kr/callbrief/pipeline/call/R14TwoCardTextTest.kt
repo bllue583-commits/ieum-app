@@ -10,9 +10,9 @@ import org.robolectric.annotation.Config
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-/** v3.4 r14-2 (DESIGN_V4 4.2-3): the card's words for three seconds. The first line is picked in a fixed order (due or past >
- * "확인 필요" > the last call's summary within 14 days > work under way > the thin line), within a rank by the earlier due date
- * and then the latest request; two lines of about 18 letters cut at a space, never an ellipsis; phone numbers out, amounts in.
+/** v3.4 r14-2 (DESIGN_V4 4.2-3): the card's words for three seconds. The first line is picked in a fixed order (due from yesterday to 7 days ahead >
+ * "확인 필요" > the last call's summary within 14 days > work under way > the thin line), those due soon by the earlier date, the rest by the
+ * latest request; two lines of about 18 letters cut at a space, never an ellipsis; phone numbers out, amounts in.
  * The notice and the strip say the same in the same order. Generated cards only; "now" is a Wednesday noon in KST. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
@@ -31,12 +31,35 @@ class R14TwoCardTextTest {
     private fun of(c:ContactCard)=Content.of(c,now)
 
     // ---- the eight fixed cases of the first line ----
-    @Test fun aPastDueItemComesFirst() {
-        val c=of(card(listOf(task("a","도면 받기",check="unsure"),task("b","견적서 보내기",due=midnight(-2)))))
+    @Test fun anItemDueYesterdayComesFirst() {
+        val c=of(card(listOf(task("a","도면 받기",check="unsure"),task("b","견적서 보내기",due=midnight(-1)))))
         // v3.5 r15-0 (user 11/6): no deadline words on the card; the day it was asked for instead.
         assertEquals("견적서 보내기, 어제 요청",c.first);assertEquals(Content.RANK_DUE,c.rank);assertFalse(c.firstUnsure)
         assertFalse(c.first.contains("지났") || c.first.contains("까지"))
     }
+    /** v6.7: an item due before yesterday, or one that looks finished, is named last and never on the first line. */
+    @Test fun anOldDueItemAndAFinishedLookingOneNeverLead() {
+        val old=task("a","옛 견적서",due=midnight(-2));val done=task("b","끝난 듯한 일",due=midnight(1)).copy(status="needs_confirmation")
+        val summary=of(card(listOf(old,done)))
+        assertEquals(Content.RANK_SUMMARY,summary.rank);assertEquals("옛 견적서",summary.task);assertEquals(1,summary.moreTasks);assertNull("nor on the locked screen",summary.publicTask)
+        val issue=of(card(listOf(old,done),summaryAt=null,issues=listOf(ContactCard.IssueLine("2층 골조 공사","진행 중"))))
+        assertEquals("2층 골조 공사, 진행 중",issue.first)
+        assertEquals(Content.RANK_THIN,of(card(listOf(old,done),summaryAt=null)).rank)
+        // The whole order: due soon, to check, no date or a later one, past, finished; the latest request first within a place.
+        val all=listOf(done,old,task("c","더 옛 기한, 새 요청",requested=now-60_000,due=midnight(-9)),task("d","먼 일",due=midnight(8)),task("e","날짜 없는 일",requested=now-3*day),
+            task("f","숫자 확인",check="unsure"),task("g","이레 뒤",due=midnight(7)),task("h","어제까지",due=midnight(-1)))
+        assertEquals(listOf("h","g","f","d","e","c","a","b"),Content.ordered(all,now).map { it.id })
+        // A doubtful number stays a check item however old its date.
+        assertEquals("f",Content.ordered(listOf(task("e","날짜 없는 일"),task("f","숫자 확인",due=midnight(-9),check="unsure")),now).first().id)
+    }
+    /** v6.7: counted, how often an item more than 8 days past its day is what the caller's card says first. */
+    @Test fun anItemLongPastDueOnTheFirstLineIsMarkedForTheCount() {
+        assertTrue(of(card(listOf(task("a","도면 받기",due=midnight(-9),check="unsure")))).staleFirst)
+        assertFalse(of(card(listOf(task("a","도면 받기",due=midnight(-8),check="unsure")))).staleFirst)
+        assertFalse("not first",of(card(listOf(task("a","도면 받기",due=midnight(-9)),task("b","견적서 보내기",due=midnight(1))))).staleFirst)
+        assertFalse("no day",of(card(listOf(task("a","도면 받기",check="unsure")))).staleFirst)
+    }
+
     @Test fun anItemDueWithinSevenDaysBeatsACheckAndTheSummary() {
         val c=of(card(listOf(task("a","도면 받기",check="unsure"),task("b","견적서 보내기",due=midnight(2)))))
         assertEquals("견적서 보내기, 어제 요청",c.first);assertEquals(Content.RANK_DUE,c.rank)
@@ -91,12 +114,12 @@ class R14TwoCardTextTest {
         assertTrue(c.first,c.first.contains("50만원") && c.first.contains("요청"))
         assertFalse(c.noticeLines().joinToString().contains("3333"))
     }
-    @Test fun theSecondLineSaysWhoTheCompanyAndHowLongAgo() {
-        assertEquals("김민수 대표, 탄탄이엔씨, 3일 전",of(card()).who)
+    @Test fun theSecondLineSaysWhoAndTheCompany() {
+        assertEquals("김민수 대표, 탄탄이엔씨",of(card()).who)
     }
     @Test fun theNoticeAndTheStripFollowTheCardsOrder() {
         val c=of(card(listOf(task("a","견적서 보내기",due=midnight(2)),task("b","도면 받기"),task("c","단가표 받기")),issues=listOf(ContactCard.IssueLine("골조","진행"))))
-        assertEquals(listOf("견적서 보내기, 어제 요청","탄탄이엔씨, 3일 전","체크할 일: 도면 받기 외 1개","진행 중인 일: 골조, 진행"),c.noticeLines())
+        assertEquals(listOf("견적서 보내기, 어제 요청","탄탄이엔씨","체크할 일: 도면 받기 외 1개","진행 중인 일: 골조, 진행"),c.noticeLines())
         assertEquals("김민수 대표, 견적서 보내기, 어제 요청",c.strip())
         assertTrue(c.strip().length<=c.name.length+2+Content.STRIP_CHARS)
         val summary=of(card())
@@ -111,7 +134,8 @@ class R14TwoCardTextTest {
         assertEquals("메일에서 끝난 것으로 보여요",Content.statusWords(mailed,now))
         assertEquals("문자에서 내용이 바뀐 것 같아요",Content.noteWords("11/4 문자: 내용이 바뀐 것 같아요, 견적서 다시 보내기"))
         assertNull(Content.noteWords("아무 형식 없는 메모"))
-        assertEquals("끝났는지 확인",Content.statusWords(mailed.copy(status="needs_confirmation"),now))
+        assertEquals("메일에서 끝난 것으로 보여요",Content.statusWords(mailed.copy(status="needs_confirmation"),now))
+        assertEquals("v6.7: the card does not ask","3일 전 요청",Content.statusWords(mailed.copy(status="needs_confirmation",aiNote=null),now))
         // A note that marks the item "확인 필요" (a confusable number) is not a status: the request day then.
         assertEquals("3일 전 요청",Content.statusWords(mailed.copy(tentative=true,checkReason=ContactCard.CHECK_CONFUSABLE),now))
         // Whatever the due date, no "까지" or "지났어요" anywhere on the card.

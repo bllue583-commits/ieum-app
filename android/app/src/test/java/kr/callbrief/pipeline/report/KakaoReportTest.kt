@@ -7,7 +7,10 @@ import kr.callbrief.ProtectedTextHostTestBase
 import kr.callbrief.SecureSettings
 import kr.callbrief.ShadowTextAtomicFile
 import kr.callbrief.ShadowTextKeys
+import kr.callbrief.pipeline.CallRecord
 import kr.callbrief.pipeline.CallRecordStore
+import kr.callbrief.pipeline.ClaudeCallAnalysis
+import kr.callbrief.pipeline.ClaudeCallAnalyzerTest
 import kr.callbrief.pipeline.OpenItem
 import kr.callbrief.pipeline.PhoneStatus
 import kr.callbrief.pipeline.PipelineSettingsKeys
@@ -371,9 +374,13 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             OpenItem("b","확인할 일","","needs_confirmation",1,"","김과장",null,at530-3*86_400_000L),
             OpenItem("c","오늘 일","","open",1,"",null,"업체C",at530-minute))
         val today=ReportFetch.phoneReport(day,open).getJSONArray("today")
-        assertEquals(listOf("확인할 일","오늘 일","오래된 일"),(0 until today.length()).map { today.getJSONObject(it).getString("what") })
-        assertEquals("확인 필요",today.getJSONObject(0).getString("status"));assertEquals("김과장",today.getJSONObject(0).getString("who"))
-        assertEquals("5일 전 요청",today.getJSONObject(2).getString("since"))
+        assertEquals(listOf("오늘 일","오래된 일","확인할 일"),(0 until today.length()).map { today.getJSONObject(it).getString("what") })
+        // v6.7: the one that looks finished comes last, with no words asking about it.
+        assertEquals("",today.getJSONObject(2).getString("status"));assertEquals("optional",today.getJSONObject(2).getString("tag"));assertEquals("김과장",today.getJSONObject(2).getString("who"))
+        assertEquals("5일 전 요청",today.getJSONObject(1).getString("since"))
+        val doubt=ReportFetch.phoneReport(day,listOf(open[0].copy(tentative=true))).getJSONArray("today").getJSONObject(0)
+        assertEquals("확인 필요",doubt.getString("status"));assertEquals("confirm",doubt.getString("tag"))
+        assertEquals("optional even when due","optional",ReportFetch.tag(open[1].copy(due="2026-11-07"),day))
     }
 
     // ---- heartbeat ----
@@ -387,7 +394,8 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertFalse(Regex("[가-힣]").containsMatchIn(o.getJSONObject("kakao").toString()+r.toString()))
     }
     // ---- v3.7 r17-2 (DESIGN_V7 3.2 M3, M4): what the report leaves out, and the calls summed up late ----
-    private fun withV8(r:JSONObject,pending:Int,late:List<JSONObject> =emptyList())=r.apply { getJSONObject("head").put("pendingCalls",pending);put("late",JSONArray(late)) }
+    private fun withV8(r:JSONObject,pending:Int,late:List<JSONObject> =emptyList(),texting:Int=pending)=r.apply {
+        getJSONObject("head").put("pendingCalls",pending).put("untranscribedCalls",texting);put("late",JSONArray(late)) }
     @Test fun theFirstLineSaysHowManyStillWait() {
         val c=KakaoReport.compose(withV8(report((1..3).map { y("업체$it","자재 입고") },calls=14),9))
         assertFits(c)
@@ -398,9 +406,17 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals(KakaoReport.Kind.HEAD,drawn[1].kind);assertEquals("어제 통화 14건을 정리했어요. 9건은 아직 글자로 바꾸는 중이에요",drawn[1].text)
         // A v7 report (no pendingCalls, no late) reads as nothing waiting.
         assertEquals(0,KakaoReport.read(one,false).pending);assertTrue(KakaoReport.read(one,false).late.isEmpty())
-        // The phone's own 06:00 report says it too.
-        val phone=ReportFetch.phoneReport(day,emptyList()).apply { getJSONObject("head").put("pendingCalls",2) }
-        assertTrue(KakaoReport.compose(phone,phoneFallback=true).todayText!!.text.contains("어제 통화 2건은 아직 글자로 바꾸는 중이에요"))
+        // v6.6: the calls that have their text and wait for the analysis are told apart; not known which: the words true of both.
+        fun line(pending:Int,texting:Int)=KakaoReport.headLine(KakaoReport.read(withV8(report(calls=14),pending,texting=texting),false))
+        assertEquals("어제 통화 14건을 정리했어요. 4건은 아직 글자로 바꾸는 중이에요. 5건은 아직 정리하지 못했어요",line(9,4))
+        assertEquals("어제 통화 14건을 정리했어요. 9건은 아직 정리하지 못했어요",line(9,0))
+        val unknown=report(calls=14).apply { getJSONObject("head").put("pendingCalls",9) }
+        assertEquals("어제 통화 14건을 정리했어요. 9건은 아직 정리하지 못했어요",KakaoReport.headLine(KakaoReport.read(unknown,false)))
+        assertFalse(KakaoReport.webData(unknown,false).getJSONObject("head").has("untranscribedCalls"))
+        assertEquals(4,KakaoReport.webData(withV8(report(calls=14),9,texting=4),false).getJSONObject("head").getInt("untranscribedCalls"))
+        // The phone's own 06:00 report says it too, in the text of yesterday's calls.
+        val phone=withV8(ReportFetch.phoneReport(day,emptyList()),2)
+        assertTrue(KakaoReport.compose(phone,phoneFallback=true).yesterday!!.text.contains("어제 통화 2건은 아직 글자로 바꾸는 중이에요"))
     }
     @Test fun lateCallsAreTheLastBlock() {
         val late=(1..7).map { y("업체$it 담당자","도면 회신 받음, 다음 주 시공") }
@@ -423,7 +439,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
     }
     @Test fun theSendCountsAgainAndKeepsTheCoverage() = runBlocking {
         var asked:Pair<LocalDate,Long?>?=null
-        KakaoReport.coverageOf={ _,d,by -> asked=d to by;CallRecordStore.DayCoverage(calls=20,analyzed=11,pending=6,pendingMin=40) }
+        KakaoReport.coverageOf={ _,d,by -> asked=d to by;CallRecordStore.DayCoverage(calls=20,analyzed=11,pending=6,pendingMin=40,untranscribed=6) }
         assertNull(KakaoReport.send(app,withV8(report((1..3).map { y("업체$it","자재 입고") },calls=11),9),KakaoReport.SOURCE_ROUTINE))
         assertEquals("yesterday, by the report's own time",LocalDate.of(2026,11,6) to (at530-40*minute),asked)
         val feed=fake.sent.first() as KakaoReport.Message.Feed
@@ -431,6 +447,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         val cov=ReportCoverage.snapshot(settings())!!
         assertEquals("2026-11-07",cov.getString("day"));assertEquals(20,cov.getInt("yesterdayCalls"));assertEquals(11,cov.getInt("inReport"))
         assertEquals(6,cov.getInt("pending"));assertEquals(at530,cov.getLong("atMs"));assertEquals("routine",cov.getString("source"))
+        assertTrue("v6.6: the message said so",cov.getBoolean("toldPending"))
         assertTrue(ReportCoverage.hasDay(settings(),day))
         assertFalse(Regex("[가-힣]").containsMatchIn(cov.toString()))
     }
@@ -441,7 +458,11 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         val o=JSONObject();ReportCoverage.note(o,day,CallRecordStore.DayCoverage(5,7,9,1),7,"phone",42)
         val c=ReportCoverage.snapshot(o)!!
         assertEquals("never more than the base",5,c.getInt("inReport"));assertEquals(5,c.getInt("pending"));assertEquals("phone",c.getString("source"))
-        assertEquals(listOf("day","yesterdayCalls","inReport","pending","failed","atMs","source"),c.keys().asSequence().toList())
+        assertEquals(listOf("day","yesterdayCalls","inReport","pending","failed","atMs","source","toldPending"),c.keys().asSequence().toList())
+        assertFalse("not said unless told so",c.getBoolean("toldPending"))
+        ReportCoverage.note(o,day,CallRecordStore.DayCoverage(5,5,0,0),5,"routine",42,told=true);assertFalse("nothing waited",ReportCoverage.snapshot(o)!!.getBoolean("toldPending"))
+        assertFalse("a count from before v6.6 has no answer",ReportCoverage.snapshot(JSONObject().put(PipelineSettingsKeys.REPORT_COVERAGE,
+            JSONObject().put("day","2026-11-07").toString()))!!.has("toldPending"))
         c.put("day","x");assertEquals("a new object each call","2026-11-07",ReportCoverage.snapshot(o)!!.getString("day"))
     }
     @Test fun sdkCodesAndLinks() {
@@ -749,13 +770,85 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             OpenItem("d","다음 주 일","2026-11-20","open",1,"",null,"업체D",at530-2*minute))
         val r=ReportFetch.phoneReport(day,open)
         val tags=(0 until r.getJSONArray("today").length()).associate { r.getJSONArray("today").getJSONObject(it).let { t -> t.getString("what") to t.getString("tag") } }
-        assertEquals(mapOf("오늘 마감 서류" to "important","확인할 일" to "confirm","보통 일" to "request","다음 주 일" to "request"),tags)
+        assertEquals(mapOf("오늘 마감 서류" to "important","확인할 일" to "optional","보통 일" to "request","다음 주 일" to "request"),tags)
         val many=ReportFetch.phoneReport(day,(1..14).map { OpenItem("i$it","서류 $it","","open",1,"",null,"업체$it",at530-it*minute) })
-        assertEquals(10,many.getJSONArray("today").length());assertEquals(14,many.getJSONObject("head").getInt("todayChecks"))
+        assertEquals(10,many.getJSONArray("today").length());assertEquals("v6.6: the lines it carries",10,many.getJSONObject("head").getInt("todayChecks"))
         val sender=listOn(ListSender())
         assertNull(KakaoReport.send(app,r,KakaoReport.SOURCE_PHONE))
         assertEquals(listOf(2,2),cards(sender.sent).map { it.items.size });assertEquals("important",cards(sender.sent)[0].items[0].tag)
         assertEquals("phone",settings().getString(PipelineSettingsKeys.REPORT_SOURCE))
+    }
+    // ---- v6.6: the morning the tidy did not come, from what the phone has ----
+    private val open4=(1..4).map { OpenItem("i$it","서류 $it 보내기","","open",1,"",null,"업체$it",at530-it*86_400_000L) }
+    private fun rec(i:Int,company:String?="업체$i",summary:String?="자재 $i 입고 일정을 정했다. 다음 주에 다시 통화한다.")=CallRecord("r$i","rec$i",at530-86_400_000L-i*minute,60_000,"010-2000-30$i","KEY$i","글",
+        CallRecordStore.ANALYZED,summary,company?.let { c -> ClaudeCallAnalysis.parse(ClaudeCallAnalyzerTest.analysis().put("counterpartCompany",c)) },emptyList(),null,at530,at530)
+    private fun covered(calls:Int,analyzed:Int,pending:Int,untranscribed:Int=0,failed:Int=0) {
+        KakaoReport.coverageOf={ _,_,_ -> CallRecordStore.DayCoverage(calls,analyzed,pending,pending,untranscribed,failed) } }
+    private fun texts(s:ListSender)=s.sent.filterIsInstance<KakaoReport.Message.Text>().map { it.text }
+    /** 12/1's shape: every call analysed, no tidy at dawn. */
+    @Test fun aDayAnalysedWithoutATidyIsToldAfterTheBubbles() = runBlocking {
+        covered(calls=27,analyzed=27,pending=0)
+        val sender=listOn(ListSender())
+        val r=ReportFetch.phoneReport(day,open4,(1..27).map { rec(it) })
+        assertEquals(27,r.getJSONObject("head").getInt("calls"));assertEquals(ReportFetch.PHONE_YESTERDAY,r.getJSONArray("yesterday").length())
+        assertNull(KakaoReport.send(app,r,KakaoReport.SOURCE_PHONE))
+        assertEquals("the bubbles first",listOf(true,true,false),sender.sent.map { it is KakaoReport.Message.ListCard })
+        val text=texts(sender).single();val lines=text.lines()
+        assertTrue(KakaoReport.length(text)<=KakaoReport.LIMIT)
+        assertEquals("[어제 정리] 새벽 정리 없이 폰에서 만든 보고",lines[0]);assertEquals("어제 통화 27건을 정리했어요",lines[1])
+        assertEquals("1. 업체1: 자재 1 입고 일정을 정했다.",lines[2])
+        val shown=lines.count { Regex("^\\d\\. ").containsMatchIn(it) }
+        assertTrue("three lines or more: $text",shown>=3);assertEquals("외 ${27-shown}건",lines.last())
+        assertEquals(KakaoReport.callsLink(day),(sender.sent.last() as KakaoReport.Message.Text).link)
+        val cov=ReportCoverage.snapshot(settings())!!
+        assertEquals("the lines that went, not the calls analysed",shown,cov.getInt("inReport"));assertEquals("phone",cov.getString("source"));assertFalse(cov.getBoolean("toldPending"))
+        assertEquals(2L,settings().getLong(KakaoReport.LAST_CARDS));assertEquals("list",settings().getString(KakaoReport.LAST_STYLE))
+    }
+    /** 12/16's shape: the texts are there, the analysis stopped. Counts only: nobody knows yet whether such a call is personal. */
+    @Test fun aDayWithoutAnalysisIsToldAsCountsOnly() = runBlocking {
+        covered(calls=21,analyzed=0,pending=20,untranscribed=3,failed=1)
+        val sender=listOn(ListSender())
+        assertNull(KakaoReport.send(app,ReportFetch.phoneReport(day,open4),KakaoReport.SOURCE_PHONE))
+        assertEquals("11/7(토) 챙길 일 4개 · 어제 못 정리한 통화 21건",cards(sender.sent)[0].header)
+        assertEquals("[어제 정리] 새벽 정리 없이 폰에서 만든 보고\n어제 통화 3건은 아직 글자로 바꾸는 중이에요\n어제 통화 17건은 아직 정리하지 못했어요\n어제 글자로 못 바꾼 통화가 1건 있어요",texts(sender).single())
+        val cov=ReportCoverage.snapshot(settings())!!
+        assertEquals(0,cov.getInt("inReport"));assertTrue(cov.getBoolean("toldPending"))
+    }
+    @Test fun thePhonesTextsGoTogetherWhenTheListDoesNot() = runBlocking {
+        covered(calls=3,analyzed=2,pending=1)
+        val sender=listOn(ListSender(failCard={ _,_ -> "SEND_API_IllegalParams" }))
+        assertNull(KakaoReport.send(app,ReportFetch.phoneReport(day,open4,listOf(rec(1),rec(2))),KakaoReport.SOURCE_PHONE))
+        assertEquals("both, once each",listOf("[이음 아침 보고]","[어제 정리] 새벽"),texts(sender).map { it.take(10) })
+        assertEquals(1L,settings().getLong(KakaoReport.LIST_FALLBACK));assertEquals(2,ReportCoverage.snapshot(settings())!!.getInt("inReport"))
+        // One to-do: no list, both texts.
+        KakaoReport.clock={ at530+86_400_000L }
+        val few=listOn(ListSender())
+        assertNull(KakaoReport.send(app,ReportFetch.phoneReport(day.plusDays(1),open4.take(1),listOf(rec(1))),KakaoReport.SOURCE_PHONE))
+        assertEquals(2,texts(few).size);assertTrue(texts(few)[1].contains("1. 업체1: 자재 1"));assertTrue(texts(few)[1].contains("어제 통화 1건은 아직 정리하지 못했어요"))
+        // No call at all: only the to-dos.
+        KakaoReport.clock={ at530+2*86_400_000L };covered(0,0,0)
+        val none=listOn(ListSender())
+        assertNull(KakaoReport.send(app,ReportFetch.phoneReport(day.plusDays(2),open4.take(1)),KakaoReport.SOURCE_PHONE))
+        assertEquals(1,none.sent.size)
+    }
+    @Test fun theTextAfterTheBubblesGoesAlsoWhenTheSecondBubbleDidNot() = runBlocking {
+        covered(calls=2,analyzed=2,pending=0)
+        val sender=listOn(ListSender(failCard={ _,n -> if(n>=2) "SEND_API_Unknown" else null }))
+        assertEquals("still an error","SEND_API_Unknown",KakaoReport.send(app,ReportFetch.phoneReport(day,open4,listOf(rec(1),rec(2))),KakaoReport.SOURCE_PHONE))
+        assertEquals(1,cards(sender.sent).size);assertEquals(1,texts(sender).size);assertEquals("bubbles only",1L,settings().getLong(KakaoReport.LAST_CARDS))
+        // A dead token: nothing after it.
+        KakaoReport.clock={ at530+86_400_000L }
+        val dead=listOn(ListSender(failCard={ _,n -> if(n>=2) "TOKEN_INVALID" else null }))
+        assertEquals("TOKEN_INVALID",KakaoReport.send(app,ReportFetch.phoneReport(day.plusDays(1),open4,listOf(rec(1))),KakaoReport.SOURCE_PHONE))
+        assertTrue(texts(dead).isEmpty());assertEquals("no line went",0,ReportCoverage.snapshot(settings())!!.getInt("inReport"))
+    }
+    @Test fun whoOfAPhoneLineIsNeverANumberAndABlankSummaryIsLeftOut() {
+        val r=ReportFetch.phoneReport(day,emptyList(),listOf(rec(1,company=null),rec(2,summary=" "),rec(3)))
+        val y=r.getJSONArray("yesterday")
+        assertEquals(2,y.length());assertEquals("",y.getJSONObject(0).getString("who"));assertEquals("업체3",y.getJSONObject(1).getString("who"))
+        assertEquals("the count keeps it",3,r.getJSONObject("head").getInt("calls"));assertFalse(r.toString().contains("2000"))
+        val c=KakaoReport.compose(r,phoneFallback=true)
+        assertTrue(c.yesterday!!.text,c.yesterday!!.text.contains("1. 자재 1 입고"));assertEquals(2,c.yesterdayLines);assertTrue(c.yesterday!!.text.endsWith("외 1건"))
     }
     @Test fun thePictureSettingKeepsThePictureForTheTidysReport() = runBlocking {
         // PICTURE=true (setup): the picture and its text, as before; no list.
@@ -769,7 +862,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
     private val people=listOf("박하늘 과장","최서준 대리","이도윤 소장","정하린 부장","한지우 실장","오세린 대리","윤태오 과장","강민재 팀장","서유나 주임","임도현 기사")
     private val works=listOf("거푸집 반입 시간","배선 자재 견적서","수정 도면","레미콘 배합표","도장 샘플","조경 수목 목록","창호 제작 일정","방수 시험 성적서","타일 시공 범위","안전 교육 명단")
     /** A board as big as 11/22's (7 to call, 14 waiting, 5 days of the week, 20 issues), every word made up. */
-    private fun withBoard(r:JSONObject,calls:Int=7,waiting:Int=14,days:Int=5,issues:Int=20,changed:Int=5,done:Int=3)=r.apply {
+    private fun withBoard(r:JSONObject,calls:Int=7,waiting:Int=14,days:Int=5,issues:Int=20,changed:Int=5)=r.apply {
         put("calls",JSONArray((0 until calls).map { i -> JSONObject().put("who",people[i%10]).put("company",firms[i%10])
             .put("what","${works[(i+3)%10]} 다시 묻기, 회신 약속 확인").put("since","11/${(i%9)+10}") }))
         put("waiting",JSONArray((0 until waiting).map { i -> JSONObject().put("who",people[(i+2)%10]).put("company",firms[(i+5)%10])
@@ -778,15 +871,21 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             .put("items",JSONArray((0..d%3).map { k -> "${firms[(d+k)%10]} ${works[(d*3+k)%10]} 현장 반입" })) }))
         put("inProgress",JSONArray((0 until issues).map { i -> JSONObject().put("what","${(i%7)+2}층 ${works[i%10]} 협의")
             .put("status","${firms[(i+1)%10]} 회신 대기, 다음 주 결정 예정").put("days",(i*3)%25+1).apply { if(i==2) put("unsure",true) } }))
-        put("doneCheck",JSONArray((0 until done).map { i -> JSONObject().put("what","${works[(i+6)%10]} 제출").put("who",firms[i]) }))
         put("changed",JSONArray((0 until changed).map { i -> "${firms[(i+4)%10]} ${works[(i+1)%10]} 날짜가 11/${25+i%5}로 바뀜" }))
+    }
+    /** v6.7: the first morning after the update may still bring a v17 report with doneCheck[]: the rest is drawn as it is. */
+    @Test fun aReportWithTheOldDoneCheckIsDrawnWithoutIt() {
+        fun r():JSONObject=withBoard(tagged(8))
+        val old=r().put("doneCheck",JSONArray(listOf(JSONObject().put("what","안전 교육 일지 제출").put("who","본사"))))
+        assertEquals(KakaoReport.webData(r(),false).toString(),KakaoReport.webData(old,false).toString());assertEquals(MorningBoard.read(r(),day),MorningBoard.read(old,day))
+        assertEquals(KakaoReport.compose(r(),picture=false).let { c -> c.chat to c.list },KakaoReport.compose(old,picture=false).let { c -> c.chat to c.list })
     }
     @Test fun aV11ReportGivesTheSameWebDataAsBefore() {
         val d=KakaoReport.webData(tagged(8),false)
         assertEquals(setOf("v","day","label","phone","head","today","inProgress","check","yesterday","late").filter { d.has(it) }.toSet(),d.keys().asSequence().toSet())
         assertEquals("{\"what\":\"타설 일정 조정\"}",d.getJSONArray("inProgress").getJSONObject(0).toString())
         val b=MorningBoard.read(tagged(8),day)
-        assertTrue(b.calls.isEmpty() && b.waiting.isEmpty() && b.week.isEmpty() && b.doneCheck.isEmpty() && b.changed.isEmpty())
+        assertTrue(b.calls.isEmpty() && b.waiting.isEmpty() && b.week.isEmpty() && b.changed.isEmpty())
         assertEquals(0,KakaoReport.read(tagged(8),false).waiting)
     }
     @Test fun theBoardIsReadAndABrokenBlockIsDroppedAlone() {
@@ -847,7 +946,9 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals("the failed calls first","11/23(월) 챙길 일 10개 · 어제 글자로 못 바꾼 통화 2건",KakaoReport.firstHeader("11/23(월)",10,2,14))
         assertEquals("11/23(월) 챙길 일 10개",KakaoReport.firstHeader("11/23(월)",10,0,0))
         for(f in listOf(0,1,100)) for(w in listOf(0,1,20)) for(label in listOf("1/1(월)","12/31(목)"))
-            assertTrue(KakaoReport.length(KakaoReport.firstHeader(label,100,f,w))<=KakaoReport.HEADER_MAX)
+            for(p in listOf(0,1,100)) assertTrue(KakaoReport.length(KakaoReport.firstHeader(label,100,f,w,p))<=KakaoReport.HEADER_MAX)
+        // v6.6: calls still waiting come first, and the failed ones are among them.
+        assertEquals("11/23(월) 챙길 일 10개 · 어제 못 정리한 통화 9건",KakaoReport.firstHeader("11/23(월)",10,2,14,7))
         val c=KakaoReport.list(KakaoReport.read(withBoard(tagged(8)),false),"11/7(토)",0,null)
         assertEquals("11/7(토) 챙길 일 8개 · 기다리는 답 14건",c[0].header);assertEquals("11/7(토) 챙길 일 이어서 · 외 2개",c[1].header)
     }
@@ -876,10 +977,14 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
     }
     @Test fun aNullIsNoWordOnTheBoard() {
         val r=report().put("calls",JSONArray(listOf(JSONObject().put("who",JSONObject.NULL).put("company",JSONObject.NULL).put("what","견적 독촉").put("since",JSONObject.NULL))))
-            .put("doneCheck",JSONArray(listOf(JSONObject().put("what","서류").put("who",JSONObject.NULL))))
+            .put("check",JSONArray(listOf(JSONObject().put("what","서류").put("who",JSONObject.NULL))))
         val b=MorningBoard.read(r,day)
-        assertEquals("",b.calls[0].who);assertEquals("",b.calls[0].name);assertEquals("",b.calls[0].since);assertEquals("",b.doneCheck[0].who)
+        assertEquals("",b.calls[0].who);assertEquals("",b.calls[0].name);assertEquals("",b.calls[0].since);assertEquals("",b.check[0].who)
         assertFalse(KakaoReport.webData(r,false).toString().contains("null"))
+        val t=report().put("today",JSONArray(listOf(JSONObject().put("id","a").put("what","견적서").put("who",JSONObject.NULL).put("since",JSONObject.NULL).put("status",JSONObject.NULL))))
+            .put("yesterday",JSONArray(listOf(JSONObject().put("who",JSONObject.NULL).put("what","단가 이야기"))))
+        assertFalse(KakaoReport.webData(t,false).toString().contains("null"))
+        assertFalse(KakaoReport.compose(t,picture=false).chat.any { "null" in it.text })
     }
     @Test fun theWebCapComesFromTheConfigAndStaysInRange() = runBlocking {
         assertEquals(2000,KakaoReport.WEB_FRAGMENT_MAX);assertEquals(2000,KakaoReport.webMaxIn(null))

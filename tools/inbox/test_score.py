@@ -47,7 +47,8 @@ def beat(day, good=True, **over):
         "transcription": {"doneByLen48h": {"lt1m": 20, "m1to3": 20}, "window14": {"created": 300, "failed": 2 if good else 30}},
         "kakao": {"on": True, "sent": (day - dt.date(2026, 11, 1)).days if good else 3},
         "latency": {"p50Min": 2286, "p90Min": 7915, "day": {"p50Min": 90 if good else 2286, "p90Min": 600 if good else 7915}},
-        "report": {"day": day.isoformat(), "coverage": {"yesterdayCalls": 20, "inReport": 20 if good else 10}},
+        "report": {"day": day.isoformat(), "coverage": {"day": day.isoformat(), "yesterdayCalls": 20, "inReport": 19 if good else 0, "pending": 1,
+                                                              "failed": 0, "source": "routine", "toldPending": good}},
         "callCard": {"day": int(day.strftime("%Y%m%d")), "fgsRefused": 0,
                      "today": {"calls": 10, "drawn": 10 if good else 0, "shown": 10, "locked": 0, "ignored": 0, "off": 0,
                                "noPermission": 0 if good else 10},
@@ -69,7 +70,7 @@ def build(good: bool) -> str:
         for hour in range(7, 23):
             if good or hour % 2:
                 box.put("status/last-run-hourly.json",
-                        {"startedMs": ms(day, hour, 34), "cron": "CRON_TZ=Asia/Seoul 34 7-22 * * *"}, commit=True)
+                        {"startedMs": ms(day, hour, 34), "processed": 3 if good else 0, "skipped": 0 if good else 3, "cron": "CRON_TZ=Asia/Seoul 34 7-22 * * *"}, commit=True)
         box.put("status/last-run-tidy.json", {"startedMs": ms(day, 5, 5), "reportWritten": True})
     box.put("app/version.json", {"versionCode": 1060, "buildType": "release" if good else None,
                                  "seedIndependent": True if good else None})
@@ -93,10 +94,18 @@ class ScoreTest(unittest.TestCase):
         failed = {k: v["reason"] for k, v in report["items"].items() if not v["pass"]}
         self.assertEqual(failed, {})
         self.assertEqual(report["score"], 10)
+        # v6: what needs a person's hand is printed, not scored.
+        self.assertEqual(["4_commitments", "5_transcript", "10_use_and_satisfaction"], [k for k, v in report["items"].items() if v.get("reference")])
+        self.assertEqual(10, report["of"])
+        self.assertIn("| 5_transcript | 통과(참고) |", score.table(report))
 
     def test_bad_phone_fails_every_item(self):
         report = score.score(build(False), ASOF, self.card)
         self.assertEqual(report["score"], 0)
+        self.assertEqual(report["of"], 10)
+        self.assertEqual({"days": 14, "of": 14}, {k: report["items"]["11_silent_mornings"]["value"][k] for k in ("days", "of")})
+        self.assertEqual("14일(기준 0일)", report["items"]["12_untold_mornings"]["reason"])
+        self.assertGreater(report["items"]["13_overlapped_runs"]["value"]["runs"], 0)
         self.assertIn("정답지", report["items"]["4_commitments"]["reason"])
         self.assertEqual(report["items"]["3_call_card"]["value"]["reach"], 0.0)
 
@@ -182,7 +191,7 @@ class UseV4Test(unittest.TestCase):
     def test_the_card_says_v5(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(score.__file__)), "scorecard.json"), encoding="utf-8") as handle:
             card = json.load(handle)
-        self.assertEqual(5, card["version"])
+        self.assertEqual(6, card["version"])
         self.assertEqual(0.95, card["items"]["3_call_card"]["min_reach"])
         self.assertEqual(0.95, card["items"]["10_use_and_satisfaction"]["min_card_reach"])
         self.assertEqual(80, card["items"]["10_use_and_satisfaction"]["min_sus"])
@@ -261,6 +270,52 @@ class CardReachV5Test(unittest.TestCase):
         d = self.daily({"calls": 10, "drawn": 2, "fallback": 8, "ignored": 0, "off": 0})
         r = score.item_call_card(self.cfg3, self.window, ASOF, d)
         self.assertFalse(r["pass"]); self.assertEqual(0.2, r["value"]["reach"])
+
+
+class MorningV6Test(unittest.TestCase):
+    """채점표 v6(12/23): 요약 없는 아침 0, 못 한 건수를 안 말한 아침 0, 겹친 분석 실행 0."""
+    window = {"weekdays": 10, "min_pass_days": 9, "calendar_days": 14}
+
+    def daily(self, **over):
+        out = {}
+        for i in range(14, 0, -1):
+            day = ASOF - dt.timedelta(days=i)
+            out[day] = beat(day, True)
+            if i == 3:
+                out[day]["report"]["coverage"].update(over)
+        return out
+
+    def silent(self, **over):
+        return score.item_silent_mornings({"max_days": 0}, self.window, ASOF, self.daily(**over))
+
+    def untold(self, **over):
+        return score.item_untold_mornings({"max_days": 0}, self.window, ASOF, self.daily(**over))
+
+    def test_silent(self):
+        self.assertTrue(self.silent()["pass"])
+        self.assertEqual("1일(기준 0일)", self.silent(inReport=0)["reason"])
+        self.assertTrue(self.silent(inReport=0, pending=19, failed=1)["pass"], "nothing was analysed: counts only is all there is")
+        self.assertFalse(self.silent(source="none")["pass"], "analysed, KakaoTalk on, and nothing went")
+        r = self.silent(day="2026-12-01")
+        self.assertFalse(r["pass"])
+        self.assertEqual("관측 13/14일", r["reason"], "an older morning's count is not this one's")
+
+    def test_untold(self):
+        self.assertTrue(self.untold()["pass"])
+        self.assertFalse(self.untold(toldPending=False)["pass"])
+        self.assertTrue(self.untold(toldPending=False, pending=0)["pass"])
+        self.assertEqual("관측 13/14일", self.untold(toldPending=None)["reason"], "before v6.6")
+
+    def test_overlapped(self):
+        def runs(*extra):
+            return [{"startedMs": ms(ASOF - dt.timedelta(days=i), 9, 34), "processed": 0, "skipped": 0} for i in range(1, 15)] + list(extra)
+        def item(r):
+            return score.item_overlapped_runs({"max_runs": 0}, self.window, ASOF, r)
+        self.assertTrue(item(runs())["pass"], "an empty run is no overlap")
+        twice = {"startedMs": ms(ASOF - dt.timedelta(days=2), 9, 40), "processed": 0, "skipped": 4}
+        self.assertEqual(1, item(runs(twice, dict(twice)))["value"]["runs"], "one run, however often its report was committed")
+        self.assertTrue(item(runs(dict(twice, processed=2)))["pass"])
+        self.assertEqual("관측 13/14일", item(runs()[1:])["reason"])
 
 
 class SecurityReasonTest(unittest.TestCase):

@@ -57,7 +57,7 @@ class R15FourTest:ProtectedTextHostTestBase() {
 
     // ---- H2 ----
     private fun morning()=shadowOf(manager).allNotifications.filter { it.channelId==CallDigestWork.CHANNEL }
-    private val message=CallDigestText.Message("체크할 일 1개","지금 할 일: 견적서 보내기",listOf("지금 할 일: 견적서 보내기"))
+    private val message=CallDigestText.Message("견적서 보내기","어제 요청",listOf("견적서 보내기, 어제 요청"))
     @Test fun aKakaoDayWithTheUpdateOrLateLineStillRings() {
         KakaoReport.appKey={ "abc123" }
         SecureSettings(app).update { it.put(PipelineSettingsKeys.KAKAO_LINKED,true).put(PipelineSettingsKeys.KAKAO_LAST_SENT_MS,System.currentTimeMillis()) }

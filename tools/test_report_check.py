@@ -1,4 +1,4 @@
-import json, os, sys, tempfile, unittest
+import contextlib, io, json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 import report_check as rc
 
@@ -26,7 +26,6 @@ def board():
     r["waiting"] = [{"who": "박하늘 과장", "company": "가나건설", "what": "수정 도면", "since": "10/20", "days": 18},
                     {"who": "최서준 대리", "company": "다라전기", "what": "배선 자재 견적서", "since": "11/4", "days": 3}]
     r["week"] = [{"date": "2026-11-07", "items": ["3층 슬래브 타설", "철근 반입 오전"]}, {"date": "2026-11-10", "items": ["소방 검사"]}]
-    r["doneCheck"] = [{"what": "안전 교육 일지 제출", "who": "본사"}]
     r["changed"] = ["철근 반입 11/9로 바뀜", "새 일 2건"]
     return r
 
@@ -62,8 +61,30 @@ class ReportCheckTest(unittest.TestCase):
         self.assertEqual([], rc.check(board()))
         self.assertEqual([], rc.check(good()), "every v12 key is optional")
         r = board()
-        r.update(calls=[], waiting=[], week=[], doneCheck=[], changed=[])
+        r.update(calls=[], waiting=[], week=[], changed=[])
         self.assertEqual([], rc.check(r))
+
+    def test_v17_done_check_still_passes_for_one_version(self):
+        r = board()
+        r["doneCheck"] = [{"what": "안전 교육 일지 제출", "who": "본사"}]
+        self.assertEqual([], rc.check(r))
+
+    def test_stale_today_counts_lines_due_over_eight_days_ago(self):
+        r = {"day": "2026-11-07", "today": [{"id": i} for i in ("a", "b", "c", "d", "e")]}
+        state = {"tasks": [{"id": "a", "due": "2026-10-29"}, {"id": "b", "due": "2026-10-30"}, {"id": "c", "due": ""},
+                           {"id": "d", "due": "다음 주"}, {"id": "z", "due": "2026-01-01"}]}
+        self.assertEqual(1, rc.stale_today(r, state), "nine days ago counts, eight does not")
+        self.assertIsNone(rc.stale_today(r, None))
+        with tempfile.TemporaryDirectory() as d:
+            report, st = os.path.join(d, "2026-11-07.json"), os.path.join(d, "state.json")
+            with open(report, "w", encoding="utf-8") as f:
+                json.dump(good(), f)
+            with open(st, "w", encoding="utf-8") as f:
+                json.dump({"tasks": [{"id": good()["today"][0]["id"], "due": "2026-10-01"}]}, f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(0, rc.main([report, "--state", st]))
+            self.assertEqual("staleToday: 1", out.getvalue().strip().splitlines()[-1])
 
     def test_v12_limits(self):
         r = board()

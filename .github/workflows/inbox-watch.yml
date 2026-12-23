@@ -1,0 +1,155 @@
+# v6.6: watches the scheduled Claude routines from outside Claude. The watchdog runs inside those routines, so when they stop it
+# stops too; this runs on GitHub's own schedule. It opens (or comments on) one issue here and closes it when all is well again.
+#
+# GitHub runs schedules only from the default branch, so the copy on `main` is the one that works. The original and its test
+# (tools/inbox/test_inbox_watch.py) are on feature/lean-calls; both copies are the same file. It needs no other file.
+#
+# This log and the issue are public: only hours, true/false and HTTP status codes are ever written, never an answer's text.
+# The mailbox's own watchdog looks at this workflow's last run in turn (tools/inbox/watchdog.py, 26 hours).
+name: inbox-watch
+
+on:
+  schedule:
+    - cron: '40 21 * * *'          # 06:40 KST: also today's tidy and its report
+    - cron: '10 0,4,8,12 * * *'    # 09:10, 13:10, 17:10, 21:10 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: inbox-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Look at the routines' last runs
+        env:
+          INBOX: ${{ github.repository_owner }}/ieum-inbox
+          INBOX_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
+          ISSUE_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+          # One scheduled run fails on purpose for each new value, to see that the alarm reaches the owner's phone. 'off' for none.
+          FAIL_ONCE: ${{ vars.WATCH_FAIL_ONCE || 'v6.6' }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, re, sys, time, urllib.error, urllib.request
+
+          API = os.environ["GITHUB_API_URL"]
+          REPO, OWNER = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_OWNER"]
+          LABEL, TITLE = "inbox-watch", "이음 감시: 확인이 필요해요"
+          MORNING, DAY = "40 21 * * *", "10 0,4,8,12 * * *"
+          SLOTS = {MORNING: [(21, 40)], DAY: [(h, 10) for h in (0, 4, 8, 12)]}  # UTC
+          LATE_H = 3
+          KST = dt.timezone(dt.timedelta(hours=9))
+          PAUSE = float(os.environ.get("WATCH_PAUSE_S", "20"))
+
+          def call(method, path, token, body=None, raw=False):
+              """(status, parsed JSON or None). Never raises, never prints what came back. 0: no answer."""
+              req = urllib.request.Request(f"{API}/{path}", method=method, data=None if body is None else json.dumps(body).encode())
+              req.add_header("Authorization", f"Bearer {token}")
+              req.add_header("Accept", "application/vnd.github.raw+json" if raw else "application/vnd.github+json")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      status, text = r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, None
+              except Exception:
+                  return 0, None
+              try:
+                  return status, json.loads(text)
+              except ValueError:
+                  return status, None
+
+          def report(name):
+              """The two fields used of a routine's self-report, or the status it could not be read with."""
+              status = 0
+              for n in range(3):
+                  if n:
+                      time.sleep(PAUSE)
+                  status, o = call("GET", f"repos/{os.environ['INBOX']}/contents/status/last-run-{name}.json", os.environ.get("INBOX_TOKEN", ""), raw=True)
+                  if status == 200 and isinstance(o, dict):
+                      ended = o.get("endedMs")
+                      number = isinstance(ended, (int, float)) and not isinstance(ended, bool)
+                      return {"ended": ended / 1000 if number else 0, "written": o.get("reportWritten") is True}, 200
+              return None, status
+
+          def slot(now, schedule):
+              """When this check was due: GitHub may start a schedule hours late, and at night no analysis runs."""
+              known = SLOTS.get(schedule) or [t for v in SLOTS.values() for t in v]
+              times = [(now - dt.timedelta(days=d)).replace(hour=h, minute=m, second=0, microsecond=0) for d in (0, 1) for h, m in known]
+              return max(t for t in times if t <= now)
+
+          def look(now, schedule):
+              """(what is wrong, whether all is well): all is well needs today's tidy too, a daytime check does not fail for it."""
+              due = slot(now, schedule)
+              hourly, hs = report("hourly")
+              tidy, ts = report("tidy")
+              wrong = []
+              if hourly is None or tidy is None:
+                  wrong.append(f"우편함을 읽지 못했어요 (응답 {hs if hourly is None else ts})")
+              late = False
+              if hourly is not None:
+                  hours = max(0.0, (due.timestamp() - hourly["ended"]) / 3600)
+                  late = hours > LATE_H
+                  print(f"hourly: last run {min(hours, 9999):.1f}h before the check, late={late}")
+                  if late:
+                      wrong.append(f"분석이 {int(hours)}시간째 없어요" if hourly["ended"] else "분석 기록에 시각이 없어요")
+              ran = written = False
+              if tidy is not None:
+                  ran = dt.datetime.fromtimestamp(tidy["ended"], KST).date() >= due.astimezone(KST).date()
+                  written = ran and tidy["written"]
+                  print(f"tidy: ran today={ran}, report written={written}")
+                  if (due.hour, due.minute) in SLOTS[MORNING] and not written:
+                      wrong.append("오늘 새벽 정리가 보고서를 쓰지 못했어요" if ran else "오늘 새벽 정리가 없어요")
+              return wrong, not wrong and written
+
+          def main():
+              now = dt.datetime.now(dt.timezone.utc)
+              if os.environ.get("WATCH_NOW"):
+                  now = dt.datetime.fromisoformat(os.environ["WATCH_NOW"]).astimezone(dt.timezone.utc)
+              event, schedule, token = os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("SCHEDULE", ""), os.environ["ISSUE_TOKEN"]
+              print(f"actor is the owner: {os.environ.get('GITHUB_ACTOR') == OWNER}")
+              wrong, well = look(now, schedule)
+              status, issues = call("GET", f"repos/{REPO}/issues?labels={LABEL}&state=all&per_page=100", token)
+              listed = status == 200 and isinstance(issues, list)
+              issues = [i for i in issues if isinstance(i, dict) and "pull_request" not in i] if listed else []
+              opened = [i["number"] for i in issues if i.get("state") == "open"]
+
+              once = os.environ.get("FAIL_ONCE", "")
+              marker = f"<!-- fail-once: {once} -->"
+              if (event == "schedule" and listed and not wrong and not opened and once != "off" and re.fullmatch(r"[A-Za-z0-9._-]{1,20}", once)
+                      and not any(marker in (i.get("body") or "") for i in issues)):
+                  wrong = ["알림이 오는지 보려고 일부러 한 번 낸 실패예요. 고장이 아니고, 다음 확인 때 저절로 닫혀요"]
+              else:
+                  marker = ""
+
+              if not wrong:
+                  print(f"all well: {well}")
+                  if well:
+                      for n in opened:
+                          call("POST", f"repos/{REPO}/issues/{n}/comments", token, {"body": "정상으로 돌아왔어요."})
+                          s, _ = call("PATCH", f"repos/{REPO}/issues/{n}", token, {"state": "closed"})
+                          print(f"issue closed: {s == 200}")
+                  return 0
+              for w in wrong:
+                  print(f"::error title=inbox-watch::{w}")
+              text = "\n".join(f"- {w}" for w in wrong)
+              if opened:
+                  s, _ = call("POST", f"repos/{REPO}/issues/{opened[0]}/comments", token, {"body": text})
+              elif listed:
+                  call("POST", f"repos/{REPO}/labels", token, {"name": LABEL, "color": "D93F0B"})  # there already: fine
+                  body = text + "\n\n이 이슈는 Claude 밖에서 도는 감시가 열었어요. 정상으로 돌아오면 저절로 닫혀요." + (f"\n{marker}" if marker else "")
+                  new = {"title": TITLE, "body": body, "labels": [LABEL], "assignees": [OWNER]}
+                  s, _ = call("POST", f"repos/{REPO}/issues", token, new)
+              else:
+                  s = status  # a second copy of an open issue is worse than none: the failed run itself still tells
+              print(f"issue told: {s == 201}")
+              return 1
+
+          sys.exit(main())
+          PY

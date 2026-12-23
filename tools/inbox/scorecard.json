@@ -1,7 +1,7 @@
 {
-  "version": 5,
+  "version": 6,
   "registered": "2026-11-10",
-  "note": "문턱은 재기 전에 등록했다. 바꾸려면 version을 올리고 docs/SCORECARD.md에 이유와 날짜를 적는다. 점수는 통과한 항목 수(10점 만점). v2·v3(2026-11-10): 계산식 결함 수정과 더 엄한 조건 추가만 했고 문턱을 낮춘 것은 없다. v4(2026-11-20): 10번이 재는 대상을 앱 화면에서 접점(카톡 보고·통화 카드)으로 옮김(조정자 결정, 사용자 위임). SUS 문턱은 그대로. 옛 기준 값은 reference로 출력만 한다. v5(2026-11-21): 3번과 10번의 통화 카드 분자를 '카드가 그려졌거나 대체 알림이 실제로 뜬 통화'로(삼성의 통화 중 겹쳐 그리기 제한, DESIGN_V8 6-3). 문턱 95%는 그대로, 옛 식(그려진 것만)은 reference_v4로 출력만 한다.",
+  "note": "문턱은 재기 전에 등록했다. 바꾸려면 version을 올리고 docs/SCORECARD.md에 이유와 날짜를 적는다. 점수는 통과한 항목 수(10점 만점). v2·v3(2026-11-10): 계산식 결함 수정과 더 엄한 조건 추가만 했고 문턱을 낮춘 것은 없다. v4(2026-11-20): 10번이 재는 대상을 앱 화면에서 접점(카톡 보고·통화 카드)으로 옮김(조정자 결정, 사용자 위임). SUS 문턱은 그대로. 옛 기준 값은 reference로 출력만 한다. v5(2026-11-21): 3번과 10번의 통화 카드 분자를 '카드가 그려졌거나 대체 알림이 실제로 뜬 통화'로(삼성의 통화 중 겹쳐 그리기 제한, DESIGN_V8 6-3). 문턱 95%는 그대로, 옛 식(그려진 것만)은 reference_v4로 출력만 한다. v6(2026-12-23, v6.6 배포 전): 사람 손이 있어야 재는 4·5·10번을 점수에서 빼고 값만 참고로 계속 낸다(reference_items). 대신 우편함에서 저절로 재는 세 항목(11 요약 없는 아침, 12 못 한 건수를 안 말한 아침, 13 겹친 분석 실행)을 재기 전에 등록했다. 남은 항목의 문턱은 그대로다. registered_later는 v6.7~v6.9에서 생길 값의 문턱을 미리 적은 것으로 아직 계산하지 않는다.",
   "window": {
     "weekdays": 10,
     "min_pass_days": 9,
@@ -67,6 +67,44 @@
         "min_open_days_per_week": 5,
         "min_task_done_per_week": 10
       }
+    },
+    "11_silent_mornings": {
+      "max_days": 0
+    },
+    "12_untold_mornings": {
+      "max_days": 0
+    },
+    "13_overlapped_runs": {
+      "max_runs": 0
+    }
+  },
+  "reference_items": [
+    "4_commitments",
+    "5_transcript",
+    "10_use_and_satisfaction"
+  ],
+  "registered_later": {
+    "callCard.staleFirst": {
+      "from": "v6.7",
+      "max": 0,
+      "what": "통화 카드 첫 줄이 8일 넘게 지난 기한"
+    },
+    "staleToday": {
+      "from": "v6.7",
+      "max_mean_per_day": 1,
+      "what": "아침 10줄 중 8일 넘게 묵은 줄"
+    },
+    "autoClose.back": {
+      "from": "v6.8",
+      "max_ratio": 0.15,
+      "what": "감춘 뒤 모델이 가리킨 되살아남(규칙별, 고장 경보)"
+    },
+    "notif.neglected": {
+      "from": "v6.9",
+      "below_ratio": 0.7,
+      "min_notices": 8,
+      "calendar_days": 14,
+      "what": "소리 난 아침 알림의 방치"
     }
   }
 }

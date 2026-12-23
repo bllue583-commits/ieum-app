@@ -196,16 +196,17 @@ internal object Remind {
     private fun post(app:Context,group:List<Appt>):Boolean {
         val m=app.getSystemService(NotificationManager::class.java) ?: return false
         m.createNotificationChannel(NotificationChannel(CHANNEL,CHANNEL_NAME,NotificationManager.IMPORTANCE_DEFAULT).apply { lockscreenVisibility=Notification.VISIBILITY_PRIVATE })
-        if(!canShow(app)) return false
-        val w=words(group);val one=group.singleOrNull()?.takeIf { it.recordId!=null };val id=group.first().key.hashCode()
+        if(!canShow(app)) { NotifLedger.off(app,NotifLedger.REMIND);return false }
+        val w=words(group);val one=group.singleOrNull()?.takeIf { it.recordId!=null };val id=group.first().key.hashCode();val slot=NotifLedger.slot(TAG,id)
         // A locked phone may be set to show everything: then the notice itself carries the time only.
         val locked=app.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked==true
         val left=group.last().atMs-System.currentTimeMillis()
         // One item: the page of the call it came from, where it stands; several: the check list.
-        val open=(if(one!=null) MainActivity.intent(app,Screen.CALLS,dayMs=one.callMs,callId=one.recordId) else MainActivity.intent(app,Screen.TASKS))
+        val open=(if(one!=null) MainActivity.intent(app,Screen.CALLS,dayMs=one.callMs,callId=one.recordId) else MainActivity.intent(app,Screen.TASKS)).putExtra(NotifLedger.EXTRA_SLOT,slot)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val content=PendingIntent.getActivity(app,id,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        m.notify(TAG,id,Notification.Builder(app,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(if(locked) w.locked else w.title).setContentIntent(content)
+        NotifLedger.posting(app,NotifLedger.REMIND,slot,CHANNEL,NotificationManager.IMPORTANCE_DEFAULT)
+        m.notify(TAG,id,NotifLedger.watch(app,Notification.Builder(app,CHANNEL),slot).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(if(locked) w.locked else w.title).setContentIntent(content)
             .setAutoCancel(true).setOnlyAlertOnce(true).setLocalOnly(true).setCategory(Notification.CATEGORY_REMINDER)
             .apply { if(!locked) setContentText(w.text).setStyle(Notification.BigTextStyle().setBigContentTitle(w.title).bigText(w.lines.joinToString("\n"))) }
             // Gone at the agreed time.
@@ -217,11 +218,11 @@ internal object Remind {
     }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------
-    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, afterHour, changedAfter, missed{inCall, late}}`: numbers and
-     * the switch's word. */
-    fun heartbeat(s:JSONObject):JSONObject { val o=json(s.opt(STATE));val m=o?.optJSONObject("missed")
+    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, afterHour, changedAfter, missed{inCall, late}, pastOnArrival}`: numbers and
+     * the switch's word. pastOnArrival (v6.7): the last week's times agreed for the day of the call that were over when its result came. */
+    fun heartbeat(s:JSONObject,now:Long=System.currentTimeMillis()):JSONObject { val o=json(s.opt(STATE));val m=o?.optJSONObject("missed")
         fun n(v:Any?)=(v as? Number)?.toLong() ?: 0L
-        return JSONObject().put("mode",mode(s)).apply { COUNTS.forEach { put(it,n(o?.opt(it))) } }.put("missed",JSONObject().apply { MISSED.forEach { put(it,n(m?.opt(it))) } }) }
+        return JSONObject().put("mode",mode(s)).apply { COUNTS.forEach { put(it,n(o?.opt(it))) } }.put("missed",JSONObject().apply { MISSED.forEach { put(it,n(m?.opt(it))) } }).put(DueTime.PAST,DueTime.week(s.opt(DueTime.KEY),DueTime.PAST,CallRecordStore.kstDay(now))) }
 }
 
 /** Woken by [Remind]'s own alarm only (not exported). */

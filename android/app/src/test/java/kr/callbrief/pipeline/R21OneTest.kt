@@ -108,7 +108,7 @@ class R21OneTest:ProtectedTextHostTestBase() {
             assertEquals("11/15(일) 챙길 일 3개",c.list.first().header);assertFalse(c.chat.first().text.contains("글자로 못"))
             assertEquals("the list itself is the same",KakaoReport.compose(report(2),picture=false).list.map { it.items },c.list.map { it.items }) }
         // The phone's own 06:00 report and a report of one to-do (no list: the texts) say it too.
-        assertTrue(KakaoReport.compose(report(1),phoneFallback=true).todayText!!.text.contains("어제 글자로 못 바꾼 통화가 1건 있어요"))
+        assertTrue(KakaoReport.compose(report(1),phoneFallback=true).yesterday!!.text.contains("어제 글자로 못 바꾼 통화가 1건 있어요"))
         val one=KakaoReport.compose(report(1,today=1),picture=false);assertTrue(one.list.isEmpty());assertTrue(one.chat.first().text.contains("글자로 못 바꾼 통화가 1건 있어요"))
     }
 

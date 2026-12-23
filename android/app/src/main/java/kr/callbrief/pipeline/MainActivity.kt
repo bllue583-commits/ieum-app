@@ -176,6 +176,8 @@ class MainActivity:ComponentActivity() {
         if(i!=null && kakaoLink(i)) { UseStats.add(UseStats.KAKAO_OPEN);return take(i) }
         // v3.7 r17-3: opened from a notice of the app (the update notice too); read once.
         if(i!=null && (i.getBooleanExtra(EXTRA_FROM_NOTICE,false) || i.getBooleanExtra("install_update",false))) { i.removeExtra(EXTRA_FROM_NOTICE);UseStats.add(UseStats.NOTIF_TAP) }
+        // v6.7: which notice it was ([NotifLedger]).
+        i?.getStringExtra(NotifLedger.EXTRA_SLOT)?.let { slot -> i.removeExtra(NotifLedger.EXTRA_SLOT);NotifLedger.tapped(this,slot) }
         // v4.3 r24-1: the call card's notice: counted, and its person's page (back goes where the app was), else its screen.
         if(i!=null && i.getBooleanExtra(EXTRA_FROM_CALL_CARD,false)) { i.removeExtra(EXTRA_FROM_CALL_CARD);runCatching { kr.callbrief.pipeline.call.CardStats.noticeTap(this) } }
         // r24 review 6: only an id of the app's own form ("pe_" and letters or digits, at most 64); anything else is ignored.
