@@ -34,6 +34,7 @@ class RemindTest:ProtectedTextHostTestBase() {
     private fun at(time:String,d:LocalDate=day)=d.atTime(LocalTime.parse(time)).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
     private var alarms=ArrayList<Long?>()
     private var shown=ArrayList<List<Remind.Appt>>()
+    private var dropped=ArrayList<String>()
     private var exact=true
     private fun <T> sql(work:(AndroidSqlPort)->T):T=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use(work)
     @Before fun setup() {
@@ -44,13 +45,15 @@ class RemindTest:ProtectedTextHostTestBase() {
             p.execute("INSERT INTO recordings(recording_id,owner_key,grant_id,document_id,display_name,mime_type,byte_count,first_seen_ms,last_seen_ms,source_seq,source_version,head_revision) VALUES('rec1',?,'g1','d1','d1.wav','audio/wav',1,1,1,1,1,1)",GeneralLocalStore.OWNER)
             null } }
         store { } // the columns
-        Remind.alarm={ _,t -> alarms+=t;exact };Remind.show={ _,g -> shown+=g;true }
+        Remind.alarm={ _,t -> alarms+=t;exact };Remind.show={ _,g -> shown+=g;true };Remind.drop={ _,k -> dropped+=k }
     }
     @After fun tearDown() { Remind.resetForTest() }
     private fun <T> store(work:(CallRecordStore)->T):T=CallRecordStore(context){ at("06:00") }.use(work)
     private fun item(id:String,title:String,time:String?,due:String=day.toString(),status:String="open")=sql { p -> p.transaction {
         p.execute("INSERT OR REPLACE INTO workflow_items(id,recording_id,case_id,kind,title,edition,due_text,status,revision,source_key,evidence_quote,created_ms,due_time) VALUES(?,'rec1',NULL,'TODO',?,'',?,?,1,NULL,'q',1,?)",id,title,due,status,time);null } }
-    private fun check(time:String,inCall:Boolean=false,d:LocalDate=day)=store { Remind.check(context,it,at(time,d),{ inCall }) }
+    private fun check(time:String,inCall:Boolean=false,d:LocalDate=day,fired:Boolean=false)=store { Remind.check(context,it,at(time,d),fired) { inCall } }
+    private fun missed()=beat().getJSONObject("missed").let { it.getInt("inCall") to it.getInt("late") }
+    private fun allow()=shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
     private fun mode(m:String)=Remind.apply(settings,"""{"remind":{"mode":"$m"}}""")
     private fun beat()=Remind.heartbeat(settings.snapshot())
     private fun titles()=shown.map { g -> g.map { it.title } }
@@ -131,10 +134,33 @@ class RemindTest:ProtectedTextHostTestBase() {
         mode("off");check("10:00");assertNull(alarms.last());check("13:00");assertEquals(0,beat().getInt("would"));assertEquals("off",beat().getString("mode"))
     }
 
+    /** What decides whether it is switched on: an appointment that came and was not told of. */
+    @Test fun aMissedOneIsCountedOnceAndWhy() {
+        item("i1","타설 확인","14:00");check("08:00");check("14:05");check("14:10");assertEquals("never woken","0 to 1","${missed().first} to ${missed().second}");assertEquals(0,beat().getInt("would"))
+        item("i2","계약서 작성","17:00");check("14:30");check("16:00",inCall=true);check("17:00");check("17:03");assertEquals(1 to 1,missed())
+        // Known at the last look of a day that is over.
+        item("i3","검측","20:00");check("18:00");val next=day.plusDays(1);check("06:00",d=next);check("07:00",d=next);assertEquals(1 to 2,missed())
+        // Finished or moved in between: nothing was missed.
+        item("n1","레미콘 확인","14:00",due=next.toString());check("08:00",d=next);item("n1","레미콘 확인","14:00",due=next.toString(),status="done");check("14:05",d=next);assertEquals(1 to 2,missed())
+    }
+    @Test fun wokenByTheAlarmTooShortAndChangedAfterwardsAreCounted() {
+        mode("on");item("i1","타설 확인","14:00");check("08:00");check("13:00",fired=true);assertEquals(1,beat().getInt("fired"));assertEquals(1,shown.size)
+        item("i2","계약서 작성","13:25");check("13:10");check("13:12");assertEquals("20 minutes or less",1,beat().getInt("short"));assertEquals(1,shown.size)
+        item("i1","타설 확인","16:00");check("13:15");assertEquals(1,beat().getInt("changedAfter"));assertEquals(listOf("i1@2026-11-04 14:00"),dropped)
+        check("15:00");assertEquals("told at its new time",2,shown.size);check("16:05");assertEquals("past its hour: not changed",1,beat().getInt("changedAfter"));assertEquals(0 to 0,missed())
+    }
+    @Test fun countingAlsoSaysWhetherItCouldBeShown() {
+        item("i1","타설 확인","14:00");check("08:00");check("13:00");assertEquals(1,beat().getInt("blocked"))
+        allow();item("i2","계약서 작성","17:00");check("14:30");check("16:00");assertEquals(1,beat().getInt("blocked"));assertEquals(2,beat().getInt("would"))
+    }
+    @Test fun aTentativeOneIsNotToldOf() {
+        assertNull(Remind.appt(OpenItem("i","타설 확인",day.toString(),"open",1,"",null,tentative=true,dueTime="14:00")));assertNotNull(Remind.appt(OpenItem("i","타설 확인",day.toString(),"open",1,"",null,dueTime="14:00")))
+    }
+
     // ---- Android -------------------------------------------------------------------------------------------------------
     @Test fun oneRealAlarmAndARealNotice() {
         Remind.resetForTest();mode("on")
-        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        allow()
         item("i1","타설 확인","14:00");item("i2","계약서 작성","17:00");check("08:00");check("09:00")
         val am=shadowOf(context.getSystemService(AlarmManager::class.java)!!)
         assertEquals("one at a time",1,am.scheduledAlarms.size);assertEquals(at("13:00"),am.scheduledAlarms.single().triggerAtMs)
@@ -142,6 +168,11 @@ class RemindTest:ProtectedTextHostTestBase() {
         val m=context.getSystemService(NotificationManager::class.java)!!;val n=m.activeNotifications.single { it.tag==Remind.TAG }.notification
         assertEquals("14:00 타설 확인",n.extras.getString("android.title"));assertEquals("14:00 약속이 있어요",n.publicVersion.extras.getString("android.title"))
         assertNull(n.publicVersion.extras.getString("android.text"));assertNull("no button to press",n.actions)
-        assertEquals(1,beat().getInt("shown"));assertEquals(at("16:00"),am.scheduledAlarms.single().triggerAtMs)
+        assertTrue("sounds once",n.flags and android.app.Notification.FLAG_ONLY_ALERT_ONCE!=0)
+        item("i1","타설 확인","15:30");check("13:05");assertTrue("moved: the notice goes",m.activeNotifications.none { it.tag==Remind.TAG })
+        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(true)
+        check("14:30");val l=m.activeNotifications.single { it.tag==Remind.TAG }.notification
+        assertEquals("15:30 약속이 있어요",l.extras.getString("android.title"));assertNull(l.extras.getString("android.text"))
+        assertEquals(2,beat().getInt("shown"));assertEquals(at("16:00"),am.scheduledAlarms.single().triggerAtMs)
     }
 }

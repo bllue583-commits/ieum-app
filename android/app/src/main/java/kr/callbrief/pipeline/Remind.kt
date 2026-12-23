@@ -30,9 +30,12 @@ internal object Remind {
     const val OFF="off";const val COUNT="count";const val ON="on"
     /** Settings: {mode, leadMin}, the parts app/config.json gave. */
     const val SWITCH="remindSwitch"
-    /** Settings: {known[], told[], held[], at, day, n} (item ids with a date and time, no words) and the counts [COUNTS]. */
+    /** Settings: {known[], told[], passed[], held[], at, day, n} (item ids with a date and time, no words), the counts [COUNTS] and
+     * missed{[MISSED]}. passed: not to be told any more (too short, missed, over the day's number). */
     const val STATE="remindState"
-    val COUNTS=listOf("would","shown","late","inCall","capped","inexact","blocked")
+    val COUNTS=listOf("would","shown","late","inCall","capped","inexact","blocked","fired","short","changedAfter")
+    /** Appointments known in time whose hour came untold: the phone was in a call, or did not wake. */
+    val MISSED=listOf("inCall","late")
     val LEADS=listOf(30,60,90)
     const val ACTION="kr.callbrief.action.REMIND"
     const val CHANNEL="ieum.remind";const val CHANNEL_NAME="이음 약속";const val TAG="ieum.remind"
@@ -77,7 +80,7 @@ internal object Remind {
     }
     fun appt(i:OpenItem):Appt? {
         val time=LocalTime.parse(DueTime.clean(i.dueTime) ?: return null)
-        if(i.status=="needs_confirmation" || time<FROM || time>TO) return null
+        if(i.status=="needs_confirmation" || i.tentative || time<FROM || time>TO) return null
         val day=runCatching { LocalDate.parse(i.due.trim()) }.getOrNull() ?: return null
         return Appt(i.id,i.title,i.company?.takeIf { it.isNotBlank() } ?: CallRecordStore.noNumber(i.counterpart),day.atTime(time).atZone(CallRecordStore.KST).toInstant().toEpochMilli(),i.recordId,i.callMs)
     }
@@ -112,44 +115,62 @@ internal object Remind {
     /** Sets the one alarm (null: takes it away). False: an exact one was refused and a loose one set. Replaceable in tests. */
     @Volatile internal var alarm:(Context,Long?)->Boolean=::setAlarm
     @Volatile internal var show:(Context,List<Appt>)->Boolean=::post
-    internal fun resetForTest() { alarm=::setAlarm;show=::post }
+    @Volatile internal var drop:(Context,String)->Unit=::cancel
+    internal fun resetForTest() { alarm=::setAlarm;show=::post;drop=::cancel }
     private val lock=Any()
     private fun strings(o:JSONObject,k:String):Set<String> = o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty().toSet()
 
     /** Tells what is due and sets the next alarm. Off the main thread. Never throws. */
-    fun check(context:Context,db:CallRecordStore?=null,now:Long=System.currentTimeMillis(),inCall:()->Boolean={ OpenUpdate.inCall(context) }) { synchronized(lock) { runCatching {
+    fun check(context:Context,db:CallRecordStore?=null,now:Long=System.currentTimeMillis(),fired:Boolean=false,inCall:()->Boolean={ OpenUpdate.inCall(context) }) { synchronized(lock) { runCatching {
         val app=context.applicationContext ?: context
         val settings=SecureSettings(CallPipelineStartup.storage(app));val s=settings.snapshot()
         val old=json(s.opt(STATE)) ?: JSONObject();val o=JSONObject(old.toString())
         val had=o.optLong("at",0)
         fun arm(at:Long?) { if(at==null) { if(had>0) alarm(app,null);o.remove("at") } else { if(!alarm(app,at) && at!=had) add(o,"inexact");o.put("at",at) } }
         fun save() { if(o.toString()!=old.toString()) settings.update { it.put(STATE,o.toString()) } }
-        if(mode(s)==OFF) { arm(null);save();return }
+        if(mode(s)==OFF) { arm(null);listOf("known","held").forEach(o::remove);save();return }
+        if(fired) add(o,"fired")
         val today=CallRecordStore.kstDay(now).toString();val lead=leadMin(s)
         val list=(db ?: IeumApplication.store(CallPipelineStartup.storage(app))).appointments(today).mapNotNull(::appt)
         // Keys of past days go; so the state holds only what is still ahead.
         fun keep(k:String)=strings(o,k).filter { it.substringAfterLast('@')>=today }.toSet()
-        val told=keep("told").toMutableSet();val known=keep("known").toMutableSet();val held=keep("held").toMutableSet()
-        val step=step(list,told,known,now,lead)
+        val told=keep("told").toMutableSet();val passed=keep("passed").toMutableSet()
+        val live=list.map { it.key }.toSet()
+        // Known in time, and its hour came untold: counted once. (Of a past day: it stood at the last look.)
+        val before=strings(o,"known")-told-passed;val heldBefore=strings(o,"held")
+        (before.filter { it.substringAfterLast('@')<today }+list.filter { it.atMs<=now && it.key in before }.map { it.key }).forEach { k -> missed(o,if(k in heldBefore) "inCall" else "late");passed+=k }
+        // Told, and then moved, taken back or finished before its hour: the notice goes too.
+        told.filter { it !in live && atOf(it).let { t -> t!=null && t>now } }.forEach { k -> told-=k;add(o,"changedAfter");if(mode(s)==ON) runCatching { drop(app,k) } }
+        val known=before.filter { it in live }.toMutableSet();val held=heldBefore.filter { it in live }.toMutableSet()
+        val step=step(list,told+passed,known,now,lead)
+        val telling=step.groups.flatten().map { it.key }.toSet()
+        list.filter { it.atMs>now && it.atMs-now<=SHORT_MS && tellAt(it.atMs,lead)<=now && it.key !in known && it.key !in told && it.key !in passed && it.key !in telling }.forEach { passed+=it.key;add(o,"short") }
         known+=list.filter { tellAt(it.atMs,lead)>now }.map { it.key }
-        fun note() { mapOf("told" to told,"known" to known-told,"held" to held-told).forEach { (k,v) -> if(v.isEmpty()) o.remove(k) else o.put(k,JSONArray(v.sorted())) } }
+        fun note() { mapOf("told" to told,"passed" to passed,"known" to known-told-passed,"held" to held-told-passed).forEach { (k,v) -> if(v.isEmpty()) o.remove(k) else o.put(k,JSONArray(v.sorted())) } }
         if(step.groups.isNotEmpty() && inCall()) {
             // After the call, if the time has not come by then.
             val waiting=step.groups.flatten().map { it.key }
             if(waiting.any { it !in held }) add(o,"inCall")
             held+=waiting;known+=waiting;note();arm(listOfNotNull(now+CALL_RETRY_MS,step.next).min());save();return
         }
+        val open=mode(s)==ON || step.groups.isEmpty() || runCatching { canShow(app) }.getOrDefault(false)
+        val show=ArrayList<List<Appt>>()
         for(g in step.groups) {
             if(o.optString("day")!=today) o.put("day",today).put("n",0)
             val firstKnown=g.firstOrNull { tellAt(it.atMs,lead)<=now && it.key in known }
             if(firstKnown!=null && g.none { it.key in held } && now-tellAt(firstKnown.atMs,lead)>LATE_MS) add(o,"late")
+            if(o.optInt("n",0)>=PER_DAY) { passed+=g.map { it.key };add(o,"capped");continue }
             told+=g.map { it.key }
-            if(o.optInt("n",0)>=PER_DAY) { add(o,"capped");continue }
             o.put("n",o.optInt("n",0)+1);add(o,"would")
-            if(mode(s)==ON) add(o,if(runCatching { show(app,g) }.getOrDefault(false)) "shown" else "blocked")
+            if(mode(s)==ON) show+=g else if(!open) add(o,"blocked")
         }
+        // Written down before anything is shown: stopped in between, a notice is lost rather than told twice.
         note();arm(step.next);save()
+        if(show.isNotEmpty()) { show.forEach { g -> add(o,if(runCatching { Remind.show(app,g) }.getOrDefault(false)) "shown" else "blocked") };settings.update { it.put(STATE,o.toString()) } }
     }.onFailure { Log.w(LOG,"not checked: ${it.javaClass.simpleName}") } } }
+    private fun missed(o:JSONObject,k:String) { val m=o.optJSONObject("missed") ?: JSONObject().also { o.put("missed",it) };m.put(k,m.optLong(k,0)+1) }
+    /** The moment in an [Appt.key]. */
+    private fun atOf(key:String):Long?=runCatching { java.time.LocalDateTime.parse(key.substringAfterLast('@').replace(' ','T')).atZone(CallRecordStore.KST).toInstant().toEpochMilli() }.getOrNull()
     private fun add(o:JSONObject,k:String) { o.put(k,o.optLong(k,0)+1) }
 
     // ---- Android ------------------------------------------------------------------------------------------------------
@@ -162,20 +183,31 @@ internal object Remind {
         m.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
         return false
     }
-    /** False when notifications or this channel are switched off (nothing was shown). */
-    private fun post(app:Context,group:List<Appt>):Boolean {
+    /** Notifications are allowed and this channel, if it is made already, is not switched off. */
+    private fun canShow(app:Context):Boolean {
         if(Build.VERSION.SDK_INT>=33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
         val m=app.getSystemService(NotificationManager::class.java) ?: return false
+        return m.areNotificationsEnabled() && m.getNotificationChannel(CHANNEL)?.importance!=NotificationManager.IMPORTANCE_NONE
+    }
+    private fun cancel(app:Context,key:String) { app.getSystemService(NotificationManager::class.java)?.cancel(TAG,key.hashCode()) }
+    /** False when notifications or this channel are switched off (nothing was shown). */
+    private fun post(app:Context,group:List<Appt>):Boolean {
+        val m=app.getSystemService(NotificationManager::class.java) ?: return false
         m.createNotificationChannel(NotificationChannel(CHANNEL,CHANNEL_NAME,NotificationManager.IMPORTANCE_DEFAULT).apply { lockscreenVisibility=Notification.VISIBILITY_PRIVATE })
-        if(!m.areNotificationsEnabled() || m.getNotificationChannel(CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE) return false
+        if(!canShow(app)) return false
         val w=words(group);val one=group.singleOrNull()?.takeIf { it.recordId!=null };val id=group.first().key.hashCode()
+        // A locked phone may be set to show everything: then the notice itself carries the time only.
+        val locked=app.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked==true
+        val left=group.last().atMs-System.currentTimeMillis()
         // One item: the page of the call it came from, where it stands; several: the check list.
         val open=(if(one!=null) MainActivity.intent(app,Screen.CALLS,dayMs=one.callMs,callId=one.recordId) else MainActivity.intent(app,Screen.TASKS))
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val content=PendingIntent.getActivity(app,id,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        m.notify(TAG,id,Notification.Builder(app,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(w.title).setContentText(w.text).setContentIntent(content)
-            .setAutoCancel(true).setLocalOnly(true).setCategory(Notification.CATEGORY_REMINDER)
-            .setStyle(Notification.BigTextStyle().setBigContentTitle(w.title).bigText(w.lines.joinToString("\n")))
+        m.notify(TAG,id,Notification.Builder(app,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(if(locked) w.locked else w.title).setContentIntent(content)
+            .setAutoCancel(true).setOnlyAlertOnce(true).setLocalOnly(true).setCategory(Notification.CATEGORY_REMINDER)
+            .apply { if(!locked) setContentText(w.text).setStyle(Notification.BigTextStyle().setBigContentTitle(w.title).bigText(w.lines.joinToString("\n"))) }
+            // Gone at the agreed time.
+            .apply { if(left>0) setTimeoutAfter(left) }
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             // Lock screen: the time only, no name and no job.
             .setPublicVersion(Notification.Builder(app,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(w.locked).build()).build())
@@ -183,9 +215,11 @@ internal object Remind {
     }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------
-    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked}`: numbers and the switch's word. */
-    fun heartbeat(s:JSONObject):JSONObject { val o=json(s.opt(STATE))
-        return JSONObject().put("mode",mode(s)).apply { COUNTS.forEach { put(it,(o?.opt(it) as? Number)?.toLong() ?: 0L) } } }
+    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, changedAfter, missed{inCall, late}}`: numbers and
+     * the switch's word. */
+    fun heartbeat(s:JSONObject):JSONObject { val o=json(s.opt(STATE));val m=o?.optJSONObject("missed")
+        fun n(v:Any?)=(v as? Number)?.toLong() ?: 0L
+        return JSONObject().put("mode",mode(s)).apply { COUNTS.forEach { put(it,n(o?.opt(it))) } }.put("missed",JSONObject().apply { MISSED.forEach { put(it,n(m?.opt(it))) } }) }
 }
 
 /** Woken by [Remind]'s own alarm only (not exported). */
@@ -194,7 +228,7 @@ class RemindReceiver:BroadcastReceiver() {
         if(intent?.action!=Remind.ACTION) return
         val app=context.applicationContext ?: context
         val pending=goAsync()
-        worker.execute { try { Remind.check(app) } finally { runCatching { pending?.finish() } } }
+        worker.execute { try { Remind.check(app,fired=true) } finally { runCatching { pending?.finish() } } }
     }
     private companion object { val worker=Executors.newSingleThreadExecutor { r -> Thread(r,"ieum-remind").apply { isDaemon=true } } }
 }
