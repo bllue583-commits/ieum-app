@@ -82,7 +82,10 @@ public final class RecordingDiscovery {
             &&r.metadata.mimeType.equals(m.mimeType)&&java.util.Objects.equals(r.metadata.bytes,m.bytes)
             &&java.util.Objects.equals(r.metadata.modifiedMs,m.modifiedMs)&&r.metadata.partial==m.partial&&r.metadata.virtualDocument==m.virtualDocument;
         if(changed||policyChanged||returning){if(changed||returning)r.headRevision++;r.leaseEpoch++;
-            if(r.pending!=null&&!onlyNameChanged){audit(s,"SUPERSEDED_PENDING:"+r.pending.operationId);r.pending=null;}r.error=null;}
+            if(r.pending!=null&&!onlyNameChanged){audit(s,"SUPERSEDED_PENDING:"+r.pending.operationId);r.pending=null;}
+            // v5.8: an old file that failed and is the same file stays an old failure ([oldFailed]). Before, a change of any
+            // privacy setting made all of them look new, and they came in at once ahead of the new calls.
+            if(changed||r.error==null||r.current()!=null||!old(r,now))r.error=null;}
         boolean fresh=isNew||changed||(policyChanged&&!quietPolicy)||returning;
         boolean newBoot=!now.bootId.equals(r.stableBoot)||now.elapsedMs<r.stableSince;
         // Same name, size and modified time as the stored version: a reboot alone is no reason to read and hash it again.
@@ -142,6 +145,10 @@ public final class RecordingDiscovery {
     /** v5.7: a file recorded longer ago than this that failed is tried about once a day ([OLD_RETRY_MS]), and after the recent ones:
      * each try costs seals of the whole store, and a few old files that fail every time took every pass from the new calls. */
     public static final long RECENT_MS=14L*86_400_000L,OLD_RETRY_MS=86_400_000L;
+    /** v5.8: a recording older than this (two weeks of daily tries) is tried about once a week, and at most [OLD_A_DAY] old
+     * failed files are tried in any 24 hours, so that they come in a few at a time when the cause goes away. */
+    static final long OLD_DAILY_MS=28L*86_400_000L,OLDER_RETRY_MS=7L*86_400_000L;
+    static final int OLD_A_DAY=15;
     /** Tries of one file in one budgeted pass ([beginPass]). */
     static final int PASS_TRIES=2;
     private java.util.Map<String,Integer> passTries;
@@ -151,8 +158,13 @@ public final class RecordingDiscovery {
     private boolean old(Row r,Moment now){long at=docs.recordedAtMs(r.metadata);return at>0&&now.wallMs-at>RECENT_MS;}
     /** An old file that failed before (its error is kept while it is tried again, see claim). */
     private boolean oldFailed(Row r,Moment now){return r.error!=null&&old(r,now);}
-    /** Its last try ({@link Row#lastHashAt}, wall time) is less than a day ago. A clock set back does not hold it. */
-    private boolean triedToday(Row r,Moment now){return WALL_CLOCK.equals(r.lastHashBoot)&&now.wallMs>=r.lastHashAt&&now.wallMs-r.lastHashAt<OLD_RETRY_MS;}
+    /** Its last try ({@link Row#lastHashAt}, wall time) is less than [ms] ago. A clock set back does not hold it. */
+    private boolean triedWithin(Row r,Moment now,long ms){return WALL_CLOCK.equals(r.lastHashBoot)&&now.wallMs>=r.lastHashAt&&now.wallMs-r.lastHashAt<ms;}
+    /** An old failed file whose next try is not due yet. */
+    private boolean triedLately(Row r,Moment now){return triedWithin(r,now,now.wallMs-docs.recordedAtMs(r.metadata)>OLD_DAILY_MS?OLDER_RETRY_MS:OLD_RETRY_MS);}
+    /** Old files tried in the last 24 hours: failed again, or stored by it. */
+    private int oldTries(DiscoveryStore.State s,Moment now){int n=0;
+        for(Row r:s.rows.values())if((r.error!=null||r.status==Status.STORED)&&old(r,now)&&triedWithin(r,now,OLD_RETRY_MS))n++;return n;}
     /** At most one eligible local job, with a durable restart/lease epoch. No account is consulted. */
     public String processNext(){return processNext(false);}
     /** [freshOnly]: only a file never stored that has not failed yet. */
@@ -172,11 +184,11 @@ public final class RecordingDiscovery {
             if(freshOnly)return null;
             int start=0;
             if(s.claimCursor!=null){while(start<ids.size()&&ids.get(start).compareTo(s.claimCursor)<=0)start++;if(start==ids.size())start=0;}
-            // The recent ones first, then the old failed ones whose day is over.
-            for(boolean olds:new boolean[]{false,true})for(int step=0;step<ids.size();step++){
+            // The recent ones first, then the old failed ones whose day (or week) is over.
+            for(boolean olds:new boolean[]{false,true}){if(olds&&oldTries(s,now)>=OLD_A_DAY)break;for(int step=0;step<ids.size();step++){
                 String id=ids.get((start+step)%ids.size());Row r=s.rows.get(id);
-                if(!eligible(r,now)||passDone(id)||oldFailed(r,now)!=olds||(olds&&triedToday(r,now)))continue;
-                return claim(s,r,id,now);}
+                if(!eligible(r,now)||passDone(id)||oldFailed(r,now)!=olds||(olds&&triedLately(r,now)))continue;
+                return claim(s,r,id,now);}}
             return null;});
         if(claim==null)return "NO_READY_JOB";
         byte[] bytes=null;

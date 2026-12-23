@@ -221,6 +221,8 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
         }
         return deleted
     }
+    /** v5.8: heartbeat `vault` ([EncryptedRecordingStore.blobCounts]). */
+    internal fun vaultCounts():Pair<Int,Int> = encrypted.blobCounts()
     /** v3.8 r18: the finished intake ledger lines nothing reads again, in one transaction ([LedgerPrune]); [busy] is a skip
      * code decided by the caller (a call now) or null. */
     /** v5.6 (design v5.7 R1, R2): the retirement cutoff stored by the prune, 0 when there is none. Read in the caller's

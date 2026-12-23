@@ -33,12 +33,13 @@ class NativeAutomaticDiscoveryTest {
     private lateinit var context:Context
     private val io=Executors.newSingleThreadExecutor()
     private fun <T> worker(action:()->T):T=try{io.submit<T>{action()}.get(25,TimeUnit.SECONDS)}catch(e:java.util.concurrent.ExecutionException){throw e.cause!!}
+    private fun <T> long(action:()->T):T=try{io.submit<T>{action()}.get(180,TimeUnit.SECONDS)}catch(e:java.util.concurrent.ExecutionException){throw e.cause!!}
     class Keys:VaultKeys {
-        var key:SecretKey?=null;var decrypts=0
+        var key:SecretKey?=null;var decrypts=0;var onDecrypt:()->Unit={}
         override fun state(alias:String)=if(key==null)VaultKeys.State.MISSING else VaultKeys.State.AVAILABLE
         fun create(alias:String){check(key==null);key=KeyGenerator.getInstance("AES").apply{init(256)}.generateKey()}
         override fun encrypt(alias:String)=Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.ENCRYPT_MODE,checkNotNull(key))}
-        override fun decrypt(alias:String,iv:ByteArray):Cipher{decrypts++;return Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.DECRYPT_MODE,checkNotNull(key),GCMParameterSpec(128,iv))}}
+        override fun decrypt(alias:String,iv:ByteArray):Cipher{decrypts++;onDecrypt();return Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.DECRYPT_MODE,checkNotNull(key),GCMParameterSpec(128,iv))}}
     }
     private lateinit var keys:Keys
     /** Wall time moves with [elapsed]; a simulated reboot resets [elapsed] and moves [wallBase] forward. */
@@ -464,5 +465,99 @@ class NativeAutomaticDiscoveryTest {
         assertEquals("a day later: the new file and five old ones",6,pass())
         assertEquals("the new file first: $order","STORED_LOCAL",order.first { it!="NO_READY_JOB" })
         assertEquals("the other three",3,pass());assertEquals(0,pass())
+    }
+
+    // ---- v5.8: damaged vault files, changes during a resumed intake, and old failures (12/23) ----
+    private val vaultDir get()=File(context.noBackupFilesDir,"local-recordings-v2/audio-vault-v2")
+    private fun vaultFiles()=vaultDir.listFiles{f->f.name.endsWith(".vault")}!!.toList()
+    /** One pass pair over [src] that is cut off at [at]; the intake stays open. */
+    private fun cutAt(at:String,src:Source,t:Time) {
+        var once=false
+        GeneralLocalStore(context,{c->val root=c.noBackupFilesDir.toPath().resolve("audio-vault-v2")
+            GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)},{now},
+            { p -> if(p==at && !once) { once=true;throw IllegalStateException("SYNTHETIC_STOP") } })
+            .use{s->if(s.setupState()=="EMPTY")s.initializeEmpty();session(s,src,t).use{n->n.cycle(1,1);t.elapsed+=10;n.cycle(1,1)}}
+        assertTrue(once);assertEquals(0,rows("SELECT * FROM source_versions").size);assertEquals(1,vaultFiles().size)
+    }
+    private fun resume(src:Source,t:Time,passes:Int=3)=store().use{s->session(s,src,t).use{n->repeat(passes){n.cycle(1,1);t.elapsed+=10};n.engine.rows().single()}}
+
+    /** An intake to be found again in a vault of more than 1,000 files, some of them broken: found, nothing sealed twice,
+     * nothing deleted. When its own file is the broken one, the audio is sealed once more. */
+    @Test fun N43AFullVaultOrABrokenFileDoesNotStopTheIntake()=long {
+        fun junk(n:Int) { for(i in 1..n) File(vaultDir,"%064x.vault".format(i)).writeBytes(when(i%3) { 0 -> ByteArray(0);1 -> "broken".toByteArray();else -> ByteArray(200) { 7 } }) }
+        val src=Source().apply{put(modified=now-300_000)};val t=Time()
+        cutAt("AFTER_ENCRYPT_BEFORE_JOURNAL",src,t);val sealed=vaultFiles().single().name;junk(1005)
+        val r=resume(src,t);assertEquals("${r.error}",Status.STORED,r.status)
+        assertEquals("the file sealed before is used",sealed.removeSuffix(".vault"),rows("SELECT ciphertext_sha256 FROM vault2_refs").single()["ciphertext_sha256"])
+        assertEquals(1006,vaultFiles().size)
+        store().use{s->assertEquals(1006 to 1005,s.vaultCounts())}
+        val beat=kr.callbrief.pipeline.DbStore.vaultHeartbeat(kr.callbrief.pipeline.DbStore.vaultJson(1006,1005,now).toString())!!
+        assertEquals("2026-10-12",beat.getString("day"));assertEquals(1006L,beat.getLong("files"));assertEquals(1005L,beat.getLong("loose"))
+        fresh();val own=Source().apply{put(modified=now-300_000)};val t2=Time()
+        cutAt("AFTER_ENCRYPT_BEFORE_JOURNAL",own,t2)
+        val f=vaultFiles().single();val b=f.readBytes();b[b.lastIndex]=(b.last()+1).toByte();f.writeBytes(b)
+        assertEquals(Status.STORED,resume(own,t2).status);assertEquals("sealed once more, the broken one stays",2,vaultFiles().size)
+        assertNotEquals(f.name.removeSuffix(".vault"),rows("SELECT ciphertext_sha256 FROM vault2_refs").single()["ciphertext_sha256"])
+    }
+
+    /** The intake already noted its sealed file, and that file is gone or broken: sealed again and stored. */
+    @Test fun N44ANotedFileThatIsGoneOrBrokenIsSealedAgain()=long {
+        for((k,harm) in listOf<(File)->Unit>({ it.delete() },{ it.writeBytes(ByteArray(0)) },{ f -> val b=f.readBytes();b[b.size/2]=(b[b.size/2]+1).toByte();f.writeBytes(b) }).withIndex()) {
+            if(k>0) fresh()
+            val src=Source().apply{put(modified=now-300_000)};val t=Time()
+            cutAt("AFTER_REF_JOURNAL_BEFORE_ATTACH",src,t)
+            val noted=rows("SELECT ciphertext_sha256 FROM vault2_pending WHERE completed=0").single()["ciphertext_sha256"].toString()
+            harm(File(vaultDir,"$noted.vault"))
+            val r=resume(src,t);assertEquals("case $k: ${r.error}",Status.STORED,r.status)
+            assertNotEquals(noted,rows("SELECT ciphertext_sha256 FROM vault2_refs").single()["ciphertext_sha256"])
+            assertEquals(0,rows("SELECT * FROM vault2_pending WHERE completed=0").size)
+        }
+    }
+
+    /** A resumed intake (the board has moved, so it goes on by the rule of v5.7) during which the user excludes the call, the
+     * rules change, the folder access goes or the run is stopped: nothing is attached. When it is allowed again it gets in,
+     * except while it is excluded. */
+    @Test fun N45AChangeDuringAResumedIntakeStopsIt()=long {
+        for((k,name) in listOf("excluded","unconfirmed","rules","grant","stopped").withIndex()) {
+            if(k>0) fresh()
+            val src=Source().apply{put(modified=now-300_000)};val t=Time();val rules=JSONObject()
+            cutAt("AFTER_REF_JOURNAL_BEFORE_ATTACH",src,t);boardMoves()
+            fun open(s:GeneralLocalStore)=NativeDiscoverySession(s,src,selected(src),{rules},t,{now},true,config,FaultHook {})
+            var changed=false
+            store().use{s->open(s).use{n->
+                // The last step before the attach reads the sealed file once more; the change falls there.
+                keys.onDecrypt={ if(!changed) { changed=true
+                    when(name) { "excluded" -> src.excluded=true;"unconfirmed" -> src.allowed=false;"rules" -> rules.put("personalAliasDisabled",true);"grant" -> src.grant=false;else -> n.engine.cancelRun() } } }
+                try { n.engine.processNext() } finally { keys.onDecrypt={} }
+                assertTrue("$name: the change came during the intake",changed)
+                for(table in listOf("recordings","source_versions","vault2_refs","vault2_intake_receipts")) assertEquals("$name: $table",0,rows("SELECT * FROM $table").size)
+            }}
+            if(name=="excluded") { store().use{s->open(s).use{n->repeat(3){n.cycle(1,1);t.elapsed+=10}}};assertEquals("still excluded",0,rows("SELECT * FROM recordings").size) }
+            src.excluded=false;src.allowed=true;src.grant=true
+            store().use{s->open(s).use{n->repeat(5){n.cycle(1,1);t.elapsed+=10};assertEquals("$name: allowed again",Status.STORED,n.engine.rows().single().status)}}
+            assertEquals("$name: once",1,rows("SELECT * FROM source_versions").size)
+        }
+    }
+
+    /** Old failures and a changed privacy setting: they do not look new, a new file still comes first, and when the cause is
+     * gone at most 15 come in a day; one recorded over four weeks ago is tried once a week. */
+    @Test fun N46OldFailuresStayOldAfterAPrivacyChangeAndComeInAFewAtATime()=long {
+        val src=Source();val wide=Config(10,10000,kr.co.ieum.discovery.DiscoveryTypes.Config.RECHECK_MS,25_000_000,50);var wall=now
+        for(i in 1..20) { src.put("old%02d".format(i),modified=now-40*day);src.failOpens+="old%02d".format(i) }
+        val t=object:kr.co.ieum.discovery.DiscoveryTypes.Clock { var elapsed=0L;override fun now()=Moment("host_boot_1",elapsed,wall+elapsed) }
+        val rules=JSONObject();val order=ArrayList<String>()
+        fun pass(jobs:Int=30)=store().use{s->if(s.setupState()=="EMPTY")s.initializeEmpty()
+            NativeDiscoverySession(s,src,selected(src),{rules},t,{wall},true,wide).use{n->src.opens=0;order.clear()
+                repeat(2) { order+=n.cycle(1,jobs).localOutcomes;t.elapsed+=20 };src.opens}}
+        pass();val first=src.opens
+        assertEquals("the first try of each",20,first+pass())
+        assertEquals("not again the same day",0,pass())
+        wall+=2*day;assertEquals("nor two days later: once a week",0,pass())
+        // The cause is gone and a privacy setting changes: still old failures, still waiting for their week.
+        src.failOpens.clear();rules.put("personalAliasDisabled",true)
+        assertEquals(0,pass());assertEquals(0,rows("SELECT * FROM recordings").size)
+        src.put("new",sample=2,modified=now-300_000,name="SYNTHETIC_NEW.wav");assertEquals("the new file alone",1,pass())
+        wall+=6*day;assertEquals("a week on: a day's share",15,pass());assertEquals(0,pass());assertEquals(16,rows("SELECT * FROM recordings").size)
+        wall+=day+1000;assertEquals("the rest the next day",5,pass());assertEquals(21,rows("SELECT * FROM recordings").size)
     }
 }

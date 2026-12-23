@@ -12,13 +12,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object DbStore {
     /** {day, atMs, deleted{table: rows}, charsBefore, charsAfter, skipped, ms, copyAtMs, copy}, the last run. */
     const val PRUNE="dbPrune"
-    /** {count, firstMs, lastMs}: the call store refused a write because the whole store is at its limit (16 MiB or 100,000
+    /** {count, firstMs, lastMs}: the call store refused a write because the whole store is at its limit ([kr.callbrief.DbLimit] or 100,000
      * rows; [ProtectedDatabase.CAPACITY_TOTAL]). Only this one says "다 찼어요". */
     const val FULL="dbFull"
     /** {count, lastMs}: every other capacity refusal (one row over 1 MiB, or another sealed store such as the cards file). */
     const val ROW_TOO_BIG="dbRowTooBig"
     /** v5.6 (design v5.7 9-2 #3): {day, atMs, and the counts of [kr.callbrief.LedgerRetire.count]}, the last run. */
     const val RETIRE="dbRetire"
+    /** v5.8: {day, atMs, files, loose}: the sealed recordings in the vault after the daily prune, and those no reference names. */
+    const val VAULT="vaultFiles"
+    fun vaultJson(files:Int,loose:Int,now:Long):JSONObject=JSONObject().put("day",Telemetry.day(now)).put("atMs",now).put("files",files).put("loose",loose)
+    fun vaultHeartbeat(stored:Any?):JSONObject? = jsonOf(stored)?.let { o -> JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
+        .put("atMs",num(o.opt("atMs"))).put("files",num(o.opt("files"))).put("loose",num(o.opt("loose"))) }
     /** The version code whose first prune ran (not skipped): the first run after an update is queued until it is this build's. */
     const val PRUNED_VERSION="dbPruneVersion"
     /** The light and the watchdog say "다 찼어요" while the last refusal is at most this old. */

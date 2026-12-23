@@ -82,6 +82,18 @@ class CallFollowupNoticeTest:ProtectedTextHostTestBase() {
         return i
     }
 
+    /** v5.8: the session's thread does not wait for the call store (a whole-store write holds it) or the call log. */
+    @Test fun theNoticeIsMadeOffTheCallersThread() {
+        knownCounterpart()
+        val held=java.util.concurrent.CountDownLatch(1);var on:String?=null;val real=store()
+        CallFollowupNotice.background=true
+        CallFollowupNotice.store={ on=Thread.currentThread().name;held.await(20,java.util.concurrent.TimeUnit.SECONDS);real }
+        CallFollowupNotice.later(app,end)
+        assertTrue("the caller goes on",notices().isEmpty())
+        held.countDown();CallFollowupNotice.awaitIdle()
+        assertEquals("ieum-followup",on);assertEquals("김민수 대표와 통화를 정리하고 있어요",title(only().notification))
+    }
+
     @Test fun workCallGetsOneNoticeThatTurnsIntoTheResult() {
         knownCounterpart()
         CallFollowupNotice.onCallEnded(app,end)

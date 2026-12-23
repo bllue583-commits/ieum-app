@@ -98,7 +98,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         fun transcriptKeepDays(dbPercent:Int?)=if(dbPercent!=null && dbPercent>=TRANSCRIPT_FULL_PERCENT) TRANSCRIPT_KEEP_DAYS_FULL else TRANSCRIPT_KEEP_DAYS
         /** The full analysis of a record is reduced to its summary and names after this many days (review B20). */
         const val ANALYSIS_KEEP_DAYS=90L
-        /** Sealed database limit and the share of it that is worth a log line. */
+        /** The sealed store's first limit (v5.8: the one in force is [kr.callbrief.DbLimit]) and the share of it that is worth a log line. */
         const val DB_LIMIT_BYTES=16L*1024*1024
         const val DB_WARN_SHARE=0.8
         private const val TAG="CallRecordStore"
@@ -317,10 +317,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         port.execute("UPDATE call_records SET state='TRANSCRIBED' WHERE state='WAITING_KEY'")
         // v3.3: the small time list of [NumberGuard.Times] ("{...}") is kept; only the old full copies go.
         port.execute("UPDATE call_records SET segments_json='[]' WHERE segments_json!='[]' AND segments_json NOT LIKE '{%'")
-        // The sealed store holds 16 MB; a log line when it is four fifths full is the only warning (B20).
+        // A log line when it is four fifths full is the only warning (B20).
         runCatching {
             val bytes=(rows("PRAGMA page_count").single().long("page_count") ?: 0)*(rows("PRAGMA page_size").single().long("page_size") ?: 0)
-            if(bytes>=DB_LIMIT_BYTES*DB_WARN_SHARE) android.util.Log.w(TAG,"database ${bytes/1024/1024} MB of ${DB_LIMIT_BYTES/1024/1024} MB")
+            val limit=kr.callbrief.DbLimit.bytes()
+            if(bytes>=limit*DB_WARN_SHARE) android.util.Log.w(TAG,"database ${bytes/1024/1024} MB of ${limit/1024/1024} MB")
         }
         port.execute("INSERT OR REPLACE INTO app_migration VALUES(1,?)",MIGRATION_VERSION)
         migratedThisOpen=true
@@ -492,12 +493,13 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     fun trim(now:Long,dbPercent:Int?=null) { port.transaction { trimRows(now,dbPercent);null } }
     /** v3.6.1 (D1): the store's share of its limit ([StatusLights.dbPercent]: bytes or rows). v3.8 r18: the bytes are the sealed
      * file's length, as the lights and the heartbeat count them (before: the memory database's pages, which a delete does not
-     * give back until the next load, and which are not what the 16 MiB limit is measured on). */
+     * give back until the next load, and which are not what the limit is measured on). v5.8: always of 16 MiB ([DB_LIMIT_BYTES]), also under a raised line: it only
+     * decides how long transcripts stay, and a raised line must not fill up again with longer kept ones. */
     fun dbPercent():Int? = runCatching {
         val bytes=sealedFile.takeIf { it.isFile }?.length()
         val tables=rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").mapNotNull { it.str("name") }
         val total=tables.sumOf { t -> rows("SELECT count(*) AS n FROM \"${t.replace("\"","\"\"")}\"").single().long("n") ?: 0L }
-        StatusLights.dbPercent(bytes,total)
+        StatusLights.dbPercent(bytes,total,DB_LIMIT_BYTES)
     }.getOrNull()
     private fun trimRows(now:Long,dbPercent:Int?) {
         // v3.6.1 fix (review, medium): the 3-day rule of a filling store is for call transcripts only. A text ("sms:") keeps its

@@ -225,6 +225,10 @@ class EncryptedRecordingStore(
     }
     /** Recover a journaled ref, or scan only this private vault for an authenticated rename orphan.
      * Never deletes sealed blobs; never changes the captured DB fence to make a stale job fit.
+     * v5.8: one damaged file no longer ends every intake here. A journaled ref whose file is gone or damaged is forgotten
+     * and the audio is sealed again ([collect]); in the scan a file that cannot be read is passed over (at worst this
+     * recording is sealed once more), and so are the files a reference row names. Before, a vault of more than 1,000 files
+     * was refused (ORPHAN_REVIEW_REQUIRED) and one broken file stopped the scan, for good.
      */
     fun recoverPending(event: String, selectedRoot: String, childVerified: Boolean, identityVerified: Boolean,
                        excluded: () -> Boolean): Map<String, Any?> {
@@ -235,23 +239,33 @@ class EncryptedRecordingStore(
         val observation = FileCollector.Observation(p, selectedRoot, childVerified, identityVerified)
         preRead(observation, excluded)
         val binding = AudioBinding(owner, p["recording_id"].toString(), number(pending, "source_version"), pending["plaintext_sha256"].toString(), number(pending, "plaintext_bytes"))
-        val ref = if (pending["ciphertext_sha256"] != null) vault.recoverReference(pending["ciphertext_sha256"].toString(), binding, alias, token)
-        else {
+        val ref = if (pending["ciphertext_sha256"] != null) {
+            try { vault.recoverReference(pending["ciphertext_sha256"].toString(), binding, alias, token) }
+            catch (error: VaultException) {
+                if (error.code !in DAMAGED) throw error
+                port.execute("UPDATE vault2_pending SET ciphertext_sha256=NULL,storage_bytes=NULL WHERE event_id=? AND owner_key=? AND completed=0", event, owner)
+                fail("ORPHAN_REFERENCE_NOT_FOUND")
+            }
+        } else {
             val matches = mutableListOf<VaultReference>()
-            Files.list(vaultRoot).use { stream ->
-                val files = stream.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().matches(Regex("[0-9a-f]{64}\\.vault")) }.limit(1001).toArray()
-                if (files.size > 1000) fail("ORPHAN_REVIEW_REQUIRED")
-                files.map { it as Path }.sorted().forEach { file ->
-                    token.check()
-                    try { matches += vault.recoverReference(file.fileName.toString().removeSuffix(".vault"), binding, alias, token) }
-                    catch (error: VaultException) { if (error.code != "BINDING_MISMATCH") throw error }
-                }
+            val named = named()
+            for (hash in blobs().filter { it !in named }.sorted()) {
+                token.check()
+                try { matches += vault.recoverReference(hash, binding, alias, token);break }
+                catch (error: VaultException) { if (error.code in STOPS || error.code.startsWith("KEY_")) throw error }
             }
             matches.firstOrNull() ?: fail("ORPHAN_REFERENCE_NOT_FOUND")
         }
         remember(event, ref)
         return attach(pending, observation, excluded, ref)
     }
+    private fun blobs(): List<String> = Files.list(vaultRoot).use { stream ->
+        stream.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.map { it.fileName.toString() }.toArray().map { it.toString() }
+    }.filter { BLOB.matches(it) }.map { it.removeSuffix(".vault") }
+    private fun named(): Set<String> =
+        port.query("SELECT ciphertext_sha256 FROM vault2_refs WHERE owner_key=?", owner).map { it["ciphertext_sha256"].toString() }.toSet()
+    /** v5.8: (sealed files in the vault, those no reference row names: open intakes and what broken ones left), for the heartbeat. */
+    fun blobCounts(): Pair<Int, Int> { requireIo();val all = blobs();val named = named();return all.size to all.count { it !in named } }
     /** Real external auth is checked BEFORE any key, read, claim, or decrypted release. */
     internal fun withReadOnlySourceAudio(recording:String,version:Long,gate:(AudioBinding)->Boolean,consumer:(InputStream)->Unit) {
         requireIo();token.check()
@@ -273,5 +287,13 @@ class EncryptedRecordingStore(
     }
     override fun close() { cancel(); vault.close() }
 
-    companion object { const val RESUME_MS = kr.co.ieum.discovery.RecordingDiscovery.RECENT_MS }
+    companion object {
+        const val RESUME_MS = kr.co.ieum.discovery.RecordingDiscovery.RECENT_MS
+        private val BLOB = Regex("[0-9a-f]{64}\\.vault")
+        /** The file itself is gone or changed (not the key, not a busy vault). */
+        private val DAMAGED = setOf("STORAGE_MISSING", "CORRUPT_STORAGE", "INVALID_ENVELOPE", "UNSUPPORTED_ENVELOPE_VERSION", "BINDING_MISMATCH",
+            "AUTHENTICATION_FAILED", "PLAINTEXT_BINDING_MISMATCH", "INVALID_DECRYPTED_LENGTH")
+        /** What ends a scan of the vault whichever file it met (and any KEY_ code). */
+        private val STOPS = setOf("CANCELLED", "VAULT_BUSY", "UNSAFE_VAULT_LOCK")
+    }
 }

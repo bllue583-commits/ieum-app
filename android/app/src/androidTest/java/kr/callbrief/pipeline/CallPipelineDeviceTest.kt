@@ -116,6 +116,35 @@ class CallPipelineDeviceTest {
         } finally { kr.callbrief.DbFormat.loadFrom(context);clear() }
     }
 
+    /** v5.8: a store near the raised line of 24 MiB is written in format 2 and opened again on a device's own heap. The numbers
+     * go to the report: they decide whether `db.limitMiB` may go up (the emulator's heap is not the phone's). */
+    @Test fun t0_storeOfTwentyTwoMegabytesIsWrittenAndOpened() {
+        val name="limit-probe.db";val pd=kr.co.callsummary.core.android.ProtectedDatabase.file(context,name)
+        fun clear() { pd.parentFile?.listFiles()?.filter { it.name.startsWith(name) }?.forEach { it.delete() } }
+        fun heap():Long { val r=Runtime.getRuntime();return (r.totalMemory()-r.freeMemory())/1_048_576 }
+        fun port()=kr.co.callsummary.core.android.AndroidSqlPort(context,name,"CREATE TABLE w(id INTEGER PRIMARY KEY,a INTEGER,d TEXT,e TEXT)".byteInputStream())
+        clear()
+        try {
+            kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(setOf(name),"limit")
+            kr.co.callsummary.core.android.ProtectedDatabase.plainLimit(name,24*1024*1024)
+            val out=JSONObject().put("heapMaxMb",Runtime.getRuntime().maxMemory()/1_048_576).put("heapBeforeMb",heap())
+            port().use { p ->
+                p.requireProtectedPersistence()
+                p.execute("INSERT INTO w WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<40000) SELECT x,x*7919,hex(randomblob(260)),'통화 '||x FROM n")
+                kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name)
+                repeat(3) { p.execute("UPDATE w SET a=a+1 WHERE id=1") }
+                out.put("writeMs",JSONArray(kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name).map { it[1] })).put("heapAfterWritesMb",heap())
+            }
+            val st=kr.co.callsummary.core.android.ProtectedDatabase.leanStats(name)
+            out.put("bytes",st.plainBytes).put("last",st.last).put("proofMs",st.proofMs)
+            val t=System.nanoTime()
+            port().use { p -> out.put("openMs",(System.nanoTime()-t)/1_000_000L).put("heapAfterOpenMb",heap())
+                assertEquals(40_000L,(p.query("SELECT count(*) AS n FROM w").single()["n"] as Number).toLong()) }
+            report("t0_store_limit",out)
+            assertEquals("format 2, proved",2,st.last);assertTrue("over 16 MiB: ${st.plainBytes}",st.plainBytes>20L*1024*1024)
+        } finally { kr.co.callsummary.core.android.ProtectedDatabase.plainLimit(name,kr.co.callsummary.core.android.ProtectedDatabase.MAX_PLAIN_BYTES);kr.callbrief.DbFormat.loadFrom(context);clear() }
+    }
+
     @Test fun t1_modelDownloadsAndVerifies() {
         val model=model()
         val started=System.currentTimeMillis()

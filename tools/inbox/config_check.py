@@ -18,6 +18,8 @@ CANDIDATES = {"a", "b", "c"}
 # v5.6: the same sets as DbRetire.DAYS and DbRetire.KEEPS on the phone.
 RETIRE_DAYS = (0, 30, 45, 60, 90)
 REQUEST_KEEP_DAYS = (3, 14)
+# v5.8: the same set as DbLimit.SIZES on the phone.
+LIMIT_MIB = (16, 24, 32)
 # v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
 FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
 WHOLE_W = (0.02, 0.05, 0.1, 0.2)
@@ -96,7 +98,7 @@ def problems(cfg):
             out.append("db must be an object")
         else:
             for k in d:
-                if k not in ("format", "retireDays", "requestKeepDays"):
+                if k not in ("format", "retireDays", "requestKeepDays", "limitMiB"):
                     out.append(f"db: unknown key {k}")
             if "format" in d and not _int(d["format"], 1, 2):
                 out.append("db.format must be 1 or 2")
@@ -106,6 +108,9 @@ def problems(cfg):
                 out.append("db.retireDays must be one of 0, 30, 45, 60, 90")
             if "requestKeepDays" in d and not (_int(d["requestKeepDays"], 3, 14) and d["requestKeepDays"] in REQUEST_KEEP_DAYS):
                 out.append("db.requestKeepDays must be 3 or 14")
+            # v5.8 (design v5.7 10절): how large the call store may be when it is written (absent: 16).
+            if "limitMiB" in d and not (_int(d["limitMiB"], 16, 32) and d["limitMiB"] in LIMIT_MIB):
+                out.append("db.limitMiB must be 16, 24 or 32")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
@@ -189,7 +194,7 @@ def dropped(cfg, prev):
     out = [f"block {k} was in the previous file and is missing now (keep it; see the module doc)"
            for k in STICKY if k in prev and k not in cfg]
     # v5.6 (review 12/13 H): a retirement switch the phone has stored stays in force when its key goes; the file would then
-    # look switched off while the phone is not. Switching off is an explicit 0 (retireDays) or 14 (requestKeepDays).
+    # look switched off while the phone is not. Switching off is an explicit 0 (retireDays), 14 (requestKeepDays) or 16 (limitMiB, v5.8).
     p, c = prev.get("db"), cfg.get("db")
     if isinstance(p, dict) and isinstance(c, dict):
         out += [f"db.{k} was in the previous file and is missing now (the phone keeps its stored value; "
@@ -197,7 +202,7 @@ def dropped(cfg, prev):
     return out
 
 
-STICKY_DB = (("retireDays", 0), ("requestKeepDays", 14))
+STICKY_DB = (("retireDays", 0), ("requestKeepDays", 14), ("limitMiB", 16))
 
 
 def _load(path):

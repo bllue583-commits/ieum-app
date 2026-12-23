@@ -10,7 +10,10 @@
 #                   (null when the emulator does not announce the second ring: then it cannot be judged here)
 #   coldWindow      the app's process killed (am kill; when a job keeps it busy, its own kill through run-as, as the
 #                   low-memory killer would; never force-stop), then a call: the card within the limit
-#   lockedNotice    screen off and locked (keyevent 26), then a call: the card's notice with its words
+#   lockedNotice    screen off and locked, then a call: the card's notice with its words. The phone rings only once the lock
+#                   screen is seen on; when it does not come the case is not judged (null), lockedSetup is false and the
+#                   script still ends with 1
+#   lockedSetup     the lock screen came on, also from a screen that was asleep before the lock was turned on
 # and "info" (not checks, for the report): ms from ring (or dial) to the card window, and whether the window showed over the
 # locked screen (DESIGN_V4 4.2-1: to be seen on the phone). Screenshots evidence/shots/card_*.png. The log lines it judged
 # from, and per case the logcat of CallCardService, CallCardOverlay, ContactCards, CallSession (and CardStats,
@@ -91,7 +94,7 @@ keep_log() {
 begin() { adb logcat -c; adb shell log -t CallCardTest "case $1" >/dev/null 2>&1 || true; say "== $1"; }
 unlock() { adb shell locksettings set-disabled true >/dev/null 2>&1 || true; adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard >/dev/null 2>&1 || true; }
 
-checks="ringingWindow stripAfter3s goneAfterIdle serviceGone outgoing unknownOff personalNothing outgoingNoRole callWaiting coldWindow lockedNotice"
+checks="ringingWindow stripAfter3s goneAfterIdle serviceGone outgoing unknownOff personalNothing outgoingNoRole callWaiting coldWindow lockedSetup lockedNotice"
 for c in $checks; do eval "$c=false"; done
 ms_ringing=null; ms_noRole=null; ms_cold=null; locked_window=null
 write_result() {
@@ -262,29 +265,33 @@ keep_log "cold"
 
 # ---- 잠금: 화면을 끄고 잠근 채 벨 → 카드 알림(글 있음), 창은 기록만 (v3.4, DESIGN_V4 4.4-1, 4.2-1) -------------------
 begin locked
-adb shell locksettings set-disabled false >/dev/null 2>&1 || true
-# KEYCODE_POWER (26) toggles: on a screen that is already off it turns it on (device-test 289: lock screen on=false). SLEEP
-# (223) only ever turns it off; then wait until the power service says asleep and the keyguard shows, logged either way.
+# KEYCODE_POWER (26) toggles: on a screen that is already off it turns it on (device-test 289). SLEEP (223) only ever turns it
+# off. And a phone that went to sleep while the lock was still off shows no lock screen however long one waits (device-test
+# 294: hanging up, KEYCODE_ENDCALL, had put it to sleep before): so it is woken first, then put to sleep.
 wakefulness() { adb shell dumpsys power 2>/dev/null | grep -oE "mWakefulness=[A-Za-z]+" | head -1 | cut -d= -f2; }
-keyguard_on() { adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true"; }
-say "locked: before sleep wakefulness=$(wakefulness)"
-lock_on=0
-# Awake first: hanging up (KEYCODE_ENDCALL) can leave the phone asleep already, put to sleep while the lock was still off, and
-# then no keyguard ever comes (run 51207386754: before sleep Asleep, lock screen on=false; run 289 was woken by POWER).
+keyguard_on() { [ "$(adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true")" -gt 0 ]; }
+asleep() { [ "$(wakefulness)" != Awake ]; }
+locked() { asleep && keyguard_on; }
+# The hard start, on purpose: asleep with the lock off, then the lock is turned on.
+adb shell input keyevent KEYCODE_SLEEP; wait_for 5 asleep || say "locked: the screen did not go off"
+adb shell locksettings set-disabled false >/dev/null 2>&1 || true
+say "locked: start wakefulness=$(wakefulness), lock screen on=$(b keyguard_on)"
 for i in 1 2 3; do
   adb shell input keyevent KEYCODE_WAKEUP; sleep 1
   adb shell input keyevent KEYCODE_SLEEP
-  for j in 1 2 3 4 5; do sleep 1; [ "$(wakefulness)" != Awake ] && lock_on=$(keyguard_on) && [ "$lock_on" -gt 0 ] && break 2; done
+  wait_for 5 locked && { lockedSetup=true; break; }
 done
-say "locked: after sleep wakefulness=$(wakefulness), tries=$i"
-gsm call "$known"
-l_notice=false; wait_for 10 notice_words && l_notice=true
-locked_window=$(b window_up)
-say "locked: $(call_state), pid=$(app_pid), any notice=$(b notice_up), service=$(b service_up)"; notice_lines
-sleep 0.5; shot locked
-say "locked: lock screen on=$([ "$lock_on" -gt 0 ] && echo true || echo false), notice with words=$l_notice, window=$locked_window"
-[ "$l_notice" = true ] && lockedNotice=true
-hang_up "$known"
+say "locked: after sleep wakefulness=$(wakefulness), lock screen on=$(b keyguard_on), tries=$i"
+if [ "$lockedSetup" = true ]; then
+  gsm call "$known"
+  l_notice=false; wait_for 10 notice_words && l_notice=true
+  locked_window=$(b window_up)
+  say "locked: $(call_state), pid=$(app_pid), any notice=$(b notice_up), service=$(b service_up)"; notice_lines
+  sleep 0.5; shot locked
+  say "locked: notice with words=$l_notice, window=$locked_window"
+  [ "$l_notice" = true ] && lockedNotice=true
+  hang_up "$known"
+else say "locked: the lock screen did not come on, no call made"; lockedNotice=null; fi
 unlock
 keep_log "locked"
 
