@@ -117,6 +117,14 @@ class RoutineDocTest {
         listOf("mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart").forEach { assertTrue(it,prompt.contains(it)) }
     }
 
+    /** v6.2: a changed rule or format goes out under a new version (before v6.1 the rules were in the code too, so a change of one
+     * alone was seen). Changed on purpose: raise [DOC_VERSION] and add its line; never change the line of a version that went out. */
+    @Test fun changedRulesNeedANewVersion() {
+        fun sha(t:String)=java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
+        val text=doc().readText()
+        assertEquals("[분석 규칙] or [결과 형식] changed: raise the version",TEXTS[DOC_VERSION],sha(block(text,"SYSTEM","text"))+" "+sha(block(text,"SCHEMA","json")))
+    }
+
     /** Tidy v6 on (DESIGN_V4 4.3): the tidy routine's own self-report, the failure path, the number rule for rewrites and the watchdog. */
     @Test fun tidyKeepsItsOwnReportAndTheNumbers() {
         val text=File(doc().parentFile,"tidy.md").readText()
@@ -243,6 +251,8 @@ class RoutineDocTest {
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs). */
         const val TIDY_VERSION=15
+        /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

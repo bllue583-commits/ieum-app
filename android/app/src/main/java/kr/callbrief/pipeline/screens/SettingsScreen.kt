@@ -279,9 +279,12 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
 
     /** Reads everything and draws the page; with [full] false only the status lights are drawn again (after a switch or a slider,
      * whose own state is already on the screen). One at a time, in the order asked (v6.1): two at once could end the other way
-     * round, and what was read before a save was drawn over what was read after it, for good. */
-    private fun refresh(full:Boolean=true) {
+     * round, and what was read before a save was drawn over what was read after it, for good. [drawnBefore]: [draws] when the save
+     * this follows began. */
+    private fun refresh(full:Boolean=true,drawnBefore:Int?=null) {
         a.lifecycleScope.launch { refreshing.withLock {
+            // v6.2: the whole page was drawn between a save's start and here, maybe from what was read before it.
+            val whole=full || (drawnBefore!=null && drawnBefore!=draws)
             val result=runCatching { withContext(Dispatchers.IO) {
                 val snap=runCatching { settings().snapshot() }
                 val s=snap.getOrDefault(JSONObject())
@@ -304,7 +307,7 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
             } }
             if(!live())return@launch
             result.onSuccess { (s,c,m) ->
-                val lights=lightsCard?.takeIf { !full && page.findViewWithTag<View>("settings_status")===it }
+                val lights=lightsCard?.takeIf { !whole && page.findViewWithTag<View>("settings_status")===it }
                 if(lights!=null) fillLights(lights,s,c) else render(s,c,m)
             }.onFailure {
                 if(!drawn) { page.removeAllViews();CallUi.band(page,"설정");CallUi.retryCard(page,"설정을 읽지 못했어요. 다시 불러와 주세요.") { page.removeAllViews();enter() } }
@@ -313,24 +316,27 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         } }
     }
     private val refreshing=Mutex()
+    /** How many times the whole page was drawn (main thread). */
+    private var draws=0
 
     /** Runs a settings write off the main thread. [redraw]: the page is read and drawn again after it (its place kept); without,
      * only the status lights are. A failed write always draws the page again, so a switch shows what is really saved. The write and
      * what follows from it (the alarms of a new hour) are not cut off when the page closes right after ([leave]'s last save). */
     private fun save(hoursChanged:Boolean=false,redraw:Boolean=true,done:()->Unit={},block:(JSONObject)->Unit) {
+        val drawnBefore=draws
         a.lifecycleScope.launch {
             val ok=withContext(NonCancellable) { withContext(Dispatchers.IO) { runCatching { settings().update(block) }.isSuccess }
                 .also { if(it) CallPipelineStartup.settingsChanged(a,hoursChanged) } }
             if(!ok) Toast.makeText(a,"설정을 저장하지 못했어요.",Toast.LENGTH_LONG).show()
             done()
-            if(live()) refresh(full=redraw || !ok)
+            if(live()) refresh(full=redraw || !ok,drawnBefore=drawnBefore)
         }
     }
 
     private fun render(s:JSONObject,counts:Map<String,Int>,siteMemo:String?=null) {
         // Drawn again (a save, coming back from another app): the page stays where it was (review #7).
         val keep=if(drawn) CallUi.scrollY(page) else 0
-        page.removeAllViews();body=page;drawn=true
+        page.removeAllViews();body=page;drawn=true;draws++
         CallUi.band(page,"설정","처음 설정한 것도 여기서 언제든 바꿀 수 있어요")
 
         // ---- v3.1 r12-6: 지금 할 일과 진행 상황 (moved from home: first setup, 처음 정리, the voice model, missing recordings) ----

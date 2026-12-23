@@ -85,10 +85,14 @@ class RemoteConfigTest:ProtectedTextHostTestBase() {
     }
 
     // ---- what the removed parts left ----
+    // Written out here, not taken from OldParts: a name lost or mistyped there would clean nothing and still say it is done.
+    private val works=listOf("ieum.bench","ieum.bench.samples","golden-measure","ieum.review.clips")
+    private val keys6=listOf("benchConfig","benchState","samplesState","golden","reviewConfig","reviewState")
+    private val files=listOf("bench-models","bench-samples-tmp","review-whole.wav","review-ledger.json","review-ledger.json.bad","review-ledger.json.tmp","golden")
     private fun leave() {
         val d=app.noBackupFilesDir
-        OldParts.FILES.forEach { n -> if(n.contains('.')) File(d,n).writeText("x") else File(d,n).apply { mkdirs() }.resolve("a.bin").writeText("x") }
-        SecureSettings(app).update { s -> OldParts.KEYS.forEach { s.put(it,"{}") } }
+        files.forEach { n -> if(n.contains('.')) File(d,n).writeText("x") else File(d,n).apply { mkdirs() }.resolve("a.bin").writeText("x") }
+        SecureSettings(app).update { s -> keys6.forEach { s.put(it,"{}") } }
     }
     @Test fun theLeftoversGoOnceAndTheSwitchesStay() {
         read("""{"db":{"format":1,"limitMiB":24},"power":{"budgetMin":40},"kakao":{"webMax":5900}}""")
@@ -96,14 +100,17 @@ class RemoteConfigTest:ProtectedTextHostTestBase() {
         val kept=s().toString();val mine=File(app.noBackupFilesDir,"pipeline-stt").apply { mkdirs() }.resolve("m.bin").apply { writeText("m") }
         leave()
         val cancelled=ArrayList<String>();val keys=ArrayList<String>()
+        assertFalse(OldParts.gone(app,s()))
         OldParts.clean(app,{ cancelled+=it },{ keys+=it })
-        assertEquals(OldParts.WORKS,cancelled);assertEquals(listOf("callbrief.golden.v1"),keys)
-        OldParts.FILES.forEach { assertFalse(it,File(app.noBackupFilesDir,it).exists()) }
+        assertEquals(works,cancelled);assertEquals(listOf("callbrief.golden.v1"),keys)
+        files.forEach { assertFalse(it,File(app.noBackupFilesDir,it).exists()) };keys6.forEach { assertFalse(it,s().has(it)) }
+        assertTrue(OldParts.gone(app,s()))
         assertTrue(mine.isFile)
-        val now=s();assertTrue(now.getBoolean(OldParts.DONE_KEY));now.remove(OldParts.DONE_KEY)
+        val now=s();assertTrue(now.getBoolean("oldPartsGone"));now.remove("oldPartsGone")
         assertEquals(JSONObject(kept).keys().asSequence().toSet(),now.keys().asSequence().toSet())
         JSONObject(kept).let { k -> k.keys().forEach { assertEquals(it,k.get(it).toString(),now.get(it).toString()) } }
-        OldParts.clean(app,{ cancelled+=it },{ keys+=it });assertEquals("once",OldParts.WORKS.size,cancelled.size)
+        OldParts.clean(app,{ cancelled+=it },{ keys+=it });assertEquals("once",works.size,cancelled.size)
+        File(app.noBackupFilesDir,"review-whole.wav").writeText("x");assertFalse("a file is there again",OldParts.gone(app,s()))
     }
     @Test fun aStepThatFailsIsTriedAgain() {
         leave()
