@@ -4,7 +4,7 @@ import kr.co.callsummary.core.JsonCanonical
 import kr.co.callsummary.core.SqlCallRepository
 import kr.co.callsummary.core.android.AndroidSqlPort
 import kr.co.callsummary.core.android.JsonBridge
-import kr.co.ieum.discovery.DiscoveryTypes.Status
+import kr.co.callsummary.vault.EncryptedAudioVault
 
 /** Recordings given up: their intake was cut off, the board moved on, and they are older than
  * [EncryptedRecordingStore.RESUME_MS], so [EncryptedRecordingStore] refuses them for good (INTAKE_REVISION_CONFLICT) while the
@@ -16,20 +16,21 @@ import kr.co.ieum.discovery.DiscoveryTypes.Status
  * know a state cannot read the queue at all). An intake already running when the row is written ends in the attach ([has]).
  *
  * The recording in the phone's folder is never touched. The sealed copy in the vault goes only on positive evidence:
- * the open intake of a recording given up notes the file, no reference names it, and the discovery has seen the original in
- * the folder since ([Status.HELD_EXCLUDED]; a file that left the folder is MISSING_ALIAS and keeps its copy). A file nobody
- * noted is only counted ([Result.other]). */
+ * the open intake of a recording given up in an earlier run notes the file, no reference names it, and the original is read in
+ * the folder right before with the same bytes ([originalIsThere]). Otherwise the copy stays ([Result.held]): it may be the only
+ * one. A file nobody noted is only counted ([Result.other]). */
 internal object OldIntakes {
     const val TABLE="vault_given_up"
-    /** Sealed copies deleted in one run at most. */
+    /** Sealed copies deleted in one run at most (the daily run; an update and a skipped prune add runs). */
     const val DROP_A_RUN=30
     /** More than this many at once is no backlog but a mistake: nothing is given up, the count is shown ([Result.fuse]). */
     const val FUSE=200
 
     /** One run. [givenUp]: all so far; [fresh]: in this run; [fuse]: how many were not given up because of [FUSE]; [dropped]
-     * and [failed]: sealed copies deleted and not deletable now; what is left of the loose files: [waiting] (noted by an intake
-     * given up), [open] (noted by another open intake), [other] (noted by none). */
-    data class Result(val givenUp:Int,val fresh:Int,val fuse:Int,val dropped:Int,val failed:Int,val waiting:Int,val open:Int,val other:Int)
+     * and [failed]: sealed copies deleted and not deletable now; [held]: left because the original was not confirmed;
+     * what is left of the loose files: [waiting] (noted by an intake given up), [open] (noted by another open intake), [other]
+     * (noted by none). */
+    data class Result(val givenUp:Int,val fresh:Int,val fuse:Int,val dropped:Int,val failed:Int,val held:Int,val waiting:Int,val open:Int,val other:Int)
 
     /** The key of one file of one folder: a digest, so no name is kept. */
     fun key(root:String,document:String):String=JsonCanonical.digest(SqlCallRepository.map("root",root,"document",document))
@@ -70,14 +71,28 @@ internal object OldIntakes {
         due.size to 0
     }
 
-    /** The open intakes given up whose sealed copy may go now, by the queue of the selection in force ([scope]). */
-    fun droppable(port:AndroidSqlPort,owner:String,scope:String?):List<Open> = port.transaction {
-        if(scope==null || !exists(port)) return@transaction emptyList<Open>()
-        val given=port.query("SELECT recording_id FROM $TABLE").map { it["recording_id"].toString() }.toSet()
-        val seen=LedgerRetire.queue(port,setOf(LedgerRetire.ROWS)).rows.filter { it.scope==scope && it.row?.status==Status.HELD_EXCLUDED }
-            .associate { it.documentId to it.row!!.recordingId }
+    /** The open intakes of the files given up in an earlier run ([before]: [keys] as that run left them), without any whose noted
+     * file a reference names. */
+    fun ended(port:AndroidSqlPort,owner:String,before:Set<String>):List<Open> = if(before.isEmpty()) emptyList() else port.transaction {
         val named=refs(port)
-        open(port,owner).filter { it.recording in given && seen[it.document]==it.recording && it.file !in named }
+        open(port,owner).filter { key(it.root,it.document) in before && it.file !in named }
+    }
+    /** True only when the original is in the selected folder now and is the very recording that was sealed: it is found by its
+     * document, its size is the intake's, and its bytes, read once through, have the intake's hash. Anything else (no folder
+     * access or consent, a file gone, changed or of an excluded contact, any error) is false. Holds no lock of the store or
+     * the vault while it reads. */
+    fun originalIsThere(source:SelectedRecordingSource?,o:Open,check:()->Unit):Boolean {
+        if(source==null || source.rootUri!=o.root) return false
+        val bytes=(o.row["plaintext_bytes"] as? Number)?.toLong() ?: return false
+        return runCatching {
+            source.checkSelected();if(!source.collectionAccepted) return@runCatching false
+            val uri=android.provider.DocumentsContract.buildDocumentUriUsingTree(android.net.Uri.parse(o.root),o.document).toString()
+            val d=source.stat(SourceDocument(o.document,uri,"",-1,"",-1))
+            if(d.documentId!=o.document || d.size!=bytes || d.partial) return@runCatching false
+            val hash=java.security.MessageDigest.getInstance("SHA-256");val part=ByteArray(65_536);var n=0L
+            source.open(d).use { input -> while(true) { check();val r=input.read(part);if(r<0) break;n+=r;if(n>bytes) return@runCatching false;hash.update(part,0,r) } }
+            n==bytes && EncryptedAudioVault.hex(hash.digest())==o.row["plaintext_sha256"]
+        }.getOrDefault(false)
     }
     fun refs(port:AndroidSqlPort):Set<String> = port.query("SELECT ciphertext_sha256 FROM vault2_refs").map { it["ciphertext_sha256"].toString() }.toSet()
     /** Ends the intakes whose sealed copy is gone. */

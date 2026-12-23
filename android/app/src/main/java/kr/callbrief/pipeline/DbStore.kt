@@ -22,10 +22,10 @@ internal object DbStore {
     /** v5.8: {day, atMs, files, loose}: the sealed recordings in the vault after the daily prune, and those no reference names. */
     const val VAULT="vaultFiles"
     fun vaultJson(files:Int,loose:Int,now:Long,old:kr.callbrief.OldIntakes.Result?=null):JSONObject=JSONObject().put("day",Telemetry.day(now)).put("atMs",now).put("files",files).put("loose",loose)
-        .also { o -> old?.let { o.put("givenUp",it.givenUp).put("givenUpNew",it.fresh).put("fuse",it.fuse).put("dropped",it.dropped).put("dropFailed",it.failed)
+        .also { o -> old?.let { o.put("givenUp",it.givenUp).put("givenUpNew",it.fresh).put("fuse",it.fuse).put("dropped",it.dropped).put("dropFailed",it.failed).put("dropHeld",it.held)
             .put("looseGivenUp",it.waiting).put("looseOpen",it.open).put("looseOther",it.other) } }
     /** The old recordings given up ([kr.callbrief.OldIntakes.Result]); null when that step did not run (a call, an error). */
-    private val VAULT_OLD=listOf("givenUp","givenUpNew","fuse","dropped","dropFailed","looseGivenUp","looseOpen","looseOther")
+    private val VAULT_OLD=listOf("givenUp","givenUpNew","fuse","dropped","dropFailed","dropHeld","looseGivenUp","looseOpen","looseOther")
     fun vaultHeartbeat(stored:Any?):JSONObject? = jsonOf(stored)?.let { o -> JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
         .put("atMs",num(o.opt("atMs"))).put("files",num(o.opt("files"))).put("loose",num(o.opt("loose"))).also { b -> VAULT_OLD.forEach { b.put(it,num(o.opt(it))) } } }
     /** The version code whose first prune ran (not skipped): the first run after an update is queued until it is this build's. */

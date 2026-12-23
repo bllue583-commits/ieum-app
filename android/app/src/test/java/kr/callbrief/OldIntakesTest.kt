@@ -41,12 +41,13 @@ class OldIntakesTest {
         override val explicitlySyntheticScope=true
         override val rootUri="content://ieum.synthetic/tree/chosen"
         val docs=linkedMapOf<String,SourceDocument>();val bytes=hashMapOf<String,ByteArray>();var opens=0
-        override fun checkSelected(){}
+        var grant=true;val excluded=mutableSetOf<String>();var onOpen:()->Unit={}
+        override fun checkSelected(){check(grant){"SELECTED_FOLDER_READ_GRANT_REQUIRED"}}
         override fun inventory()=SourceInventory(docs.values.toList(),docs.keys.toSet(),true)
-        override fun stat(document:SourceDocument):SourceDocument=docs[document.documentId] ?: throw FileNotFoundException("SYNTHETIC_MISSING")
-        override fun excluded(document:SourceDocument)=false
-        override fun checkReadable(document:SourceDocument){}
-        override fun open(document:SourceDocument):InputStream {opens++;return ByteArrayInputStream(bytes.getValue(document.documentId))}
+        override fun stat(document:SourceDocument):SourceDocument {checkSelected();return docs[document.documentId] ?: throw FileNotFoundException("SYNTHETIC_MISSING")}
+        override fun excluded(document:SourceDocument)=document.documentId in excluded
+        override fun checkReadable(document:SourceDocument){checkSelected();check(document.documentId !in excluded){"EXCLUDED_BEFORE_READ"}}
+        override fun open(document:SourceDocument):InputStream {checkReadable(document);opens++;onOpen();return ByteArrayInputStream(bytes.getValue(document.documentId))}
         /** A recording made at [at], named as the phone's recorder does. */
         fun put(id:String,at:Long,sample:Int=id.hashCode() and 0xfff,modified:Long=at) {
             val b=ByteBuffer.allocate(52).order(ByteOrder.LITTLE_ENDIAN).apply{put("RIFF".toByteArray());putInt(44);put("WAVEfmt ".toByteArray());putInt(16);putShort(1);putShort(1);putInt(8000);putInt(16000);putShort(2);putShort(16);put("data".toByteArray());putInt(8);repeat(4){putShort(sample.toShort())}}.array()
@@ -65,7 +66,6 @@ class OldIntakesTest {
         GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)
     },{wall},fault)
     private fun selected(src:Source,revision:Long=1)=Selection(GeneralLocalStore.OWNER+"_synthetic",src.rootUri,revision)
-    private fun scope(src:Source)=ProtectedDiscoveryQueue.scopeOf(selected(src))
     /** Two looks at the folder; the queue's rows by document id afterwards. */
     private fun look(src:Source,t:Time,rules:JSONObject=JSONObject(),revision:Long=1,fault:(String)->Unit={}):Map<String,Row> {
         val s=store(t.wall,fault);if(s.setupState()=="EMPTY")s.initializeEmpty()
@@ -73,11 +73,12 @@ class OldIntakesTest {
     }
     private fun rows(sql:String)=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use{it.requireProtectedPersistence();it.query(sql)}
     private fun count(table:String)=rows("SELECT * FROM $table").size
-    private fun boardMoves()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { p -> p.requireProtectedPersistence()
-        p.transaction { p.execute("UPDATE board_state SET revision=revision+1");null } }
+    private fun port()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql"))
+    private fun sql(text:String) { port().use { p -> p.requireProtectedPersistence();p.transaction { p.execute(text);null } } }
+    private fun boardMoves()=sql("UPDATE board_state SET revision=revision+1")
     private val vaultDir get()=File(context.noBackupFilesDir,"local-recordings-v2/audio-vault-v2")
     private fun files()=vaultDir.list()!!.filter { it.endsWith(".vault") }.toSet()
-    private fun end(src:Source,wall:Long=now)=store(wall).use { it.endOldIntakes(scope(src),wall) }
+    private fun end(src:Source,wall:Long=now)=store(wall).use { it.endOldIntakes(src,wall) }
     /** The files of [src] are sealed and noted but never attached, the board moves on, and a call of yesterday is stored. */
     private fun stuck(src:Source,t:Time) {
         look(src,t) { at -> if(at=="AFTER_REF_JOURNAL_BEFORE_ATTACH") throw IllegalStateException("SYNTHETIC_STOP") }
@@ -93,12 +94,12 @@ class OldIntakesTest {
         assertEquals("still to be tried",Status.RETRY,look(src,t).getValue("a").status)
         val junk=File(vaultDir,"%064x.vault".format(7)).apply { writeText("broken") }
         val first=end(src)
-        assertEquals(OldIntakes.Result(givenUp=2,fresh=2,fuse=0,dropped=0,failed=0,waiting=2,open=0,other=1),first)
+        assertEquals(OldIntakes.Result(givenUp=2,fresh=2,fuse=0,dropped=0,failed=0,held=0,waiting=2,open=0,other=1),first)
         assertEquals(4,files().size)
         src.opens=0;val q=look(src,t);assertEquals("not read again",0,src.opens)
         for(id in listOf("a","b")) { assertEquals(Status.HELD_EXCLUDED,q.getValue(id).status);assertNull(q.getValue(id).pending) }
         val second=end(src)
-        assertEquals(OldIntakes.Result(givenUp=2,fresh=0,fuse=0,dropped=2,failed=0,waiting=0,open=0,other=1),second)
+        assertEquals(OldIntakes.Result(givenUp=2,fresh=0,fuse=0,dropped=2,failed=0,held=0,waiting=0,open=0,other=1),second)
         assertEquals(setOf(junk.name,rows("SELECT ciphertext_sha256 FROM vault2_refs").single()["ciphertext_sha256"].toString()+".vault"),files())
         assertEquals(0,rows("SELECT * FROM vault2_pending WHERE completed=0").size)
         store().use { s -> assertEquals("their requests go with the prune",2,s.pruneLedger(now).deleted[LedgerPrune.REQUESTS]) }
@@ -167,11 +168,61 @@ class OldIntakesTest {
         look(src,t,rules);assertEquals("both sealed copies",2,end(src,t.wall).dropped);assertEquals(1,count("recordings"));assertEquals(1,files().size)
     }
 
-    /** The original left the folder: the sealed copy may be the only one, so it stays. */
-    @Test fun O05ACopyWhoseOriginalLeftTheFolderStays()=worker {
+    /** A sealed copy that may be the only one stays: the original gone, the folder not readable, another file of the same name
+     * and place (other size, or the same size and other sound), a contact excluded, no folder at all. With the original back,
+     * it goes. */
+    @Test fun O05ACopyWhoseOriginalIsNotConfirmedStays()=worker {
+        val at=now-20*day;val src=Source().apply{put("a",at)};val t=Time(now);stuck(src,t);assertEquals(1,end(src).fresh)
+        val doc=src.docs.getValue("a");val bytes=src.bytes.getValue("a")
+        fun stays(why:String) { val r=end(src);assertEquals(why,0,r.dropped);assertEquals(why,1,r.held);assertEquals(why,1,r.waiting);assertEquals(why,2,files().size) }
+        look(src,t);src.docs.remove("a");stays("gone, though the last look saw it");look(src,t);stays("gone");src.docs["a"]=doc
+        src.grant=false;stays("no folder access");src.grant=true
+        src.docs["a"]=doc.copy(size=doc.size+2);stays("another size");src.docs["a"]=doc.copy(size=-1);stays("size not known");src.docs["a"]=doc
+        src.bytes["a"]=bytes.copyOf().also { it[it.lastIndex]=(it.last()+1).toByte() };stays("other sound");src.bytes["a"]=bytes.copyOf(48);stays("cut short");src.bytes["a"]=bytes
+        src.excluded+="a";src.opens=0;stays("an excluded contact");assertEquals("nor is it read",0,src.opens);src.excluded.clear()
+        assertEquals("no folder",0,store().use { it.endOldIntakes(null,now) }.dropped)
+        assertEquals(1,end(src).dropped);assertEquals(1,files().size)
+    }
+
+    /** A contact excluded before the give-up: the run that gives the file up never deletes its copy, and later ones neither while
+     * it is excluded. */
+    @Test fun O10OneExcludedBeforeItIsGivenUp()=worker {
+        val src=Source().apply{put("a",now-20*day)};val t=Time(now);stuck(src,t)
+        src.excluded+="a";assertEquals(Status.HELD_EXCLUDED,look(src,t).getValue("a").status)
+        val first=end(src);assertEquals(1,first.fresh);assertEquals(0,first.dropped+first.held);assertEquals(2,files().size)
+        val next=end(src);assertEquals(0,next.dropped);assertEquals(1,next.held);assertEquals(2,files().size)
+    }
+
+    /** A noted file that a reference names is never deleted, whatever else says it may go. */
+    @Test fun O11AReferencedFileStays()=worker {
         val src=Source().apply{put("a",now-20*day)};val t=Time(now);stuck(src,t);assertEquals(1,end(src).fresh)
-        src.docs.remove("a");look(src,t)
-        val r=end(src);assertEquals(0,r.dropped);assertEquals(1,r.waiting);assertEquals(2,files().size)
+        val stored=rows("SELECT ciphertext_sha256 FROM vault2_refs").single()["ciphertext_sha256"].toString()
+        sql("UPDATE vault2_pending SET ciphertext_sha256='$stored' WHERE completed=0")
+        assertEquals(0,end(src).dropped);assertTrue("$stored.vault" in files());assertEquals(2,files().size)
+        val recording=rows("SELECT recording_id FROM ${OldIntakes.TABLE}").single()["recording_id"].toString()
+        store().use { s -> try { s.encrypted.dropGivenUp(recording,stored);fail("a referenced file") } catch(e:VaultException) { assertEquals("IMMUTABLE_VAULT_REFERENCE",e.code) } }
+        assertTrue("$stored.vault" in files())
+    }
+
+    /** 201 at once: nothing is given up and the count is shown; 200 are. */
+    @Test fun O12TooManyAtOnceGiveNothingUp()=worker {
+        val src=Source().apply{put("a",now-20*day)};val t=Time(now);stuck(src,t)
+        val pending=rows("SELECT * FROM vault2_pending WHERE completed=0").single();val request=rows("SELECT * FROM discovery_intake_requests WHERE document_id='a'").single()
+        port().use { p -> p.requireProtectedPersistence();p.transaction { for(i in 1..OldIntakes.FUSE) for((table,row) in listOf("vault2_pending" to pending+("event_id" to "copy$i"),
+            "discovery_intake_requests" to request+("operation_id" to "copy$i")+("document_id" to "copy$i")))
+            p.execute("INSERT INTO $table(${row.keys.joinToString(",")}) VALUES(${row.keys.joinToString(",") { "?" }})",*row.values.toTypedArray());null } }
+        val r=end(src);assertEquals(0,r.fresh);assertEquals(0,r.givenUp);assertEquals(OldIntakes.FUSE+1,r.fuse);assertEquals(0,r.dropped)
+        sql("DELETE FROM vault2_pending WHERE event_id='copy1'")
+        val s=end(src);assertEquals(OldIntakes.FUSE,s.fresh);assertEquals(0,s.fuse)
+    }
+
+    /** While the original is read, the store is free: another thread writes to it and the vault answers. */
+    @Test fun O13NothingIsLockedWhileTheOriginalIsRead()=worker {
+        val src=Source().apply{put("a",now-20*day)};val t=Time(now);stuck(src,t);end(src)
+        val other=Executors.newSingleThreadExecutor();var ran=0
+        src.onOpen={ ran++;other.submit { boardMoves();store().use { it.vaultCounts();it.encrypted.initializationInspection() } }.get(20,TimeUnit.SECONDS) }
+        try { assertEquals(1,end(src).dropped) } finally { src.onOpen={};other.shutdownNow() }
+        assertEquals(1,ran)
     }
 
     /** Given up while its intake runs, right before the attach: nothing is attached, and nothing refers to a deleted file. */
@@ -199,9 +250,9 @@ class OldIntakesTest {
 
     /** The heartbeat's numbers: as counted, and null when the step did not run. */
     @Test fun O08TheHeartbeatHoldsNumbersOnly() {
-        val r=OldIntakes.Result(givenUp=88,fresh=3,fuse=0,dropped=30,failed=1,waiting=57,open=2,other=4)
+        val r=OldIntakes.Result(givenUp=88,fresh=3,fuse=0,dropped=30,failed=1,held=5,waiting=57,open=2,other=4)
         val beat=DbStore.vaultHeartbeat(DbStore.vaultJson(500,63,now,r).put("홍길동",1).toString())!!
-        assertEquals(listOf(88L,3L,0L,30L,1L,57L,2L,4L),listOf("givenUp","givenUpNew","fuse","dropped","dropFailed","looseGivenUp","looseOpen","looseOther").map { beat.getLong(it) })
+        assertEquals(listOf(88L,3L,0L,30L,1L,5L,57L,2L,4L),listOf("givenUp","givenUpNew","fuse","dropped","dropFailed","dropHeld","looseGivenUp","looseOpen","looseOther").map { beat.getLong(it) })
         assertFalse(beat.has("홍길동"))
         val without=DbStore.vaultHeartbeat(DbStore.vaultJson(500,63,now).toString())!!
         assertTrue(without.isNull("givenUp"));assertEquals(63L,without.getLong("loose"))

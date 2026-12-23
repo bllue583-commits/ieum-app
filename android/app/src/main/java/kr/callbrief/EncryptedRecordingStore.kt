@@ -130,7 +130,7 @@ class EncryptedRecordingStore(
         if (port.query("SELECT 1 FROM vault2_refs WHERE ciphertext_sha256=? AND owner_key=?", ref.ciphertextSha256, owner).isEmpty()) fail("ENCRYPTED_REFERENCE_REQUIRED")
         return vault.deleteBlob(ref.ciphertextSha256, token)
     }
-    /** Deletes the sealed copy an intake given up had noted ([OldIntakes.droppable]). Refused while any reference names the file
+    /** Deletes the sealed copy an intake given up had noted ([OldIntakes.ended]). Refused while any reference names the file
      * or the recording is not given up; no reference can be made to it afterwards ([attach]). False when it was gone already. */
     internal fun dropGivenUp(recording: String, ciphertext: String): Boolean {
         requireIo()
