@@ -873,6 +873,13 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             .put("status","${firms[(i+1)%10]} 회신 대기, 다음 주 결정 예정").put("days",(i*3)%25+1).apply { if(i==2) put("unsure",true) } }))
         put("changed",JSONArray((0 until changed).map { i -> "${firms[(i+4)%10]} ${works[(i+1)%10]} 날짜가 11/${25+i%5}로 바뀜" }))
     }
+    /** v6.7: the first morning after the update may still bring a v17 report with doneCheck[]: the rest is drawn as it is. */
+    @Test fun aReportWithTheOldDoneCheckIsDrawnWithoutIt() {
+        fun r():JSONObject=withBoard(tagged(8))
+        val old=r().put("doneCheck",JSONArray(listOf(JSONObject().put("what","안전 교육 일지 제출").put("who","본사"))))
+        assertEquals(KakaoReport.webData(r(),false).toString(),KakaoReport.webData(old,false).toString());assertEquals(MorningBoard.read(r(),day),MorningBoard.read(old,day))
+        assertEquals(KakaoReport.compose(r(),picture=false).let { c -> c.chat to c.list },KakaoReport.compose(old,picture=false).let { c -> c.chat to c.list })
+    }
     @Test fun aV11ReportGivesTheSameWebDataAsBefore() {
         val d=KakaoReport.webData(tagged(8),false)
         assertEquals(setOf("v","day","label","phone","head","today","inProgress","check","yesterday","late").filter { d.has(it) }.toSet(),d.keys().asSequence().toSet())
@@ -974,6 +981,10 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         val b=MorningBoard.read(r,day)
         assertEquals("",b.calls[0].who);assertEquals("",b.calls[0].name);assertEquals("",b.calls[0].since);assertEquals("",b.check[0].who)
         assertFalse(KakaoReport.webData(r,false).toString().contains("null"))
+        val t=report().put("today",JSONArray(listOf(JSONObject().put("id","a").put("what","견적서").put("who",JSONObject.NULL).put("since",JSONObject.NULL).put("status",JSONObject.NULL))))
+            .put("yesterday",JSONArray(listOf(JSONObject().put("who",JSONObject.NULL).put("what","단가 이야기"))))
+        assertFalse(KakaoReport.webData(t,false).toString().contains("null"))
+        assertFalse(KakaoReport.compose(t,picture=false).chat.any { "null" in it.text })
     }
     @Test fun theWebCapComesFromTheConfigAndStaysInRange() = runBlocking {
         assertEquals(2000,KakaoReport.WEB_FRAGMENT_MAX);assertEquals(2000,KakaoReport.webMaxIn(null))

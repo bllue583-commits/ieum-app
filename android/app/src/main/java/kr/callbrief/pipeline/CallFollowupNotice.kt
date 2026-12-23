@@ -318,12 +318,13 @@ internal object CallFollowupNotice {
             val db=store(context)
             val company=e?.company ?: recordId?.let { db.record(it)?.analysis?.counterpartCompany }
             val item=db.addUserItem(text,company,recordId)
-            if(item!=null) NotifLedger.tapped(context,NotifLedger.slot(TAG,id)) // v6.7: a memo typed on the notice is a use of it
             if(item!=null && e!=null) {
                 val next=e.copy(items=e.items+item,record=e.record ?: recordId)
                 save(context) { list -> list.map { if(it.id==e.id) next else it } }
                 repost(context,next)
             } else e?.let { repost(context,it) }
+            // v6.7: a memo typed on the notice is a use of it; after the repost, which is then the same notice, not one more.
+            if(item!=null) NotifLedger.tapped(context,NotifLedger.slot(TAG,id))
             item!=null
         } catch(t:Throwable) {
             Log.w(LOG,"memo not kept: ${t.javaClass.simpleName}")

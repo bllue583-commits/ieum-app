@@ -191,6 +191,8 @@ class CallFollowupNoticeTest:ProtectedTextHostTestBase() {
         assertEquals("탄탄이엔씨",item.company)
         assertEquals("user",store().cardRows("SELECT source FROM workflow_items WHERE id=?",item.id).single()["source"])
         assertTrue(big(only().notification).contains("메모 1개를 체크할 일에 넣었어요"))
+        // v6.7: the notice posted again with the memo is the same one, used once.
+        NotifLedger.heartbeat(kr.callbrief.SecureSettings(app).snapshot(),System.currentTimeMillis()).getJSONObject("followup").let { assertEquals(1,it.getInt("posted"));assertEquals(1,it.getInt("tap")) }
         // An empty line keeps nothing.
         assertFalse(NotificationActions.handle(app,memo(only().notification,"  ")))
         // The record comes: the memo is bound to its call, and the result does not touch it.

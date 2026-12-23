@@ -210,28 +210,28 @@ object KakaoReport {
         val day=runCatching { LocalDate.parse(o.optString("day")) }.getOrElse { CallRecordStore.kstDay(clock()) }
         val head=o.optJSONObject("head") ?: JSONObject()
         val yesterday=objects(o.optJSONArray("yesterday")).take(8).mapNotNull { y ->
-            val who=clean(y.optString("who"));val what=clean(y.optString("what"))
+            val who=MorningBoard.text(y,"who");val what=MorningBoard.text(y,"what")
             when { what.isEmpty() -> who.ifEmpty { null };who.isEmpty() -> what;else -> clean("$who: $what") } }
         val todays=objects(o.optJSONArray("today")).take(TODAY_MAX)
         val items=todays.mapNotNull { t ->
-            val what=clean(t.optString("what")).ifEmpty { return@mapNotNull null }
-            val who=clean(t.optString("who"));val since=clean(t.optString("since"))
+            val what=MorningBoard.text(t,"what").ifEmpty { return@mapNotNull null }
+            val who=MorningBoard.text(t,"who");val since=MorningBoard.text(t,"since")
             ListItem(what,clean(listOf(since,who).filter { it.isNotEmpty() }.joinToString(LIST_DOT)),tagOf(t))
         }.sortedBy { TAGS.indexOf(it.tag) }
         val today=todays.mapNotNull { t ->
-            val what=clean(t.optString("what")).ifEmpty { return@mapNotNull null }
+            val what=MorningBoard.text(t,"what").ifEmpty { return@mapNotNull null }
             // The context line: who asked, and the state when there is one, else when it was asked (DESIGN_V5 1절 ③).
-            val note=listOf(clean(t.optString("who")),clean(t.optString("status")).ifEmpty { clean(t.optString("since")) }).filter { it.isNotEmpty() }
+            val note=listOf(MorningBoard.text(t,"who"),MorningBoard.text(t,"status").ifEmpty { MorningBoard.text(t,"since") }).filter { it.isNotEmpty() }
             if(note.isEmpty()) what else clean("$what (${note.joinToString(", ")})") }
         // r25 review M: a v12 issue ({what, status}) reads "제목: 현황" as the v11 line did; a doubt says "(확인 필요)".
         val inProgress=objects(o.optJSONArray("inProgress")).take(3).mapNotNull { i ->
-            val what=clean(i.optString("what")).ifEmpty { return@mapNotNull null };val status=MorningBoard.text(i,"status")
+            val what=MorningBoard.text(i,"what").ifEmpty { return@mapNotNull null };val status=MorningBoard.text(i,"status")
             clean((if(status.isEmpty()) what else "$what: $status")+(if(i.opt("unsure")==true) " ($UNSURE_WORDS)" else "")) }
         val check=objects(o.optJSONArray("check")).take(3).mapNotNull { c ->
-            val what=clean(c.optString("what")).ifEmpty { return@mapNotNull null };val who=clean(c.optString("who"))
+            val what=MorningBoard.text(c,"what").ifEmpty { return@mapNotNull null };val who=MorningBoard.text(c,"who")
             if(who.isEmpty()) what else clean("$what ($who)") }
         val late=objects(o.optJSONArray("late")).take(LATE_ITEMS).mapNotNull { y ->
-            val who=clean(y.optString("who"));val what=clean(y.optString("what"))
+            val who=MorningBoard.text(y,"who");val what=MorningBoard.text(y,"what")
             when { what.isEmpty() -> who.ifEmpty { null };who.isEmpty() -> what;else -> clean("$who: $what") } }
         fun n(key:String,fallback:Int)=head.optInt(key,-1).takeIf { it>=0 } ?: fallback
         val board=MorningBoard.read(o,day)
@@ -325,13 +325,13 @@ object KakaoReport {
         fun n(k:String)=head.optInt(k,0).coerceAtLeast(0)
         fun arr(name:String,max:Int,keys:List<String>):JSONArray = JSONArray().apply {
             objects(o.optJSONArray(name)).take(max).forEach { x ->
-                val row=JSONObject();keys.forEach { k -> row.put(k,clean(x.optString(k))) }
+                val row=JSONObject();keys.forEach { k -> row.put(k,MorningBoard.text(x,k)) }
                 if(row.optString("what").isNotEmpty() || row.optString("who").isNotEmpty()) put(row) } }
         val today=JSONArray()
         objects(o.optJSONArray("today")).take(TODAY_MAX).map { t -> t to tagOf(t) }.sortedBy { TAGS.indexOf(it.second) }.forEach { (t,tag) ->
-            val what=clean(t.optString("what"));if(what.isEmpty()) return@forEach
-            today.put(JSONObject().put("what",what).put("who",clean(t.optString("who"))).put("since",clean(t.optString("since")))
-                .put("status",clean(t.optString("status"))).put("tag",tag)) }
+            val what=MorningBoard.text(t,"what");if(what.isEmpty()) return@forEach
+            today.put(JSONObject().put("what",what).put("who",MorningBoard.text(t,"who")).put("since",MorningBoard.text(t,"since"))
+                .put("status",MorningBoard.text(t,"status")).put("tag",tag)) }
         val day=runCatching { LocalDate.parse(o.optString("day")) }.getOrElse { CallRecordStore.kstDay(clock()) }
         val board=MorningBoard.read(o,day)
         return JSONObject().put("v",1).put("day",day.toString()).put("label",dayLabel(day)).put("phone",phone)

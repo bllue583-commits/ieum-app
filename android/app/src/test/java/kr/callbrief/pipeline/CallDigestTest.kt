@@ -99,7 +99,7 @@ class CallDigestTest:ProtectedTextHostTestBase() {
 
     /** v6.7: the title is the first item itself, never one that looks finished; the locked screen never shows it. */
     @Test fun theMorningTitleIsTheFirstThingToDoAndTheLockScreenHidesIt() {
-        val today=LocalDate.of(2026,11,7);val at=kst("2026-11-06T10:00:00")
+        val today=CallUi.today();val at=today.minusDays(1).atTime(10,0).atZone(CallRecordStore.KST).toInstant().toEpochMilli() // "어제 요청" goes by the real day
         fun item(id:String,title:String,status:String="open",company:String?=null,tentative:Boolean=false,ms:Long=at)=CallTodoItem(id,title,"",status,1,company,ms,null,tentative)
         val m=CallDigestText.morning(listOf(item("a","끝난 듯한 일","needs_confirmation",ms=at+2),item("b","견적서 보내기",company="가나건설",ms=at+1),item("c","도면 받기")),today)
         assertEquals("[가나건설] 견적서 보내기",m.title);assertEquals("도면 받기, 어제 요청",m.text)
@@ -108,7 +108,7 @@ class CallDigestTest:ProtectedTextHostTestBase() {
         val one=CallDigestText.morning(listOf(item("b","30톤 반입 확인",tentative=true)),today)
         assertEquals("30톤 반입 확인",one.title);assertEquals("어제 요청, 확인 필요",one.text)
         val finished=CallDigestText.morning(listOf(item("a","끝난 듯한 일","needs_confirmation")),today)
-        assertEquals(CallDigestText.NOTHING_TITLE,finished.title);assertEquals("끝난 듯한 일, 어제 요청",finished.text)
+        assertEquals(CallDigestText.NOTHING_TITLE,finished.title);assertEquals(CallDigestText.ONLY_FINISHED,finished.text);assertEquals(listOf(CallDigestText.ONLY_FINISHED),finished.lines)
         val none=CallDigestText.morning(emptyList(),today)
         assertEquals("오늘 새로 챙길 일은 없어요",none.title);assertEquals("체크할 일이 없어요",none.text);assertTrue(none.lines.isEmpty())
         assertEquals(none.title,CallDigestText.publicTitle(CallDigestSchedule.MORNING,none))
