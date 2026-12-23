@@ -2,8 +2,9 @@
 
 The phone puts the masked report in the URL fragment (#d=): zlib deflate, then base64url without padding
 (KakaoReport.packWeb; its own round trip is in KakaoReportTest). Here: the page's decoder (the DECODE block, run in node
-when node 18 or later is there) gives back the same JSON from a fragment made the phone's way, and the page calls nothing
-outside itself (no script, font, image or analytics address, a policy that forbids requests, noindex, no-referrer).
+when node 18 or later is there) gives back the same JSON from a fragment made the phone's way, the page draws old and new
+reports (its script in node over a small stand-in for the document), and it calls nothing outside itself (no address at all, a
+policy that allows only the font and logo files beside the page, noindex, no-referrer).
 """
 import base64, json, os, re, shutil, subprocess, tempfile, unittest, zlib
 
@@ -44,13 +45,62 @@ class ReportPageTest(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", text)
         self.assertIn("width=device-width", text)
         self.assertIn("더 많은 내용은 앱에서 볼 수 있어요", text)
-        for tag in ("important", "confirm", "request", "regular", "optional"):
-            self.assertIn(f"--t-{tag}", text)
+        # v7.0: the kinds of a to-do have no colour of their own any more (white on orange was 2.8:1); 중요 is the soft blue one.
+        self.assertNotIn("--t-", text)
         # v4.4 r25-2: "waiting" is a block of the board now (r.waiting), never a tag.
         for gone in ("urgent", "waiting"):
-            self.assertNotIn(f"--t-{gone}", text)
             self.assertNotIn(f'{gone}:"', text)
         self.assertNotIn("urgent", text)
+
+    def test_only_the_files_beside_the_page_are_asked_for(self):
+        # v7.0: the fonts and the logo lie beside the page, whole, so what is asked for never depends on the report's words
+        # (the split "dynamic subset" of the font would show which letters it has).
+        text = page()
+        self.assertIn("img-src 'self'; font-src 'self'; connect-src 'none'", text)
+        self.assertNotIn("unicode-range", text)
+        files = re.findall(r"src:url\(([^)]+)\)", text) + re.findall(r'(?:src|srcset)="([^"]+\.webp)"', text)
+        self.assertEqual(["Pretendard-Bold.subset.woff2", "Pretendard-Regular.subset.woff2", "Pretendard-SemiBold.subset.woff2",
+                          "logo-dark.webp", "logo-light.webp"], sorted(files))
+        for f in files:
+            self.assertLess(1000, os.path.getsize(os.path.join(os.path.dirname(PAGE), f)))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_old_and_new_reports_are_drawn(self):
+        # The page changes for every phone at once, so it must still draw the reports of app versions before the board.
+        script = re.search(r"<script>(.*?)</script>", page(), re.S).group(1)
+        dom = """
+        function E(t){this.t=t;this.c=[];this.style={};this.className="";this.a={}}
+        E.prototype={appendChild(x){this.c.push(x);return x},setAttribute(k,v){this.a[k]=v},addEventListener(){},
+          set textContent(v){this.c=v===""?[]:[{x:String(v)}]},get textContent(){return this.c.map(n=>"x" in n?n.x:n.textContent).join("|")},
+          querySelector(s){for(const n of this.c){if(n.t===s||("."+n.className)===s)return n;const f=n.querySelector&&n.querySelector(s);if(f)return f}return null}};
+        const root=new E("main"),msg=new E("p");
+        globalThis.document={createElement:t=>new E(t),createTextNode:v=>({x:v}),getElementById:i=>i==="page"?root:msg,querySelector:()=>null};
+        globalThis.location={hash:""};globalThis.window=globalThis;
+        """
+        def draw(report):
+            with tempfile.TemporaryDirectory() as tmp:
+                f = os.path.join(tmp, "draw.js")
+                with open(f, "w", encoding="utf-8") as h:
+                    h.write(dom + script + "\nshow(" + json.dumps(report) + ");"
+                            "const lift=root.querySelector('.lift');process.stdout.write(JSON.stringify([root.textContent,lift?lift.c.length:0]));")
+                out = subprocess.run(["node", f], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, out.returncode, out.stderr)
+            return json.loads(out.stdout)
+        words, rows = draw(SAMPLE)
+        self.assertEqual(2, rows)
+        self.assertTrue(words.startswith("11/13(금)|아침 보고|"), words)
+        for w in ("견적서 보내기|어제 요청, △△철강|중요", "3일 전 요청, 본사|메일 발송 확인 완료|요청", "철근 단가 재견적: 업체 회신 대기",
+                  "더 많은 내용은 앱에서 볼 수 있어요|11/13(금) 아침 보고 기준"):
+            self.assertIn(w, words)
+        self.assertNotIn("Open-Meteo", words)
+        words, _ = draw(dict(SAMPLE, waiting=[{"who": "최서준 대리", "company": "다라전기", "what": "배선 견적서", "since": "11/3", "days": 10, "unsure": True}],
+                             week=[{"date": "2026-11-13", "label": "11/13(금)", "near": "오늘", "items": ["3층 타설"], "x": [61, 70, 12, -1, 6, 3, 12, -2], "k": [1]}]))
+        self.assertIn("다라전기 최서준 대리|확인 필요|, 배선 견적서, 11/3 약속|10|일째", words)
+        self.assertIn("오늘|11/13(금)|비 70%  -1°/6°|3층 타설|일평균 3℃", words)
+        self.assertTrue(words.endswith("날씨 Open-Meteo, 인천 기준|한중 콘크리트 기준: 일평균 4℃ 이하 또는 타설 후 24시간 최저 0℃ 이하"), words)
+        words, rows = draw({"v": 1, "day": "2026-10-30", "head": {}})
+        self.assertEqual(0, rows)
+        self.assertIn("새로 챙길 일 없음", words)
 
     def test_pack_is_base64url_without_padding(self):
         d = pack(SAMPLE)
@@ -91,7 +141,7 @@ class ReportPageTest(unittest.TestCase):
 
     def test_long_blocks_fold_without_script(self):
         # r25 review: five rows a block (the to-dos all, the week three days), the rest in details/summary (no script, the CSP
-        # stays); the day the report stands for under the numbers.
+        # stays); the day the report stands for at the foot (v7.0).
         text = page()
         self.assertIn("var SHOW=5;", text)
         self.assertIn('el("details","more")', text)
@@ -124,12 +174,12 @@ class ReportPageTest(unittest.TestCase):
         # v4.5 r26-2: a day's forecast as numbers (x) and caution kinds (k), the site's name (wl); an old fragment has none
         # and the page draws the week as before. The source line only when a day showed weather.
         text = page()
-        self.assertIn('weekBlock(r.week||[],r.wl)', text)
+        self.assertIn('weekBlock(r.week||[],r.wl,foot)', text)
         self.assertIn('var wx=wxHead(d.x);if(wx)', text)
-        self.assertIn('if(shown)s.appendChild(el("p","src","날씨 Open-Meteo, "+(site||"인천")+" 기준"));', text)
+        self.assertIn('if(shown)foot.push("날씨 Open-Meteo, "+(site||"인천")+" 기준");', text)
         self.assertIn('(Array.isArray(d.k)?d.k:[]).slice(0,2)', text)
-        # r26-3: the criterion's words once under the source, only with a cold line.
-        self.assertIn('if(cold)s.appendChild(el("p","src rule",COLD_RULE));', text)
+        # r26-3: the criterion's words once under the source (v7.0: both at the foot of the page), only with a cold line.
+        self.assertIn('if(cold)foot.push(COLD_RULE);', text)
         self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", "no emoji")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")

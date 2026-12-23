@@ -6,79 +6,89 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <!-- r18 (user 11/13): the morning report's web view. The report rides in the URL fragment (#d=, zlib + base64url), which the
-     browser never sends to the server; this page calls nothing outside itself (no script, font or analytics; the policy below
-     forbids any request). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+     browser never sends to the server; this page calls nothing outside itself (no script, no analytics; the policy below forbids
+     any request but for the font and logo files that lie beside this page, the same ones whatever the report says). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>이음 아침 보고</title>
 <style>
-:root{--bg:#f2f4f6;--card:#ffffff;--ink:#191f28;--sub:#6b7684;--line:#e5e8eb;--accent:#3268f0;
-  --t-important:#e5484d;--t-confirm:#d98a00;--t-request:#3268f0;--t-regular:#12a150;--t-optional:#8b95a1}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#101215;--card:#1b1e23;--ink:#eceef1;--sub:#9aa4b0;--line:#2b3038;--accent:#6f96ff;
-  --t-important:#ff6b6f;--t-confirm:#f0b030;--t-request:#6f96ff;--t-regular:#3dcc7a;--t-optional:#9aa4b0}}
-:root[data-theme="dark"]{--bg:#101215;--card:#1b1e23;--ink:#eceef1;--sub:#9aa4b0;--line:#2b3038;--accent:#6f96ff;
-  --t-important:#ff6b6f;--t-confirm:#f0b030;--t-request:#6f96ff;--t-regular:#3dcc7a;--t-optional:#9aa4b0}
+/* v7.0: Pretendard (SIL OFL 1.1) from this folder, one whole file per weight. Never the split "dynamic subset": which slices a
+   phone asks for would tell the server which letters the report has. */
+@font-face{font-family:Pretendard;font-weight:400;font-display:swap;src:url(Pretendard-Regular.subset.woff2) format("woff2")}
+@font-face{font-family:Pretendard;font-weight:600;font-display:swap;src:url(Pretendard-SemiBold.subset.woff2) format("woff2")}
+@font-face{font-family:Pretendard;font-weight:700;font-display:swap;src:url(Pretendard-Bold.subset.woff2) format("woff2")}
+/* The same colours as the app (CallUi). Blue: what can be pressed, 오늘, 중요 and the logo. Amber: 확인 필요, a long wait, a weather caution. */
+:root{--bg:#f4f6f9;--card:#ffffff;--edge:#e6eaf0;--line:#e1e6ed;--ink:#141a24;--sub:#566072;--accent:#2b5fe3;--soft:#e9effe;--amber:#8a5200;--quiet:#eceff4;
+  --lift:0 1px 2px rgba(27,43,77,.05),0 14px 30px -14px rgba(27,43,77,.24)}
+@media (prefers-color-scheme: dark){:root{--bg:#0e1116;--card:#1e2531;--edge:#313a49;--line:#2b323e;--ink:#f1f4f8;--sub:#a6b0bf;--accent:#8faeff;--soft:#1f2b4b;--amber:#edb95a;--quiet:#2a313d;
+  --lift:inset 0 1px 0 rgba(255,255,255,.05),0 16px 32px -16px #000}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.55 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
-main{max-width:560px;margin:0 auto;padding:20px 16px 40px}
-h1{font-size:24px;line-height:1.3;margin:4px 0 6px}
-.head{color:var(--sub);margin:0 0 4px}
-.note{color:var(--sub);font-size:16px;margin:8px 0 0}
-section{background:var(--card);border-radius:16px;padding:16px;margin-top:14px}
-h2{font-size:19px;margin:0 0 10px;color:var(--accent)}
-ul{list-style:none;margin:0;padding:0}
-li{padding:10px 0;border-top:1px solid var(--line)}
-li:first-child{border-top:0;padding-top:0}
-li:last-child{padding-bottom:0}
-.row{display:flex;gap:10px;align-items:flex-start}
-.tag{flex:none;font-size:15px;font-weight:700;line-height:1;padding:6px 8px;border-radius:8px;color:#fff;margin-top:2px}
-.what{font-weight:600}
-.sub{color:var(--sub);font-size:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 Pretendard,system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;letter-spacing:-.012em;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:560px;margin:0 auto;padding:28px 20px calc(44px + env(safe-area-inset-bottom))}
+h1,h2,p,ul{margin:0;padding:0}
+ul{list-style:none}
+/* The head: the day, the title, and the 이음 sign on the right. */
+.hero{display:flex;flex-wrap:wrap-reverse;justify-content:space-between;align-items:center;gap:8px 12px;min-height:80px}
+.eb{font-size:18px;font-weight:600;line-height:1.4;color:var(--sub)}
+h1{font-size:26px;font-weight:700;line-height:1.27;letter-spacing:-.03em}
+.logo{position:relative;flex:none;width:80px;height:80px}
+.logo img,.logo canvas{position:absolute;left:-14.04%;top:-12.39%;width:134.83%;height:134.83%;max-width:none;pointer-events:none}
+.msg{margin-top:20px}
+/* The three numbers of the morning: no boxes, three equal columns. */
+.stats{display:flex;flex-wrap:wrap;gap:6px 0;margin:20px 0 8px}
+.stat{flex:1 0 auto;min-width:33.3%;padding-right:12px;font-size:16px;color:var(--sub);white-space:nowrap}
+.stat b{display:block;font-size:30px;font-weight:700;line-height:1.2;letter-spacing:-.03em;color:var(--ink);font-variant-numeric:tabular-nums}
+.note{font-size:16px;line-height:1.45;color:var(--sub)}
+.note+.note{margin-top:2px}
+/* A section stands apart by its heading and the room over it. Lines only between two rows. */
+section{margin-top:30px}
+.stats+section{margin-top:18px}.note+section{margin-top:18px}
+h2{font-size:21px;font-weight:700;line-height:1.3;letter-spacing:-.022em;padding-bottom:8px}
+h2 .n{font-size:16px;font-weight:500;letter-spacing:0;color:var(--sub);margin-left:8px;font-variant-numeric:tabular-nums}
+li,.day{padding:12px 0}
+li+li,.day+.day{border-top:1px solid var(--line)}
+section>ul:first-of-type>li:first-child,h2+.day{padding-top:2px}
+section>:last-child>li:last-child,.day:last-child{padding-bottom:0}
+/* The one sheet that floats: 오늘 챙길 일. */
+section>ul.lift{background:var(--card);border:1px solid var(--edge);border-radius:20px;box-shadow:var(--lift);padding:0 16px}
+section>ul.lift>li,section>ul.lift>li:first-child,section>ul.lift>li:last-child{padding:14px 0}
+.row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:flex-start;justify-content:space-between}
+.main{flex:1 1 11em;min-width:0}
+.what{font-weight:600;line-height:1.4;letter-spacing:-.018em}
+.sub{color:var(--sub);font-size:16px;line-height:1.5}
 .empty{color:var(--sub)}
-.msg{background:var(--card);border-radius:16px;padding:20px 16px;margin-top:14px}
-/* v4.2 (user 11/20: 미려함): the three numbers of the morning at a glance, and a count beside each list's title. */
-.stats{display:flex;gap:8px;margin:12px 0 0}
-.stat{flex:1;background:var(--card);border-radius:14px;padding:12px 8px 10px;text-align:center;min-width:0}
-.stat b{display:block;font-size:26px;line-height:1.15;font-weight:700;font-variant-numeric:tabular-nums}
-.stat span{display:block;color:var(--sub);font-size:14px;margin-top:2px;white-space:nowrap}
-.stat.key b{color:var(--accent)}
-h2 .n{color:var(--sub);font-weight:600;font-size:16px;margin-left:6px}
-main{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
-/* v4.4 r25-2: the board's blocks (전화할 곳, 답을 기다리는 중, 이번 주 일정, 진행 중의 상태와 며칠째, 끝났는지 확인할 일, 달라진 것). */
-.main{flex:1;min-width:0}
-.days{flex:none;min-width:3.2em;text-align:right;font-size:16px;font-weight:600;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:1px}
-.days.long{color:var(--t-confirm);font-weight:700}
-.unsure{display:inline-block;font-size:14px;font-weight:700;line-height:1;padding:4px 6px;border-radius:6px;color:var(--t-confirm);border:1px solid var(--t-confirm);margin-left:6px;vertical-align:2px}
-.day{padding:12px 0;border-top:1px solid var(--line)}
-.day:first-of-type{border-top:0;padding-top:0}
-.day:last-child{padding-bottom:0}
-.dayhead{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
-.dayhead b{font-size:17px}
+.tag{flex:none;font-size:15px;font-weight:600;line-height:1;padding:5px 7px;border-radius:8px;background:var(--quiet);color:var(--sub);white-space:nowrap;margin-top:2px}
+.tag.key{background:var(--soft);color:var(--accent)}
+/* v4.4 r25-2: "n일째" on the right, the number large; a wait of more than 7 days in amber. */
+.days{flex:none;font-size:16px;line-height:1.2;color:var(--sub);white-space:nowrap}
+.days b{font-size:22px;font-weight:600;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums;margin-right:1px}
+.days.long,.days.long b{color:var(--amber)}
+.unsure{color:var(--amber);font-weight:600;white-space:nowrap}
+.dayhead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;font-size:16px;line-height:1.5;color:var(--sub)}
+.dayhead b{font-weight:600;color:var(--ink);margin-right:6px}
 .dayhead .near{color:var(--accent)}
-.dayhead span{color:var(--sub);font-size:15px}
-.day ul li{padding:3px 0 3px 14px;border-top:0;position:relative}
-.day ul li:before{content:"";position:absolute;left:2px;top:.75em;width:5px;height:5px;border-radius:50%;background:var(--sub)}
-.changed li{padding:8px 0}
+/* v4.5 r26-2: the forecast at the end of the day's line ("비 70%  -1°/6°"), the forecast facts under its lines. */
+.dayhead .wx{white-space:pre;font-variant-numeric:tabular-nums}
+.day li{padding:0;border:0;font-weight:600;line-height:1.4;letter-spacing:-.018em}
+.day li+li{margin-top:4px}
+.caution{color:var(--amber);font-size:16px;line-height:1.5}
+.changed li{font-weight:400}
 /* r25 review (사용성): a long block shows its first rows; the rest opens with "n개 더 보기" (details/summary, no script). */
-.basis{color:var(--sub);font-size:15px;margin:10px 2px 0}
-details.more{margin-top:2px}
-details.more summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:var(--accent);font-size:16px;font-weight:600;padding:12px 0 2px;border-top:1px solid var(--line);margin-top:10px;-webkit-tap-highlight-color:transparent}
+details.more summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;min-height:48px;color:var(--accent);font-size:16px;font-weight:600;-webkit-tap-highlight-color:transparent}
 details.more summary::-webkit-details-marker{display:none}
-details.more summary:after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin:-3px 0 0 4px;transition:transform .15s}
+details.more summary:after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin:-3px 0 0 4px}
 details.more[open] summary{display:none}
-details.more ul li:first-child{border-top:1px solid var(--line);padding-top:10px}
-details.more .day:first-of-type{border-top:1px solid var(--line);padding-top:12px}
-/* v4.5 r26-2: the forecast beside a day's date ("비 70%  -1°/6°"), the forecast facts under its lines, and the source. */
-.dayhead .wx{color:var(--sub);font-size:15px;white-space:pre;font-variant-numeric:tabular-nums}
-.caution{color:var(--t-confirm);font-size:15px;font-weight:600;margin:4px 0 0 14px}
-.src{color:var(--sub);font-size:13px;margin:12px 0 0}
-.src.rule{margin-top:2px}
-details.more .day ul li:first-child{border-top:0;padding-top:3px}
+details.more[open]{border-top:1px solid var(--line);margin-top:12px}
+.foot{margin-top:26px;padding-top:14px;border-top:1px solid var(--line)}
+/* The one motion, on the first opening of a day's report: the logo turns to the front and the sheet's shadow comes up. */
+.rise{animation:rise .5s .35s cubic-bezier(.2,.7,.2,1) backwards}
+@keyframes rise{from{box-shadow:0 0 0 rgba(27,43,77,0),0 0 0 0 rgba(27,43,77,0)}}
+@media (prefers-reduced-motion: reduce){.rise{animation:none}}
 </style>
 </head>
 <body>
 <main id="page">
-  <h1>이음 아침 보고</h1>
+  <header class="hero"><div><h1>이음 아침 보고</h1></div></header>
   <p class="msg" id="msg">보고를 여는 중이에요</p>
 </main>
 <script>
@@ -132,23 +142,24 @@ function list(title,rows,draw,empty,all){
   return s;
 }
 function line(li,main,sub){li.appendChild(el("div","what",main));if(sub)li.appendChild(el("div","sub",sub))}
-/* v4.4 r25-2: a row with "n일째" on the right (a wait of more than 7 days in amber) and the "확인 필요" mark after the main words. */
+/* v4.4 r25-2: a row with "n일째" on the right (a wait of more than 7 days in amber); "확인 필요" is the first word of the line under the main words (v7.0). */
 function dayRow(li,main,sub,days,unsure,warn){
   var row=el("div","row"),body=el("div","main"),w=el("div","what",main);
-  if(unsure)w.appendChild(el("span","unsure","확인 필요"));
-  body.appendChild(w);if(sub)body.appendChild(el("div","sub",sub));row.appendChild(body);
-  if(typeof days==="number"&&days>=0)row.appendChild(el("div","days"+(warn&&days>7?" long":""),days+"일째"));
+  body.appendChild(w);
+  if(unsure||sub){var under=el("div","sub");if(unsure)under.appendChild(el("span","unsure","확인 필요"));if(sub)under.appendChild(document.createTextNode((unsure?", ":"")+sub));body.appendChild(under)}
+  row.appendChild(body);
+  if(typeof days==="number"&&days>=0){var d=el("div","days"+(warn&&days>7?" long":""));d.appendChild(el("b",null,String(days)));d.appendChild(document.createTextNode("일째"));row.appendChild(d)}
   li.appendChild(row);
 }
 function who(x){return [x.company,x.who].filter(Boolean).join(" ")}
-function weekBlock(days,site){
+function weekBlock(days,site,foot){
   if(!days.length)return null;
   var n=0;days.forEach(function(d){n+=(d.items||[]).length});
   var s=el("section"),h2=el("h2",null,"이번 주 일정");if(n>1)h2.appendChild(el("span","n",String(n)));s.appendChild(h2);
   function day(into,d){
-    var box=el("div","day"),head=el("div","dayhead");
-    if(d.near){head.appendChild(el("b","near",d.near));head.appendChild(el("span",null,d.label||d.date))}
-    else head.appendChild(el("b",null,d.label||d.date));
+    var box=el("div","day"),head=el("div","dayhead"),date=el("span");head.appendChild(date);
+    if(d.near){date.appendChild(el("b",d.near==="오늘"?"near":"",d.near));date.appendChild(document.createTextNode(d.label||d.date))}
+    else date.appendChild(el("b",null,d.label||d.date));
     var wx=wxHead(d.x);if(wx){head.appendChild(el("span","wx",wx));shown=true}
     box.appendChild(head);var ul=el("ul");(d.items||[]).forEach(function(t){ul.appendChild(el("li",null,t))});box.appendChild(ul);
     (Array.isArray(d.k)?d.k:[]).slice(0,2).forEach(function(k){var c=wxCaution(k,d.x);if(c){box.appendChild(el("p","caution",c));if(k===1)cold=true}});
@@ -158,35 +169,36 @@ function weekBlock(days,site){
   /* Today, tomorrow and the day after shown; the other days behind "n일 더 보기". */
   days.slice(0,3).forEach(function(d){day(s,d)});
   if(days.length>3)more(s,days.length-3,"일",function(dd){days.slice(3).forEach(function(d){day(dd,d)})});
-  if(shown)s.appendChild(el("p","src","날씨 Open-Meteo, "+(site||"인천")+" 기준"));
+  if(shown)foot.push("날씨 Open-Meteo, "+(site||"인천")+" 기준");
   /* r26-3: the cold criterion's words once, only when a day has the cold line. */
-  if(cold)s.appendChild(el("p","src rule",COLD_RULE));
+  if(cold)foot.push(COLD_RULE);
   return s;
 }
 function show(r){
   var p=document.getElementById("page");p.textContent="";
-  var h=r.head||{};
-  p.appendChild(el("h1",null,(r.label||r.day||"")+" 아침 보고"));
+  var h=r.head||{},day=r.label||r.day||"",foot=day?[day+" 아침 보고 기준"]:[];
+  var hero=el("header","hero"),words=el("div");if(day)words.appendChild(el("p","eb",day));words.appendChild(el("h1",null,"아침 보고"));
+  hero.appendChild(words);hero.appendChild(logo());p.appendChild(hero);
   var stats=el("div","stats");
-  [["오늘 챙길 일",h.todayChecks||0,"key"],["새 체크",h.newChecks||0,""],["어제 통화",h.calls||0,""]].forEach(function(x){
-    var c=el("div","stat"+(x[2]?" "+x[2]:""));c.appendChild(el("b",null,String(x[1])));c.appendChild(el("span",null,x[0]));stats.appendChild(c)});
+  [["오늘 챙길 일",h.todayChecks||0],["새 체크",h.newChecks||0],["어제 통화",h.calls||0]].forEach(function(x){
+    var c=el("div","stat");c.appendChild(el("b",null,String(x[1])));c.appendChild(el("span",null,x[0]));stats.appendChild(c)});
   p.appendChild(stats);
-  if(r.label||r.day)p.appendChild(el("p","basis",(r.label||r.day)+" 아침 보고 기준"));
   if(!(h.calls>0))p.appendChild(el("p","note","어제 정리한 통화가 없어요"));
   if(h.pendingCalls>0)p.appendChild(el("p","note","통화 "+h.pendingCalls+"건은 아직 글자로 바꾸는 중이에요"));
   if(h.failedCalls>0)p.appendChild(el("p","note","어제 글자로 못 바꾼 통화가 "+h.failedCalls+"건 있어요"));
   if(r.phone)p.appendChild(el("p","note","새벽 정리 없이 폰에서 만든 보고예요"));
   var blocks=[
     list("오늘 챙길 일",r.today||[],function(li,t){
-      var row=el("div","row"),tag=TAGS[t.tag]?t.tag:"request",chip=el("span","tag",TAGS[tag]);
-      chip.style.background="var(--t-"+tag+")";row.appendChild(chip);
-      var body=el("div");line(body,t.what,[t.since,t.who,t.status].filter(Boolean).join(", "));row.appendChild(body);li.appendChild(row);
+      /* v7.0: the words first, the kind quiet on the right; only 중요 has a colour. What the tidy knows of it stands on its own line. */
+      var row=el("div","row"),tag=TAGS[t.tag]?t.tag:"request",body=el("div","main");
+      line(body,t.what,[t.since,t.who].filter(Boolean).join(", "));if(t.status)body.appendChild(el("div","sub",t.status));
+      row.appendChild(body);row.appendChild(el("span","tag"+(tag==="important"?" key":""),TAGS[tag]));li.appendChild(row);
     },"새로 챙길 일 없음",true),
     list("전화할 곳",r.calls||[],function(li,x){var name=who(x);
       dayRow(li,name||x.what,[name?x.what:"",x.since?"마지막 연락 "+x.since:""].filter(Boolean).join(", "),null,x.unsure)}),
     list("답을 기다리는 중",r.waiting||[],function(li,x){var name=who(x);
       dayRow(li,name||x.what,[name?x.what:"",x.since?x.since+" 약속":""].filter(Boolean).join(", "),x.days,x.unsure,true)}),
-    weekBlock(r.week||[],r.wl),
+    weekBlock(r.week||[],r.wl,foot),
     list("진행 중",r.inProgress||[],function(li,x){if(x.status||typeof x.days==="number"||x.unsure)dayRow(li,x.what,x.status,x.days,x.unsure);else line(li,x.what)}),
     list("확인 필요",r.check||[],function(li,x){line(li,x.what,x.who)}),
     list("끝났는지 확인할 일",r.doneCheck||[],function(li,x){line(li,x.what,x.who)}),
@@ -194,10 +206,121 @@ function show(r){
     list("뒤늦게 정리된 통화",r.late||[],function(li,x){line(li,x.who,x.what)}),
     list("어제와 달라진 것",r.changed||[],function(li,x){li.appendChild(el("div",null,x))})
   ];
+  if(blocks[0]&&(r.today||[]).length)blocks[0].querySelector("ul").className="lift";
   if(blocks[blocks.length-1])blocks[blocks.length-1].className="changed";
   blocks.forEach(function(b){if(b)p.appendChild(b)});
-  if(r.cut)p.appendChild(el("p","note","더 많은 내용은 앱에서 볼 수 있어요"));
+  if(r.cut)foot.unshift("더 많은 내용은 앱에서 볼 수 있어요");
+  if(foot.length){var f=el("div","foot");foot.forEach(function(t){f.appendChild(el("p","note",t))});p.appendChild(f)}
+  turn(r.day||"");
 }
+/* v7.0: the 이음 sign as a picture (one for the light page, one for the dark). */
+function logo(){
+  var box=el("div","logo"),pic=el("picture"),dark=el("source"),img=el("img");box.setAttribute("aria-hidden","true");
+  dark.media="(prefers-color-scheme: dark)";dark.srcset="logo-dark.webp";img.alt="";img.src="logo-light.webp";
+  pic.appendChild(dark);pic.appendChild(img);box.appendChild(pic);return box;
+}
+/* On the first opening of a day's report the sign turns to the front once (0.9 s, LOGO3D) over its picture, then only the picture
+   stays. The words are there from the start. No turn: "less motion" set, no WebGL, no storage (we could not tell the first
+   opening), or a phone too slow to draw it (a frame over 50 ms after the first two). */
+function turn(day){
+  var box=document.querySelector(".logo"),img=box&&box.querySelector("img"),sheet=document.querySelector("ul.lift");
+  if(!img||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+  try{if(!day||localStorage.getItem("ieum.logo.day")===day)return;localStorage.setItem("ieum.logo.day",day)}catch(e){return}
+  if(sheet)sheet.className+=" rise";
+  img.style.opacity=0;
+  function start(){
+    var dark=matchMedia("(prefers-color-scheme: dark)").matches,cv=el("canvas"),k=Math.min(window.devicePixelRatio||1,2),m=null;
+    cv.width=cv.height=Math.round(img.getBoundingClientRect().width*k);
+    try{m=LOGO3D.mount(cv,2)}catch(e){m=null}
+    if(!m){img.style.opacity="";return}
+    m.draw(0,dark);box.appendChild(cv);
+    var t0=0,last=0,n=0;
+    function land(){img.style.opacity="";cv.style.transition="opacity .16s linear";cv.style.opacity=0;setTimeout(function(){cv.remove();m.free()},200)}
+    function step(t){
+      if(!t0)t0=t;
+      var x=(t-t0)/LOGO3D.DUR,slow=++n>3&&t-last>50;last=t;
+      if(x>=1||slow){if(!slow)m.draw(1,dark);return land()}
+      m.draw(x,dark);requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  if(img.complete&&img.naturalWidth)requestAnimationFrame(start);else img.addEventListener("load",start,{once:true});
+}
+/* LOGO3D:BEGIN */
+/* 이음 로고: 사무실 벽의 입체 간판을 거리 함수(SDF)로 다시 세운다. 라이브러리 0, 바깥 요청 0.
+   치수는 간판 사진에서 잰 값이다. 동그라미 반지름 1, 줄기 굵기와 사이 간격은 모두 .46. */
+window.LOGO3D=(function(){
+var DUR=900;
+function FS(aa){return `precision highp float;
+#define AA ${aa}
+uniform vec2 R;uniform vec4 P;uniform vec2 Q; /* P: yaw,pitch,tilt,scale  Q: fade,dark */
+uniform float C; /* 0 흰 도자기, 1 코발트 유약 */
+mat3 G,A;
+mat3 rx(float a){float c=cos(a),s=sin(a);return mat3(1.,0.,0.,0.,c,s,0.,-s,c);}
+mat3 ry(float a){float c=cos(a),s=sin(a);return mat3(c,0.,-s,0.,1.,0.,s,0.,c);}
+const float K=7.3,H=1.05,E=.42; /* 크기, 두께의 반, 모서리 굴림 */
+float ext(float d,float z){vec2 q=vec2(d+E,abs(z)-H+E);return length(max(q,0.))+min(max(q.x,q.y),0.)-E;}
+float bx(vec2 p,vec2 a,vec2 b){vec2 q=abs(p-.5*(a+b))-.5*(b-a);return length(max(q,0.))+min(max(q.x,q.y),0.);}
+float eye(vec3 p,float x){p-=vec3(x,1.30,0.)*K;p=A*p;return ext((abs(length(p.xy)-.77*K)-.23*K),p.z);}
+float body(vec3 p){vec2 q=p.xy/K;q.y=1.30-q.y; /* 사진처럼 아래가 + */
+ float d=bx(q,vec2(-.23,-1.27),vec2(.23,2.2));d=min(d,bx(q,vec2(-1.33,1.95),vec2(2.69,2.41)));
+ vec2 u=vec2(q.x-1.23,max(q.y-2.41,0.));d=min(d,max(abs(length(u)-1.23)-.23,2.18-q.y));return ext(d*K,p.z);}
+float map(vec3 p){p=G*p+vec3(0.,0.,0.);return min(body(p),min(eye(p,-1.69),eye(p,1.69)));}
+vec3 nor(vec3 p){vec2 e=vec2(.015,-.015);return normalize(e.xyy*map(p+e.xyy)+e.yyx*map(p+e.yyx)+e.yxy*map(p+e.yxy)+e.xxx*map(p+e.xxx));}
+float sh(vec3 o,vec3 d,float k){float t=.9,r=1.;for(int i=0;i<32;i++){float h=map(o+d*t);r=min(r,.5+.5*h*k/t);if(r<0.||t>70.)break;t+=clamp(h,.45,4.);}r=max(r,0.);return r*r*(3.-2.*r);}
+float ao(vec3 p,vec3 n){float o=0.,s=1.;for(int i=1;i<6;i++){float h=float(i)*1.05;o+=(h-map(p+n*h))*s;s*=.66;}return clamp(1.-o*.15,0.,1.);}
+float box(vec3 r,vec3 c,vec3 u,vec3 v,vec2 s,float b){float d=dot(r,c);if(d<=0.)return 0.;vec2 q=abs(vec2(dot(r,u),dot(r,v))/d);vec2 m=1.-smoothstep(s-b,s+b,q);return m.x*m.y;}
+/* 사진관: 위의 큰 등 하나, 옆의 긴 띠 등 하나, 아래는 어둑한 바닥. 유약에 비치는 것은 이것뿐이다. */
+vec3 env(vec3 r,float b){ /* 코발트의 평평한 앞면이 부옇게 뜨지 않게 앞쪽 등을 줄인다 */
+ vec3 c=mix(vec3(.10,.12,.17),vec3(.56,.62,.74),smoothstep(-.75,.85,r.y));
+ vec3 k=normalize(vec3(-.42,.80,.50)),u=normalize(cross(k,vec3(0.,0.,1.))),v=cross(u,k);
+ c+=mix(15.,4.5,C)*box(r,k,u,v,vec2(.95,.19),.03+b);
+ vec3 k3=normalize(vec3(-.25,.35,.90)),u3=normalize(cross(k3,vec3(0.,1.,0.))),v3=cross(u3,k3);
+ c+=mix(1.1,.30,C)*box(r,k3,u3,v3,vec2(.55,.45),.35);
+ vec3 k2=normalize(vec3(.92,.16,.36)),u2=normalize(cross(k2,vec3(0.,1.,0.))),v2=cross(u2,k2);
+ c+=mix(5.,1.3,C)*box(r,k2,u2,v2,vec2(.07,.95),.03+b);return c;}
+vec4 px(vec2 f){vec2 u=(f-.5*R)/R.y*50./P.w;u.x+=.6;u.y-=1.6;
+ vec3 o=vec3(0.,0.,190.),d=normalize(vec3(u,0.)-o);float t=150.,near=9.;bool hit=false;
+ for(int i=0;i<72;i++){float h=map(o+d*t);near=min(near,h);if(h<.008){hit=true;break;}t+=h;if(t>232.)break;}
+ float dk=Q.y;
+ if(!hit){ /* 종이 위에 지는 그림자와 윤곽 그늘 */
+  float tp=(o.z+15.)/-d.z;vec3 q=o+d*tp;vec3 Ls=normalize(vec3(-.13,.42,1.));
+  float s=1.-sh(q,Ls,4.2);vec2 e=abs(f/R-.5)*2.;float m=smoothstep(1.,.92,max(e.x,e.y));
+  float halo=exp(-near*1.15);
+  float a=(s*mix(.14,.36,dk)+halo*mix(.13,.30,dk))*m;
+  return vec4(mix(vec3(.06,.10,.26),vec3(0.),dk)*a,a);}
+ vec3 L=normalize(vec3(-.40,.82,.58));
+ vec3 p=o+d*t,n=nor(p),g=G*p;bool blue=C>.5;
+ float occ=ao(p,n),s=sh(p+n*.12,L,6.),nv=max(dot(n,-d),0.);
+ float nl=clamp((dot(n,L)+.20)/1.20,0.,1.); /* 도자기: 빛이 살짝 감아 돈다 */
+ vec3 r=reflect(d,n);float fr=pow(1.-nv,5.);
+ vec3 white=mix(vec3(.93,.93,.94),vec3(.74,.77,.83),dk);
+ vec3 alb=blue?mix(vec3(.016,.090,.74),vec3(.035,.150,.90),dk):white;
+ vec3 amb=mix(vec3(.22,.25,.33),vec3(.60,.66,.78),n.y*.5+.5);
+ vec3 c=alb*(amb*occ*occ*(blue?.60:.98)+vec3(1.16,1.13,1.07)*nl*mix(.14,1.,s)*(blue?1.12:1.46))*mix(1.,blue?1.:.74,dk);
+ /* 유약: 맑은 겉칠에 등이 비친다 */
+ float F=.075+.925*fr;
+ c+=env(r,blue?.0:.012)*F*(blue?1.0:.70)*mix(.25,1.,occ)*mix(.45,1.,s);
+ /* 밝은 바탕에서 흰 고리의 윤곽이 묻히지 않게: 가장자리에 찬 그늘 */
+ if(!blue){float rim=smoothstep(.34,.97,1.-nv);c=mix(c,c*vec3(.58,.64,.79),rim*mix(.74,.0,dk));c+=vec3(.20,.24,.34)*rim*dk*.5;}
+ else c+=vec3(.05,.10,.30)*smoothstep(.5,1.,1.-nv)*.35;
+ c=c*(1.+c*.10)/(1.+c*.50);c=pow(clamp(c,0.,1.),vec3(1./2.2));return vec4(c,1.);}
+void main(){G=ry(P.x)*rx(P.y);A=ry(P.z);vec4 c=vec4(0.);
+ for(int i=0;i<AA;i++)for(int j=0;j<AA;j++)c+=px(gl_FragCoord.xy+(vec2(float(i),float(j))+.5)/float(AA)-.5);
+ gl_FragColor=c/float(AA*AA)*Q.x;}`}
+function ease(x){return 1-Math.pow(1-x,3.2)}
+function pose(t){var x=Math.min(1,Math.max(0,t)),e=ease(x),m=function(a,b){return a+(b-a)*e};
+ return{yaw:m(-1.25,-.38),pitch:m(-.22,-.07),tilt:m(-2.6,0),sc:m(.86,1),f:Math.min(1,x/.12)}}
+function mount(cv,aa){var g=cv.getContext('webgl',{alpha:true,premultipliedAlpha:true,preserveDrawingBuffer:true,antialias:false});if(!g)return null;
+ function s(t,x){var o=g.createShader(t);g.shaderSource(o,x);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(o));return o}
+ var p=g.createProgram();g.attachShader(p,s(g.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));g.attachShader(p,s(g.FRAGMENT_SHADER,FS(aa||2)));g.bindAttribLocation(p,0,'a');g.linkProgram(p);
+ if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p));g.useProgram(p);
+ g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+ var R=g.getUniformLocation(p,'R'),P=g.getUniformLocation(p,'P'),Q=g.getUniformLocation(p,'Q'),C=g.getUniformLocation(p,'C');
+ return{draw:function(t,dark,blue){var q=t.yaw!=null?t:pose(t);g.viewport(0,0,cv.width,cv.height);g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT);g.uniform2f(R,cv.width,cv.height);g.uniform4f(P,q.yaw,q.pitch,q.tilt,q.sc);g.uniform2f(Q,q.f,dark?1:0);g.uniform1f(C,blue===undefined||blue?1:0);g.drawArrays(g.TRIANGLES,0,3)},
+ free:function(){var x=g.getExtension('WEBGL_lose_context');x&&x.loseContext()}}}
+return{DUR:DUR,mount:mount,pose:pose};})();
+/* LOGO3D:END */
 (function(){
   var msg=document.getElementById("msg");
   var m=/(?:^#|&)d=([A-Za-z0-9_-]+)/.exec(location.hash||"");
