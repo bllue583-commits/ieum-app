@@ -5,7 +5,6 @@ import kr.callbrief.GeneralLocalStore
 import kr.callbrief.ProtectedTextHostTestBase
 import kr.callbrief.ShadowTextAtomicFile
 import kr.callbrief.ShadowTextKeys
-import kr.callbrief.pipeline.bench.PowerConfig
 import kr.co.callsummary.core.android.AndroidSqlPort
 import org.json.JSONObject
 import org.junit.After

@@ -124,7 +124,7 @@
 | `latency.segments`, `latency.day`, `latency.over7d` (v3.7 r17-3) | 옛 `latency` 안에 더해짐. `segments`{`endToText`(통화 끝→자막 끝), `textToUpload`(자막 끝→요청 올림), `uploadToApplied`(올림→결과 적용)}, 각각 {p50Min, p90Min, n, over7d}(최근 7일 결과가 적용된 통화, 처음 정리 제외; 7일 넘는 값은 버리지 않고 `over7d`로 셈). `day`{p50Min, p90Min, n, waiting}: 오늘(KST) 끝난 통화만의 통화 끝→결과 적용 분 — 아직 결과가 없는 통화도 지금까지 기다린 시간으로 넣고(하한) `waiting`이 그 수. `over7d`: 통화 끝→적용이 7일 넘은 수 | 채점 항목 2(`day`). 가장 긴 구간이 어디인지는 `segments`와 `trace` |
 | `trace[]` (v3.7) | 최근 50통화(통화 끝 기준, 오래된 것부터)의 단계 시각: `endMin`(그날 0시부터 분), `day`, `durS`, `foundS`(녹음 발견), `textStartS`, `textEndS`, `uploadS`, `appliedS` — 모두 통화 끝에서 몇 초 뒤인지, 못 간 단계는 null. id·상대 정보 없음 | 지연이 가장 긴 단계를 하나로 특정(DESIGN_V7 3.4) |
 | `transcription.window14` (v3.7) | {created, failed, failedPermanent, days(14)}: 최근 14일에 대기열에 들어온 녹음 수, 그중 FAILED로 끝난 서로 다른 녹음 수, 그중 영구 실패 수(누적 `transcriptionFailed`는 재큐 때마다 부풂) | 채점 항목 9 |
-| `golden`, `guard` (v3.3) | 골든 측정 점수, 숫자 가드 계수(숫자만, 측정 전 null) | |
+| `guard` (v3.3) | 숫자 가드 계수(숫자만, 없으면 null). 함께 있던 `golden`과 `bench`, `samples`, `review`는 v6.1에서 지움 | |
 | `recordTime.fileVsRecordMin` (v3.4) | 기록 시각 차이 구간별 수 | |
 | `messages.mailError` (v3.4, **v3.7에서 지움**) | 메일 오류 코드별 수였다. 메일 기능을 지우면서 `messages` 묶음이 하트비트에서 빠졌다 | |
 | `kakao`, `report` (v3.5) | `kakao{on, linked, sent, failed, lastSentMs, error, texts(마지막 보고가 몇 통이었나, v3.7 빌드 1052), plainRetried(링크 없는 글이 안 가서 앱 링크로 다시 보낸 누계), **r18:** style(마지막 보고가 `list` 리스트 말풍선, `text` 글, `picture` 그림; 보낸 적 없으면 null), cards(마지막 보고의 리스트 말풍선 수), listFallback(리스트가 안 가서 글로 대신 보낸 누계), web(마지막 보고에 [웹으로 보기]가 붙었나), **v4.4 r25-2:** webLen(마지막 보고의 웹 보기 조각 `#d=` 글자 수), webCut(상한에 맞추느라 줄인 절 수), webMax(지금 쓰는 조각 상한, 기본 2,000, 아래 `kakao.webMax`), tags{important, confirm, request, regular, optional}(마지막 보고의 챙길 일 분류별 건수, 숫자만)}`: 스위치 "카카오톡으로 받기", 연결, 다 나간 날 누계, 실패 누계, 마지막으로 다 나간 시각, 오류 코드. `report{day, source}`: 마지막으로 보낸 보고 날짜와 출처(`routine` 새벽 정리 보고서, `phone` 06:00 폰 폴백). **v3.7:** `report.coverage`{day(보고 날짜), yesterdayCalls(녹음 있고 개인 번호 아닌 어제 통화), inReport(보고에 들어간 수, 폰 폴백이면 0), pending(아직 글자로 바꾸거나 분석 중인 수), failed(v4.0 r21-1: 녹음을 글자로 바꾸지 못한 수 — 시도가 전부 FAILED이고 기다리거나 끝난 판이 없으며, 영구 실패이거나 다시 시도를 다 쓴 녹음(다시 시도될 것은 빼고, DESIGN.md 3.12 정의). yesterdayCalls에 들어 있고 inReport·pending에는 없다. 카톡 첫머리에 "어제 글자로 못 바꾼 통화 n건"), atMs, source}(마지막 보고, 없으면 null), `report.recent[]`{day, yesterdayCalls, inReport, pending, failed}(최근 7일 보고, 오래된 것부터) | `linked=true`인데 `lastSentMs`가 이틀 아침 연속 오늘이 아니면, 또는 `linked=false`에 `error`가 `TOKEN_*`이면 워치독 이슈. `inReport / yesterdayCalls` < 80%가 평일 이틀 연속이면 워치독 이슈 "아침 보고에 빠진 통화가 많아요" |
@@ -138,7 +138,7 @@
 | `dbPrune` (v3.8) | 마지막 수집 원장 정리(하루 한 번, 업데이트 뒤 첫 실행): {day, atMs, deleted{표 이름: 지운 행 수}(`discovery_intake_requests` 같은 내용 확인 요청, `vault2_pending` 끝난 금고 접수, v5.1 `versionRequests` 새 내용 요청, v5.6 퇴역을 켠 날만 `queueRows` 수집 줄·`documents` 문서 행), charsBefore, charsAfter(전체 글자 수, 건너뛰면 null), skipped(건너뛴 사유: `IN_CALL` 통화 중, `QUEUE_UNREADABLE` 수집 줄을 못 읽음, `COPY_FAILED` 사본 실패(3일 이어지면 사본 없이 정리. v5.6 퇴역·3일 보관의 사본은 포기하지 않고 기다린다: `dbRetire.copyWaitMs`), `NO_LEDGER` 원장 없음, v5.7 `PRUNE_ERROR:코드` 정리가 예외로 끝나 되돌려짐(코드나 예외 이름); 정리했으면 null. 건너뛰면 1시간 뒤 다시, 하루 최대 6번), ms(봉인까지 걸린 시간), copyAtMs(정리 전 사본을 만든 시각, 사본이 없으면 null), copy(`made` 이번에 만듦, `kept` 보관 중, `deleted` 7일 지나 지움, `none` 사본 없이 정리함, null 정리 전)}. 같은 날 뒤에 끝난 "지운 줄 0"이나 건너뜀은 그날 앞의 실제 삭제 결과를 덮지 않는다. 첫 정리 전 null | `dbTables`는 정리 뒤 다시 센 값. 워치독 저장소 이슈 본문에 한 줄. **판정 시점:** 첫 정리는 직전 3일치를 남기므로 `dbPercent`가 30 근처로 내려가는 것은 업데이트 3~4일 뒤다 |
 | `dbWrite` (v5.7) | 통화 저장소 전체를 한 번 쓰는 데 걸린 시간(내용 만들기·암호화·파일, 형식 2의 첫 증명 포함): {day, n(그날 쓴 횟수), p50Ms(가운데 값, 25% 안에서 크게 나올 수 있음), maxMs, prev{전날의 같은 값}} | 쓰기가 느려지면 녹음 접수의 임대 시간 120초를 넘겨 새 통화가 늦게 들어온다. `db.format`을 바꾼 날은 p50Ms를 전날(prev)과 견준다. 앱이 하트비트 사이에 끝나면 그 사이 값은 빠진다 |
 | `dbRetire` (v5.6) | 옛 기록 퇴역의 세기(정리와 같은 트랜잭션, 매 정리 실행): {day, atMs, days(센 기준 일수: 켜면 그 값, 꺼짐이면 30), retireDays(실제 걸린 값, 꺼짐 0), keepDays(버전 요청 보관 14 또는 3), cutoffMs(센 컷오프: 켜면 저장된 컷오프와 오늘 기준 중 늦은 것), storedCutoffMs(발견이 실제 쓰는 컷오프 = max(10/1, 저장값)), scopes(수집 범위 수), bySelection{current 지금 선택, old 옛 선택}, byStatus{상태: 수}(지금 선택), byAge{d30,d45,d60,d90}(그 일수로 퇴역할 지금 선택 행), eligible(지금 선택에서 지울 행), held(컷오프 앞이지만 일이 남은 행), recent(컷오프 뒤), noMeta(판단할 내용이 없는 행) — current = eligible + held + recent + noMeta, docs(지울 문서 행), oldRoots(옛 선택 머리 행), pins(옛 선택만 붙잡고 있는 요청 id), versionReq3(3일 보관이면 지금 지울 버전 요청 수, -1은 못 셈), chars(지울 행의 글자 수 합), unreadable, copyWaitMs(퇴역·3일 보관의 사본을 못 만들어 기다리기 시작한 시각, 아니면 null), charsAfterRetire(퇴역 삭제 직후 전체 글자 수, 켜지 않았으면 null), ms(세기 시간), skipped(`IN_CALL`: 통화 중이라 세기도 미룸, 그날 센 값이 있으면 덮지 않음)}. v5.7: held를 나눈 heldNew(한 번도 저장 못 함)·heldPending(접수가 열려 있음)·heldErr{오류 코드: 수}, 컷오프와 상관없이 지금 선택의 RETRY 전체를 나눈 retryNew·retryPending·retryErr, 그중 금고 장부에도 접수가 열려 있는 retryVault와 그 접수 뒤 장부 판(`board_state`)이 바뀌어 더는 붙일 수 없는 retryStale. 오류 코드는 많은 순 8개, 나머지와 코드 꼴이 아닌 것은 `other`, 오류가 없으면 `NONE` | 켠 뒤 `dbPrune.deleted.queueRows` = eligible + 옛 선택 행 수. `chars`는 행·문서·머리 글자만 더한 값이라, 같은 실행에서 풀려난 요청(pins)과 봉인 파일의 빈칸 정리는 빠져 실제 감소(`charsBefore`−`charsAfter`)보다 작게 나온다. 두 스위치의 효과는 `charsBefore`→`charsAfterRetire`(퇴역)와 `charsAfterRetire`→`charsAfter`(나머지 정리)로 나눠 읽는다 |
-| `autoClose` (v5.9, 세는 법 `v:2`는 v6.0) | 닫기 규칙을 지난 분석에 되짚은 숫자(하루 한 번, 아무것도 닫지 않는다): {v, day, ms, items, err(`SLOW`/`FAILED`), r1, r2{d14,d21}, r3{d3,d7,d14}, now}. 규칙마다 seen(닫은 뒤 14일 안에 들을 기회가 있던 것), upd·near·done·talk2(다시 언급됨, 하나로만), talk1(낱말 하나까지 넓게 본 것, talk2 포함), quiet(기회 없음), young(14일이 안 지남), held(돈·수량·안전 등 지킴), tidyMade(새벽 정리가 만든 일, 비율에 안 넣음), cos(업체 수) | 되살아남 비율 = (upd+near+done+talk2)/seen. talk1로 잰 비율이 두 배를 넘으면 켜기 전에 까닭을 본다. 켜는 조건은 설계 v5.9 6절과 11절. **`v:1` 숫자(v5.9 빌드)는 판정에 쓰지 않는다.** `err`가 있으면 그 뒤로 못 센 것이고 나머지 숫자는 `day`에 센 마지막 것 |
+| `autoClose` (v5.9, 세는 법 `v:3`은 v6.1) | 닫기 규칙을 지난 분석에 되짚은 숫자(하루 한 번, 아무것도 닫지 않는다): {v, day, ms, items, err(`SLOW`/`FAILED`), r1, r2{d14,d21}, r3{d3,d7,d14}, now}. 규칙마다 seen(닫은 뒤 14일 안에 들을 기회가 있던 것), upd·near·done·talk2(다시 언급됨, 하나로만), talk1(낱말 하나까지 넓게 본 것, talk2 포함), quiet(기회 없음), young(14일이 안 지남), held(돈·수량·안전 등 지킴, 상대도 업체도 모르는 일), tidyMade(새벽 정리가 만든 일, 비율에 안 넣음), cos(업체 수) | 되살아남 비율 = (upd+near+done+talk2)/seen. talk1로 잰 비율이 두 배를 넘으면 켜기 전에 까닭을 본다. 켜는 조건은 설계 v5.9 6절과 11절. **`v:1`(v5.9 빌드)과 `v:2`(v6.0 빌드)의 숫자는 판정에 쓰지 않는다.** `err`가 있으면 그 뒤로 못 센 것이고 나머지 숫자는 `day`에 센 마지막 것 |
 | `vault` (v5.8) | 하루 한 번 정리 뒤 금고의 봉인 녹음 파일 수: {day, atMs, files, loose(장부가 가리키지 않는 파일: 진행 중 접수와 깨진 접수가 남긴 것)} | `files`가 1,000을 넘어도 접수는 막히지 않는다(v5.8 전에는 끊긴 접수의 이어받기가 막혔다). `loose`가 계속 늘면 접수가 자주 끊기는 것 |
 | `dbFull` (v3.8) | 통화 봉인 저장소가 **전체 한도**(지금 상한, 기본 16MiB·10만 행) 때문에 쓰기를 거절한 기록(`TEXT_STORE_CAPACITY_REQUIRES_REVIEW`, 호출부가 삼켜도 셈): {count(누계), firstMs, lastMs}. 거절이 없으면 count 0 | `lastMs`가 24시간 안이면 워치독 이슈, 폰 신호등 "통화 정리" 줄 주황 "저장 공간이 다 찼어요" |
 | `dbRowTooBig` (v3.8) | 그 밖의 크기 거절(한 행 1MiB 초과, 또는 카드 파일 등 다른 봉인 저장소): {count, lastMs} | 신호등·워치독에는 쓰지 않음(원인 조사용) |
@@ -260,11 +260,15 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 - Pages는 Actions로 올라가므로 커밋 글에 `[skip ci]`가 있으면 그 커밋은 올라가지 않는다. `docs/report/`를 고친 커밋에는 `[skip ci]`를 쓰지 않는다. 무료 요금제에서는 저장소가 공개일 때만 Pages가 된다(비공개로 돌리면 [웹으로 보기]가 404).
 - 확인한 것(11/19, 개발자 도구의 "나에게 사용자 정의 템플릿으로 메시지 발송"으로 견본을 사용자 카톡에): 5줄 모양, 인자 값의 `#d=` 조각이 링크에 그대로 남아 웹 보기가 열린다. 처음에는 `talk_message` 동의가 없어 403이었고 토큰을 다시 받아 보냈다. 아직 확인하지 못한 것: 폰이 올린 분류 그림이 5줄 템플릿에 붙는 모양, 아내 폰의 [앱으로 보기].
 
-### 엔진 측정대와 측정 표본 (r18-bench, DESIGN_V7 4.4 — 관리자가 우편함에서 켬, 아내 화면에는 아무것도 안 보임)
+### 우편함 설정 `app/config.json` (배포 없이 바꾸는 값)
 
-**멈춘 곳 보기(11/14):** 하트비트 `bench.stage`(REFS → AUDIO → OPEN_c/b → RUN_c/b)와 `bench.err`(마지막으로 실행이나 후보를 끝낸 오류의 클래스 이름·부호)로 어디서 멈췄는지 본다. 11/14 첫 실행에서 (다) SenseVoice가 조각 하나도 못 끝내고 매시간 RUNNING만 다시 찍었다(`cand`가 빈 채) — Exception이 아닌 오류(라이브러리 연결 실패, 메모리 부족)나 끝나지 않는 로딩은 기록 없이 실행 전체를 끝냈기 때문이다. 이제 그런 오류는 그 후보만 끝내고(`BENCH_ERR_<클래스>`, `BENCH_C_OPEN_TIMEOUT` 3분) 다음 후보로 넘어간다.
+우편함(ieum-inbox) 기본 브랜치의 `app/config.json`은 직접 쓰지 않고 **앱 저장소의 `ops/inbox-config.json`을 고쳐 `feature/lean-calls`에 push**한다(`[skip ci]`를 넣지 말 것). `inbox-config` 워크플로가 `tools/inbox/config_check.py`로 검사한 뒤(문자열 "true", 오타 난 키, 범위 밖 숫자는 거절) 우편함으로 옮긴다. 폰은 하트비트(매시간)를 보낸 뒤 이 파일을 한 번 읽으므로(`RemoteConfig`) 바뀐 값은 그다음 하트비트에 보인다.
 
-**켜는 법:** 우편함(ieum-inbox) 기본 브랜치에 `app/config.json`을 둔다. 직접 쓰지 않고 **앱 저장소의 `ops/inbox-config.json`을 고쳐 `feature/lean-calls`에 push**한다(`[skip ci]`를 넣지 말 것) — `inbox-config` 워크플로가 `tools/inbox/config_check.py`로 검사한 뒤(문자열 "true", 오타 난 키, 범위 밖 숫자는 거절) 우편함으로 옮긴다. 이 파일에는 스위치만 있고 통화 정보는 없다. 폰은 하트비트(매시간 틱) 때 이 파일을 한 번 읽는다. 파일이 없거나(404) JSON이 깨졌거나 블록이 없으면 **꺼짐**(기본). 네트워크 오류면 그 시간에는 아무것도 바꾸지 않는다. 켜고 끄는 데 폰을 만질 일은 없다.
+- **파일이 없거나(404), 네트워크 오류이거나, 읽을 수 없는 내용이면 모든 값이 그대로다(v6.1).** v6.0까지는 404면 `power`, `kakao`, `site`가 기본값으로 돌아갔다.
+- 파일은 있는데 블록이 없을 때: `power`, `kakao`, `site`는 기본값으로 돌아가고, `db`, `tasks`, `update`는 폰에 저장된 값이 그대로다. 그래서 검사기는 `db`, `tasks`, `update` 블록과 그 안의 키를 빼는 것을 거절한다.
+- `"update": {"enforce": true}`(v5.5): 서명된 업데이트만 설치. 켜기만 되고 끄기는 안 된다. v6.0까지는 검사기가 이 블록을 거절했다.
+- `bench`, `samples`, `review`는 v6.1에서 지운 부분의 블록이다. 있어도 폰이 읽지 않고, 빼도 된다.
+- **v6.1이 처음 하트비트를 보낸 뒤** 지운 부분(엔진 측정대, 측정 표본, 골든 측정 화면, 확인 요청)이 폰에 남긴 작업, 설정, 파일, 키를 한 번 지운다(`OldParts`). 통화 소리가 풀린 채 남을 수 있던 `bench-samples-tmp/`와 `review-whole.wav`도 들어 있다. 하나라도 실패하면 다음 시간에 다시 한다.
 
 **하루 배터리 예산 (v4.3 r24-3):** 같은 파일에 `"power": {"budgetMin": 40}`을 두면 폰이 하트비트 때 같이 읽어 그날부터 배터리로 글자로 바꾸는 하루 한도(분)로 쓴다. 정수 10~60만 받고(검사기가 거절), 없거나 범위 밖·문자열이면 20분. 네트워크 오류면 마지막 값 유지. 조각 예상 상한(예산의 절반)과 충전기 꼬리 판단, 설정 화면의 "한도 n분"도 같은 값. 하트비트 `power.budgetMin`(지금 쓰는 값), `power.budgetSrc`(`default`/`config`). 채점 6번의 25분은 그대로라 40분 주는 6번 미충족으로 적는다.
 
@@ -276,68 +280,12 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 
 **일정 날씨의 현장 위치 (v4.5 r26-1):** 같은 파일에 `"site": {"lat": 37.39, "lon": 126.64, "label": "송도"}`를 두면 폰이 하트비트 때 같이 읽어 다음 아침 보고부터 그 좌표의 예보를 받는다. 위도 33~39, 경도 124~132의 숫자, `label`은 한글·영문 12자 안(없으면 "현장"). 하나라도 틀리면 검사기가 거절하고, 폰은 없거나 틀린 블록을 인천시청 근처(37.4563, 126.7052, "인천")로 쓴다. 폰의 위치는 쓰지 않는다(위치 권한 없음). 날씨 자료는 Open-Meteo(열쇠 없음, 비상업 무료, 하루 1만 번 한도 — 폰은 하루 한 번), 자료 조건 CC BY 4.0이라 홈과 웹 보기의 일정 아래에 "날씨 Open-Meteo, <label> 기준"을 적는다. 상업 앱이 되거나 구독·광고를 붙이면 Open-Meteo 유료 조건을 다시 볼 것.
 
-```json
-{"bench":{"on":true,"candidates":["b","c"],"calls":20,"run":1},
- "samples":{"on":true,"calls":12,"maxMinutes":40}}
-```
-
-| 키 | 뜻 |
-| --- | --- |
-| `bench.on` | 측정대 켜기(JSON 참값 `true`만 켜짐, 문자열 "true"는 꺼짐). false로 바꾸면 다음 하트비트에 작업을 멈추고 받은 측정용 모델(`bench-models/`, 최대 약 1.1GB)을 지운다. 숫자는 남는다(`state:"OFF"`) |
-| `bench.candidates` | `a`(지금 q5_0을 같은 틀로 다시 잼, 오래 걸림), `b`(q8_0, 지금 라이브러리, 포그라운드), `c`(SenseVoice int8 + Silero VAD). 순서와 상관없이 c → b → a로 돈다. 기본 `["b","c"]` |
-| `bench.calls` | 잴 통화 수(1~40, 기본 20: 1~5분 최신 18건 + 10분 넘는 최신 2건) |
-| `bench.run` | 숫자를 바꾸면 처음부터 다시 잰다(같은 숫자면 멈춘 곳에서 이어서) |
-| `bench.threads` | 선택. `{"b":6,"c":2}`처럼 후보별 스레드(기본 b·a는 충전 중 자막 실행과 같은 6, c는 2) |
-| `bench.fgMinutes` | **v4.2부터 지원 안 함**(받아들이되 무시). 측정대 후보는 모두 백그라운드에서 돈다 |
-| `samples.on` | 측정 표본 올리기 켜기(아래). false로 바꾸면 다음 하트비트에 올린 자산·릴리스·태그를 모두 지운다 |
-| `samples.calls`, `samples.maxMinutes` | 켜져 있는 동안 올릴 녹음 수(1~30)와 합계 분(1~120) 상한 |
-
-**도는 때:** 측정은 충전 중, 통화 아님, 발열 moderate 미만, 자막 대기열 0, 앱의 자막 작업이 대기·실행 중 아닐 때만. 2초마다 다시 보고 하나라도 깨지면 그 조각을 버리고 멈춘다(끝난 조각은 남음, 10분 뒤 다시). 모델은 켜졌을 때만, 충전 + 와이파이 + 받은 뒤에도 2GB 넘게 남을 때만 받는다(SenseVoice 약 240MB, q8_0 874MB, 이어받기). 하룻밤에 다 못 해도 된다.
-
-**하트비트 `bench`** (`status/phone.json`, 한 번도 켜진 적 없으면 키가 없음. 숫자·부호만):
-
-```json
-"bench":{"on":true,"run":1,"state":"RUNNING","code":null,"atMs":0,"planned":20,"candidates":["c","b"],
- "models":{"c":"READY","b":"DOWNLOADING"},
- "cand":{"c":{"calls":12,"audioMin":41.5,"wallRtf":0.05,"cpuRtf":0.09,"cpuSecPerAudioMin":5.4,
-   "cerPct":12.3,"refChars":9876,"numberPct":91.0,"numbers":120,"namePct":88.0,"names":25,
-   "halluc":3,"hallucPerCall":0.25,"fgSharePct":0,"failed":0,"fail":{},"inProgress":1,
-   "mAh":null,"energyBasis":"cpu",
-   "byLen":{"m1to3":{"calls":8,"audioMin":16.0,"wallRtf":0.05,"cpuRtf":0.09,"cerPct":11.0,"hallucPerCall":0.3},"m10plus":{}}},
-  "b":{}}}
-```
-
-- `state`: `WAITING`(`code`가 이유: `NOT_PLUGGED`, `IN_CALL`, `HOT`, `TRANSCRIBING`, `QUEUE`, `NO_WIFI`, `NO_SPACE`, `MODEL_RETRY`, `MODEL_FAILED`, `NO_CALLS`, `STOPPED`, `MORE`), `DOWNLOADING`, `RUNNING`, `DONE`(모델 지움), `OFF`.
-- `wallRtf` = 처리 벽시계 ÷ 녹음 길이, `cpuRtf` = 프로세스 CPU 시간(엔진의 모든 스레드 합) ÷ 녹음 길이. **5.2 규칙의 "폰 실시간 배수"는 `wallRtf`**(1.0 = 녹음 1분에 1분).
-- `cerPct`는 (가) 지금 엔진의 저장 자막을 기준으로 한 정규화 글자 오류율(은 골든 — 정확도가 아니라 "지금 엔진과 얼마나 같은가"). 조각마다 그 조각 안에서 시작한 자막 줄과 비교한다. 자막 줄 시각이 줄 수와 맞지 않는 통화는 품질 숫자에서 빼고 `noTimesCalls`로 따로 센다(속도는 셈). `numberPct`·`namePct`는 기준 자막의 숫자 토큰·장부 이름 중 후보 자막에도 있는 비율.
-- `halluc`은 1초 미만 말소리 구간에서 1~2글자가 나왔는데 **그 시각에 기준 자막에 글이 없을 때만** 센 수(실제 "네"는 세지 않음). `fgSharePct`는 포그라운드에서 잰 녹음의 비율(b·a, (다)는 포그라운드로 올리지 않음), `threads`는 그 후보가 쓴 스레드 수, `foreground`는 포그라운드에서 잰 조각이 있었는가(v4.2 r23-2부터 `fgSharePct`는 0, `foreground`는 false: 측정대도 포그라운드로 올리지 않는다). (다)를 (나)와 같은 스레드로 한 번 더 재려면 `{"bench":{"on":true,"run":2,"candidates":["c"],"threads":{"c":6}}}`. `cpuRtf`는 프로세스 전체 CPU(같은 프로세스의 다른 일도 섞임 — 측정 중에는 자막·카드가 돌지 않으므로 작지만 상한으로 읽는다. 엔진 스레드만 따로 재지는 못함: whisper·onnxruntime이 스레드를 스스로 만들고 거둠).
-- `disabled`/`crashes`: 네이티브 실행 중 프로세스가 죽으면(크래시·메모리 부족) 다음 실행이 그 표식을 보고 세며, 2번이면 그 후보를 `BENCH_CRASH`로 끝낸다. 같은 조각이 시스템 10분 한도로 두 번 끊기면 `BENCH_TIMEOUT`, 고정 sha와 다른 모델 파일이 두 번이면 `MODEL_SHA`. 측정대는 앱과 같은 프로세스에서 돈다(별도 `:bench` 프로세스는 WorkManager 다중 프로세스 의존성·매니페스트 서비스·앱 시작 코드 변경이 필요해 하지 않음).
-- 충전 중에만 재므로 `mAh`는 늘 null이고 `energyBasis:"cpu"` — 전력은 `cpuSecPerAudioMin`으로 비교한다(배터리 실행 mAh는 v3.9 배포 뒤 `power` 블록으로).
-- `fail`은 포기한 통화의 부호별 수(`BENCH_C_NO_RUNTIME` = 이 폰 ABI에 sherpa 라이브러리 없음, `BENCH_C_RUNTIME_PIN` = 라이브러리 sha 불일치, `NO_REFERENCE` = 기준 자막이 지워짐, `ANDROID_STT_*` = whisper 실패).
-
-**5.2 규칙으로 읽는 법:** 규칙 1 — `cand.b.wallRtf ≤ 1.0`이고 `fgSharePct`가 높을 것(포그라운드 실측), 그리고 128분 날 전력이 배터리 5% 이하인지는 `cpuSecPerAudioMin × 128`을 v3.7 `power`의 배터리 실행 CPU·`batteryUah` 비율로 환산해 본다(직접 mAh는 이 측정대로 못 잼). 규칙 2 — `cand.c.wallRtf ≤ 0.5`, `cand.c.cerPct ≤ 15`, `cand.c.hallucPerCall ≤ 1`. 길이 구간(`byLen`)에서 10분 넘는 통화가 따로 나빠지지 않는지도 본다. 규칙 3은 금 골든(사람 정답 또는 아래 표본으로 만든 기준 자막)이 있어야 한다.
-
-**측정 표본(9번, 사용자 결정 11/13 — 녹음이 폰 밖으로 나가는 유일한 길):** `samples.on`이면 폰이 측정대와 같은 기준의 업무 통화 녹음(개인 판정·개인 번호·제외 번호 빼고, 최근 7일, 1~5분 먼저, 10분 넘는 것 최대 2건, 합계 `maxMinutes` 이하, 같은 녹음은 한 번만)을 **충전 + 와이파이 + 통화·자막 실행 아님**일 때 하나씩 우편함 릴리스 `bench-samples`(없으면 폰이 만듦, 시험판 표시)의 자산으로 올린다. 커밋이 아니므로 저장소 이력에 남지 않는다.
-- 자산 이름: `s_<무작위 8자>.wav`와 `s_<같은 id>.json`. 녹음은 원본 파일을 그대로 올리지 않고, 앱의 디코더로 푼 PCM을 **16kHz 모노 16비트 WAV**로 다시 만든다(묵음을 지우기 전 전체 길이). 원본 m4a의 태그(상대 이름·번호가 있을 수 있음)와 원본 파일 이름은 따라가지 않는다. 크기는 녹음 1분에 약 1.9MB(기본 `maxMinutes` 40분이면 약 77MB).
-- `s_<id>.json`: `format:"wav"`, `sampleRate`, `channels`, `durationS`, `lines[{text,startS,endS}]`(폰 자막, 우편함 요청과 같이 번호·계좌·메일 가림), `pieces[{startMs,ms}]`(폰 자막 실행과 같은 조각 경계, WAV 시각과 같은 축), `vad`, `engine`, `model`. 이름·번호·경로·통화 시각은 없다(자막 글 안에 말해진 이름은 그대로).
-- **지워지는 때(서버 목록 기준):** 하트비트 때마다 폰이 태그로 릴리스를 찾아 자산 목록을 받고, ① 서버의 `created_at`이 7일 넘은 자산 ② 폰에 기록이 없는 자산(응답이 끊겨 다시 올린 것, 저장 전 프로세스 사망, 반쪽 업로드, 설정 유실 — 30분 유예 뒤) ③ 올린 뒤 개인 판정·개인 번호·제외 번호·통화 삭제로 대상이 아니게 된 통화의 자산(`revoked`)을 폰의 기록과 상관없이 지운다. `samples.on`을 false로 바꾸면 폰의 기록과 상관없이 태그로 릴리스를 찾아 자산·릴리스·태그를 모두 지우고, 서버가 빈 것을 본 뒤에야 묻기를 멈춘다(`cleared`). 설정에 `samples` 블록이 아예 없고 한 번도 켠 적 없는 폰은 아무것도 묻지 않는다. 에뮬레이터(ci)는 올리지도 지우지도 않는다. 작업 공간에서 받은 사본은 다 쓴 뒤 지운다.
-- 하트비트 `samples{on,uploaded,minutes,deleted,failed,live,overdue,orphans,revoked,cleared,lastCode,deleteCode}`. `overdue` = 7일 넘었는데(또는 꺼졌는데) 지우지 못하고 남은 자산 수(0이 아니면 바로 볼 것), `orphans` = 지운 고아 수, `deleteCode` = 마지막 삭제 실패 부호(업로드 성공으로 지워지지 않고, 실패 없는 정리가 한 번 지나가야 지워짐). `lastCode`가 `SAMPLE_HTTP_403`/`404`면 우편함 토큰에 릴리스 쓰기 권한이 없는 것(폰에서 확인 못 함 — release-apk는 같은 비밀로 릴리스를 만든다). 실패는 녹음당 3번까지 다시 한다.
-- 받는 법(작업 공간): `gh release download bench-samples -R <owner>/ieum-inbox -D <임시 폴더>`. 자막·녹음 본문은 숫자만 남기고 결과에 옮기지 않는다.
-
-### 확인 요청 (DESIGN_V8 10절 — 관리자가 듣고 고친다)
-
-- 켜기: `ops/review-key.pub`(관리자 브라우저의 공개 키)가 빌드에 들어간 뒤 `ops/inbox-config.json`의 `review.on`을 true로. 끄면 폰이 우편함의 녹음·답과 `review` 브랜치를 모두 지운다.
-- 키(12/7, v5.2부터): 관리자 아이폰의 홈 화면 앱(Safari → 홈 화면에 추가한 `이음 확인` 아이콘)에서 만든 키, 지문 `5124efc8`. Safari 탭과 저장소가 따로이고 7일 삭제 규칙 밖이다. 아이콘을 지우면 키도 지워진다. 12/5의 PC 브라우저 키(`3c60ce94`)는 `docs/review/registered.js`의 `old`로 옮겼다. 키를 바꿀 때는 `ops/review-key.pub`과 `registered.js`를 같은 커밋에서 바꾼다(`tools/review/test_review_key_print.py`).
-- 페이지: `https://bllue583-commits.github.io/ieum-app/review/`. 개인 키는 그 브라우저에만 있다. 브라우저 데이터를 지우면 새 키 → 새 빌드가 필요하다(기다리던 녹음은 7일 뒤 폰이 지운다).
-- 하트비트 `review{on,keyed,sent,random,answered,applied,asked(답이 요청한 고침 수, v5.7 준비),applyMiss(그중 반영 못 한 수),expired,live,failed,lastCode}`와 `status/review.json{on,pending,oldestH}`는 숫자만이다. 루틴과 Claude는 `review` 브랜치를 열지 않는다.
-- 점수: `review/outcomes.json`(숫자만) → `status/gold-transcript.json`, `status/gold-commit.json`(무작위 통화만).
-
 ## 5. 배포와 업데이트 흐름
 
 1. `feature/lean-calls`에 PR로 합친다(v5.5부터 `main`은 배포하지 않는다). 앱 작업은 시험 브랜치에서 CI를 통과시킨 뒤 합친다.
 2. `ci`(android-ci.yml, `feature/**`·`main` push 중 `android/**`, `tools/**`, `run_gradle.py`, `third_party/**`, `docs/routines/**`, `docs/VERSION`, `docs/UPDATE_NOTE.txt`, ci·release 워크플로가 바뀐 것): 도구 시험(`tools/`, `tools/inbox/`, `tools/release/`의 파이썬 시험; 서명 키 교체 스크립트 시험은 임시 씨앗으로 실제 apksigner를 돌린다), 화면 규칙 검사, 내보내기 검사(`tools/scan_export.py`: 비밀 값은 실패, 개인 경로는 경고), 비밀 스캔(v3.8: `tools/secret_scan.sh`, gitleaks 8.24.3을 체크섬 확인 뒤 전체 이력에 돌림, `.gitleaks.toml`의 예외는 커밋 98ab599의 공개 시험 키 하나; 발견 1건 이상이면 실패, 도구를 못 받으면 경고), 업데이트 문구 알림(앱 코드가 바뀌었는데 `docs/UPDATE_NOTE.txt`가 그대로면 경고), JVM 단위 테스트와 lint(debug lint와 v3.8부터 `lintVitalRelease`).
 3. `update-smoke`(update-smoke.yml): 같은 push에서 함께 돈다. 마지막으로 성공한 배포 이후 AndroidManifest.xml, IeumApplication, StartupReceiver, CallSinkImpl, 빌드 설정(*.gradle.kts, gradle.properties, Gradle wrapper) 중 하나라도 바뀌었으면(`tools/needs_update_smoke.sh`) 에뮬레이터에 직전 릴리스를 깔고 새 APK를 덮어 설치해 시작, 충돌 없음, 예약 작업 다섯 개 이상을 확인하고, 앱이 스스로 새 APK를 설치하는 경로도 본다(지금은 경고만, `IEUM_SELF_INSTALL_STRICT=1`이면 실패). 아니면 바로 끝난다. 에뮬레이터가 켜지지 않으면(러너 문제) 한 번 자동 재시도하고, 두 번 모두 안 켜지면 "Emulator did not boot (infra)" 단계가 실패로 남는다.
-4. `release-apk`: 같은 커밋의 ci 통과를 기다린다(40분). 3의 조건에 해당하면 update-smoke의 "Install, update, start" 단계 통과도 기다린다(70분). 앱 설치·덮어 설치·실행 실패나 시간 초과면 배포하지 않는다. 에뮬레이터가 재시도 뒤에도 켜지지 않은 경우(인프라)만 경고를 남기고 배포한다. v3.8부터 빌드는 `assembleRelease`(디버깅 불가, 합성 도구 꺼짐, 축소 없음, debug와 같은 서명 설정)이다. 서명 키는 저장소 비밀에서 만들고(`IEUM_SIGNING_SEED`가 있으면 그것, 없으면 `IEUM_INBOX_TOKEN`에서; cryptography 50.0.2 고정), 직전 릴리스 APK와 서명 인증서 지문이 다르면 배포하지 않는다. 직전 APK를 못 받으면 version.json의 `certSha256`과 비교하고, 그것도 없으면 경고만 남긴다. `IEUM_ROTATE=1`이면 새 키(`IEUM_SIGNING_SEED_V2`)와 우편함의 계보로 다시 서명하고 계보 사슬을 검사한다(아래 "서명 키 교체"; 직전 배포를 전혀 알 수 없으면 경고가 아니라 배포 중지). 통과하면 ieum-inbox에 릴리스 `v<빌드 번호>`(빌드 번호 = 1000 + 실행 번호)를 만들고, 지시문 둘과 워치독을 `routines/`·`tools/`에 바뀐 것만 올린 뒤, `app/version.json`(versionCode, versionName=`docs/VERSION`, apk, sha256, size=APK 바이트 크기, notes=`UPDATE_NOTE.txt` 첫 줄 120자, promptVersion, tidyVersion, certSha256, v3.8부터 buildType, seedIndependent, 회전 서명이면 lineageSha256)을 올린다. 배포 뒤 비밀 스캔 건수를 `status/secrets-scan.json`에 올린다(실패해도 배포에는 영향 없음). 오래된 릴리스는 3개만 남긴다(정리 실패는 경고만). v5.5부터는 세 작업이다: `build`(여기까지, APK는 초안 릴리스로 올리고 version.json을 만든다) → `sign`(환경 `release-sign`, version.json만 받아 서명) → `publish`(봉투 검사, 초안 공개 → 키 계보(회전 때만) → 지시문·워치독 → `app/version.signed.json`(봉투) → `app/version.json` 순서로 올림, 정리, 비밀 스캔). 아래 "version.json 서명". 트리거는 `feature/lean-calls` push(v5.5부터 `main`은 뺌: 10월 코드라 배포되면 옛 앱이 깔린다) 중 폰이나 우편함에 실제로 가는 것이 바뀐 것과 수동 실행(v4.0 r21-4): `android/**`, APK 빌드 입력(`run_gradle.py`, `ops/review-key.pub`·`ops/update-key.pub`, `third_party/**`, `tools/build_android_whisper.py`, `tools/fetch_sherpa_onnx.py`), `docs/routines/**`, 우편함으로 복사하는 `tools/inbox/watchdog.py`·`tools/report_check.py`, `docs/VERSION`·`docs/UPDATE_NOTE.txt`, APK에 들어가는 공개 시험 음성 `tools/audio/**`, release 워크플로. 점수기·시뮬레이터·평가 도구·문서만 바꾼 push는 배포하지 않는다(도구 시험은 ci에서 그대로 돈다). 배포를 시작하는 경로는 모두 ci도 시작한다(ci 경로에 `docs/routines/**`, 버전 파일, `run_gradle.py`, `third_party/**`를 더함 — release-apk가 같은 커밋의 ci를 기다리므로; `tools/release/test_release_paths.py`가 배포 ⊆ ci를 확인).
+4. `release-apk`: 같은 커밋의 ci 통과를 기다린다(40분). 3의 조건에 해당하면 update-smoke의 "Install, update, start" 단계 통과도 기다린다(70분). 앱 설치·덮어 설치·실행 실패나 시간 초과면 배포하지 않는다. 에뮬레이터가 재시도 뒤에도 켜지지 않은 경우(인프라)만 경고를 남기고 배포한다. v3.8부터 빌드는 `assembleRelease`(디버깅 불가, 합성 도구 꺼짐, 축소 없음, debug와 같은 서명 설정)이다. 서명 키는 저장소 비밀에서 만들고(`IEUM_SIGNING_SEED`가 있으면 그것, 없으면 `IEUM_INBOX_TOKEN`에서; cryptography 50.0.2 고정), 직전 릴리스 APK와 서명 인증서 지문이 다르면 배포하지 않는다. 직전 APK를 못 받으면 version.json의 `certSha256`과 비교하고, 그것도 없으면 경고만 남긴다. `IEUM_ROTATE=1`이면 새 키(`IEUM_SIGNING_SEED_V2`)와 우편함의 계보로 다시 서명하고 계보 사슬을 검사한다(아래 "서명 키 교체"; 직전 배포를 전혀 알 수 없으면 경고가 아니라 배포 중지). 통과하면 ieum-inbox에 릴리스 `v<빌드 번호>`(빌드 번호 = 1000 + 실행 번호)를 만들고, 지시문 둘과 워치독을 `routines/`·`tools/`에 바뀐 것만 올린 뒤, `app/version.json`(versionCode, versionName=`docs/VERSION`, apk, sha256, size=APK 바이트 크기, notes=`UPDATE_NOTE.txt` 첫 줄 120자, promptVersion, tidyVersion, certSha256, v3.8부터 buildType, seedIndependent, 회전 서명이면 lineageSha256)을 올린다. 배포 뒤 비밀 스캔 건수를 `status/secrets-scan.json`에 올린다(실패해도 배포에는 영향 없음). 오래된 릴리스는 3개만 남긴다(정리 실패는 경고만). v5.5부터는 세 작업이다: `build`(여기까지, APK는 초안 릴리스로 올리고 version.json을 만든다) → `sign`(환경 `release-sign`, version.json만 받아 서명) → `publish`(봉투 검사, 초안 공개 → 키 계보(회전 때만) → 지시문·워치독 → `app/version.signed.json`(봉투) → `app/version.json` 순서로 올림, 정리, 비밀 스캔). 아래 "version.json 서명". 트리거는 `feature/lean-calls` push(v5.5부터 `main`은 뺌: 10월 코드라 배포되면 옛 앱이 깔린다) 중 폰이나 우편함에 실제로 가는 것이 바뀐 것과 수동 실행(v4.0 r21-4): `android/**`, APK 빌드 입력(`run_gradle.py`·`ops/update-key.pub`, `third_party/**`, `tools/build_android_whisper.py`), `docs/routines/**`, 우편함으로 복사하는 `tools/inbox/watchdog.py`·`tools/report_check.py`, `docs/VERSION`·`docs/UPDATE_NOTE.txt`, APK에 들어가는 공개 시험 음성 `tools/audio/**`, release 워크플로. 점수기·시뮬레이터·평가 도구·문서만 바꾼 push는 배포하지 않는다(도구 시험은 ci에서 그대로 돈다). 배포를 시작하는 경로는 모두 ci도 시작한다(ci 경로에 `docs/routines/**`, 버전 파일, `run_gradle.py`, `third_party/**`를 더함 — release-apk가 같은 커밋의 ci를 기다리므로; `tools/release/test_release_paths.py`가 배포 ⊆ ci를 확인).
 5. 폰은 결과 받기 때마다 `app/version.json`을 ETag로 읽고(처음 보는 높은 versionCode면 바로 확인), 6시간 주기와 앱을 열 때도 확인한다. 네트워크 종류와 상관없이 받고, 가능하면 누르지 않고 설치하며(API 31+, 설치 허용), 아니면 notes(= `docs/UPDATE_NOTE.txt` 첫 줄)를 알림 문구로 보여 준다. 이름은 `docs/VERSION`(사용자에게 보이는 변경마다 0.1씩), 빌드 번호는 업데이트 순서에만 쓴다.
 
 수동 배포(release-apk 수동 실행)는 update-smoke 실행이 없으면 경고만 남기고 진행한다.
@@ -375,7 +323,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 
 모든 걸음은 PC 한 대의 브라우저(github.com 로그인)에서 한다. 1과 2는 이어서, 3은 Claude가 API로 먼저 해 보고 막히면 사용자가 한다, 4는 Claude가 한다.
 
-1. **무작위 값 만들기.** https://bllue583-commits.github.io/ieum-app/review/seed.html 을 열어 **[값 만들기]** > **[복사]**. 값은 화면에 보이지 않고, 저장되거나 어디로도 보내지지 않는다(페이지가 바깥으로 요청을 못 하게 막혀 있다). 바로 2-3에 붙여 넣고 이 창을 닫는다. 사본은 두지 않아도 된다: 이 값은 APK 서명 키와 따로라, 잃으면 새 값을 넣고 아내 폰에 한 번 손으로 설치하면 된다(아래 "강제가 켜진 뒤 업데이트가 막혔을 때"). 대화창·메모·파일에 붙여 넣지 않는다.
+1. **무작위 값 만들기.** https://bllue583-commits.github.io/ieum-app/seed/ 을 열어 **[값 만들기]** > **[복사]**. 값은 화면에 보이지 않고, 저장되거나 어디로도 보내지지 않는다(페이지가 바깥으로 요청을 못 하게 막혀 있다). 바로 2-3에 붙여 넣고 이 창을 닫는다. 사본은 두지 않아도 된다: 이 값은 APK 서명 키와 따로라, 잃으면 새 값을 넣고 아내 폰에 한 번 손으로 설치하면 된다(아래 "강제가 켜진 뒤 업데이트가 막혔을 때"). 대화창·메모·파일에 붙여 넣지 않는다.
 2. **환경과 환경 비밀.** https://github.com/bllue583-commits/ieum-app/settings/environments 에 `release-sign`이 이미 있으면 그것을 누른다(update-key 워크플로가 처음 돌 때 GitHub가 제한 없이 저절로 만든다). 없으면 **New environment** > 이름 `release-sign` > **Configure environment**.
    1. **Deployment branches and tags** > "No restriction"을 **Selected branches and tags**로 바꾸고 > **Add deployment branch or tag rule** > Ref type `Branch`, 이름 `feature/lean-calls` > **Add rule**.
    2. "Required reviewers"와 "Wait timer"는 켜지 않는다(켜면 배포가 사람을 기다리며 멈춘다).
@@ -418,7 +366,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 3. 설치되면 자동 차단을 다시 켠다. 같은 서명 키(지금은 토큰에서 나온 APK 키)라 기록은 그대로 남는다. **APK 키 회전 뒤에는** 회전 값(`IEUM_SIGNING_SEED_V2`)이 있어야 같은 키로 빌드된다.
 
 운영 규칙(K5):
-- 이 GitHub 계정에 다른 GitHub Pages 사이트를 만들지 않는다(확인 요청·보고 페이지와 같은 주소 공간).
+- 이 GitHub 계정에 다른 GitHub Pages 사이트를 만들지 않는다(보고 페이지와 같은 주소 공간).
 - 공개 저장소 `docs/` 아래에 스크립트(js)를 더하거나 바꿀 때는 독립 검토를 한 번 거친다.
 - `ops/inbox-config.json`과 `ops/`의 어떤 파일에도 비밀을 넣지 않는다(공개 저장소).
 - `IEUM_MANIFEST_SEED`를 바꾸면 공개 키도 바뀌어 강제 중인 폰은 업데이트를 못 받는다(release-apk가 막아 준다: 키가 바뀐 배포는 `IEUM_UPDATE_KEY_CHANGE=1` 없이 나가지 않는다). 바꿔야 하면 Claude에 먼저 말한다.
@@ -555,11 +503,11 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 ## 닫기 규칙 세기 (v5.9, 설계 v5.9)
 - 원격 설정 `tasks.autoClose`: `count`(기본) 또는 `off`. 세는 일은 하루 한 번 정리 작업에서 읽기만 하고, 결과는 설정에 숫자로만 남는다. 끄기는 명시적으로 `off`(블록을 빼면 저장된 값을 계속 쓴다).
 - 같은 판정(`AutoClose.tracks`)을 v6.0의 감추기도 쓴다. 규칙을 고칠 때는 `r1`, `r2`, `r3` 세 함수만 고친다.
-- 세는 법을 바꾸면 `AutoClose.VERSION`을 올린다. 다른 버전의 숫자는 남기지도 보내지도 않는다. v:2부터 닫힘은 규칙이 성립한 다음 새벽 05:00에 일어난 것으로 본다(실제로 감추는 때).
+- 세는 법을 바꾸면 `AutoClose.VERSION`을 올린다. 다른 버전의 숫자는 남기지도 보내지도 않는다. v:2부터 닫힘은 규칙이 성립한 다음 새벽 05:00에 일어난 것으로 본다(실제로 감추는 때). v:3부터 통화가 할 일에 적은 업체(`tasks[].company`)도 그 통화가 말한 업체로 본다(직원이나 다른 상대가 다시 말한 일을 놓치지 않게).
 - 닫힘이 기댄 마지막 통화보다 **앞선** 통화는, 분석이 늦게 와도 되살아남으로 세지 않는다("다 됐어요"보다 먼저 한 말이라서).
 
 ## 조용해진 일 감추기 (v6.0, 설계 v6.0, 꺼진 채 나감)
-- 원격 설정: `tasks.autoClose:"on"`과 `tasks.rules`(`r1`,`r2`,`r3` 중) **둘 다** 있어야 감춘다. `tasks.quietDays` 14/21(기본 21, r2), `tasks.pastDays` 3/7/14(기본 7, r3). 켜는 조건은 설계 v5.9 6절.
+- 원격 설정: `tasks.autoClose:"on"`과 `tasks.rules`(`r1`,`r2`,`r3` 중) **둘 다** 있어야 감춘다. `tasks.quietDays` 14/21(기본 21, r2), `tasks.pastDays` 3/7/14(기본 7, r3). 켜는 조건은 설계 v5.9 6절. **v6.1 빌드(설계 v6.0 10절의 고침)가 폰에 깔리기 전에는 켜지 않는다.** 상대도 업체도 모르는 일은 감추지 않는다(다시 들릴 길이 없다).
 - 상태와 DB는 바꾸지 않는다. 밤에 새벽 정리 자료를 올리기 전 하루 한 번 감출 id를 계산해 설정(`autoCloseHidden`)에 두고, 모든 목록이 읽을 때 뺀다. 통화가 그 일을 말하면 결과를 적용한 직후 바로 다시 보인다. 새벽 정리 state에는 `quiet[]`로 따로 간다(tidy.md 버전 14).
 - **끄기**: `"count"`나 `"off"`로 바꾸면 다음 하트비트에 모두 보인다. 규칙 하나만 빼면 그 규칙에 걸린 것만 보인다. 옛 빌드로 되돌려도 모두 보인다.
 - 하트비트 `autoClose`에 mode, hidden{r1,r2,r3}(지금), back{upd,near,talk2,talk1}(다시 보이게 된 누계, talk1은 talk2 포함), at(마지막 계산), hideErr(`FAILED`: 5초를 넘었거나 실패, 전날 집합 그대로).

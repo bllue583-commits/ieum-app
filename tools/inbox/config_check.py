@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """Checks ops/inbox-config.json before it is copied to the mailbox as app/config.json.
 
-The phone reads app/config.json once per heartbeat (docs/OPERATIONS.md, "엔진 측정대와 측정 표본"). A typo there
+The phone reads app/config.json once per heartbeat (docs/OPERATIONS.md, "우편함 설정"). A typo there
 silently means "off", so the copy step refuses anything the phone would not understand.
 Usage: config_check.py <file> [--previous <file>]   (exit 0 and one summary line when fine, exit 1 with the reasons otherwise)
 
 --previous (roadmap N8, rule 6): the file the phone reads now (the mailbox's app/config.json) or the base branch's copy. A
 block in STICKY that it has must still be there: ops/inbox-config.json is one line, two branches editing it collide, and a
-merge that drops the db/review/update block would silently send the phone back to its default (format 1, review off).
+merge that drops the db/update/tasks block would leave the file saying less than the phone holds.
 Dropping one of these blocks on purpose is a hand edit of the mailbox file, never a push.
 """
 import json
 import re
 import sys
 
-CANDIDATES = {"a", "b", "c"}
 # v5.6: the same sets as DbRetire.DAYS and DbRetire.KEEPS on the phone.
 RETIRE_DAYS = (0, 30, 45, 60, 90)
 REQUEST_KEEP_DAYS = (3, 14)
@@ -26,9 +25,8 @@ AUTO_CLOSE = ("off", "count", "on")
 HIDE_RULES = ("r1", "r2", "r3")
 QUIET_DAYS = (14, 21)
 PAST_DAYS = (3, 7, 14)
-# v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
-FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
-WHOLE_W = (0.02, 0.05, 0.1, 0.2)
+# v6.1: the engine bench, its samples and 확인 요청 are gone from the app.
+GONE = ("bench", "samples", "review")
 
 
 def _int(v, lo, hi):
@@ -40,46 +38,23 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db", "tasks"):
+        if k not in GONE + ("power", "kakao", "site", "db", "tasks", "update"):
             out.append(f"unknown block: {k}")
-    b = cfg.get("bench")
-    if b is not None:
-        if not isinstance(b, dict):
-            out.append("bench must be an object")
+    # v6.1: blocks of parts the app no longer has. The phone does not read them; they may stay or go.
+    for k in GONE:
+        if cfg.get(k) is not None and not isinstance(cfg[k], dict):
+            out.append(f"{k} must be an object")
+    # v5.5: the update check's switch. The phone only turns it on; false is what the file says while it is not asked for.
+    u = cfg.get("update")
+    if u is not None:
+        if not isinstance(u, dict):
+            out.append("update must be an object")
         else:
-            for k in b:
-                if k not in ("on", "candidates", "calls", "run", "threads", "fgMinutes"):
-                    out.append(f"bench: unknown key {k}")
-            if not isinstance(b.get("on"), bool):
-                out.append("bench.on must be true or false (not a string)")
-            c = b.get("candidates")
-            if c is not None and not (isinstance(c, list) and c and all(x in CANDIDATES for x in c)
-                                      and len(set(c)) == len(c)):
-                out.append("bench.candidates must be a list out of a, b, c")
-            if "calls" in b and not _int(b["calls"], 1, 40):
-                out.append("bench.calls must be 1..40")
-            if "run" in b and not _int(b["run"], 0, 1_000_000):
-                out.append("bench.run must be a whole number")
-            t = b.get("threads")
-            if t is not None and not (isinstance(t, dict) and all(k in CANDIDATES and _int(v, 1, 8)
-                                                                   for k, v in t.items())):
-                out.append("bench.threads must map a/b/c to 1..8")
-            if "fgMinutes" in b and not _int(b["fgMinutes"], 1, 360):
-                out.append("bench.fgMinutes must be 1..360")
-    s = cfg.get("samples")
-    if s is not None:
-        if not isinstance(s, dict):
-            out.append("samples must be an object")
-        else:
-            for k in s:
-                if k not in ("on", "calls", "maxMinutes"):
-                    out.append(f"samples: unknown key {k}")
-            if not isinstance(s.get("on"), bool):
-                out.append("samples.on must be true or false (not a string)")
-            if "calls" in s and not _int(s["calls"], 1, 30):
-                out.append("samples.calls must be 1..30")
-            if "maxMinutes" in s and not _int(s["maxMinutes"], 1, 120):
-                out.append("samples.maxMinutes must be 1..120")
+            for k in u:
+                if k != "enforce":
+                    out.append(f"update: unknown key {k}")
+            if not isinstance(u.get("enforce"), bool):
+                out.append("update.enforce must be true or false (not a string)")
     # v4.3 r24-3: the day's battery budget in minutes (absent: 20). The phone takes anything else as the default.
     p = cfg.get("power")
     if p is not None:
@@ -135,28 +110,6 @@ def problems(cfg):
                 out.append("tasks.quietDays must be 14 or 21")
             if "pastDays" in t and not (_int(t["pastDays"], 3, 14) and t["pastDays"] in PAST_DAYS):
                 out.append("tasks.pastDays must be 3, 7 or 14")
-    # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
-    rv = cfg.get("review")
-    if rv is not None:
-        if not isinstance(rv, dict):
-            out.append("review must be an object")
-        else:
-            for k in rv:
-                if k not in ("on", "perDay", "randomShare", "flagQ", "wholeW"):
-                    out.append(f"review: unknown key {k}")
-            if not isinstance(rv.get("on"), bool):
-                out.append("review.on must be true or false (not a string)")
-            if "perDay" in rv and not _int(rv["perDay"], 1, 20):
-                out.append("review.perDay must be a whole number 1..20")
-            rs = rv.get("randomShare")
-            if rs is not None and not (isinstance(rs, (int, float)) and not isinstance(rs, bool) and 0.1 <= rs <= 1):
-                out.append("review.randomShare must be 0.1..1 (the random share is what the scorecard counts)")
-            # v5.3 (design v5.3 10): the sample's coins. The phone takes only these values; anything else keeps the current
-            # one, so the copy step refuses it. randomShare is no longer read by v5.3 phones (kept for older builds).
-            for k, allowed in (("flagQ", FLAG_Q), ("wholeW", WHOLE_W)):
-                if k in rv and not (isinstance(rv[k], (int, float)) and not isinstance(rv[k], bool)
-                                    and any(abs(rv[k] - a) < 1e-9 for a in allowed)):
-                    out.append(f"review.{k} must be one of {', '.join(str(a) for a in allowed)}")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
@@ -199,16 +152,15 @@ DEFAULT_WEB_MAX = 2000
 
 
 def summary(cfg):
-    b, s = cfg.get("bench") or {}, cfg.get("samples") or {}
     budget = (cfg.get("power") or {}).get("budgetMin", DEFAULT_BUDGET_MIN)
     pct = (cfg.get("power") or {}).get("budgetPct", DEFAULT_BUDGET_PCT)
     web = (cfg.get("kakao") or {}).get("webMax", DEFAULT_WEB_MAX)
     site = cfg.get("site")
     where = "default" if not site else "%s,%s" % (site.get("lat"), site.get("lon"))
-    return "bench=%s samples=%s budgetMin=%d budgetPct=%d webMax=%d site=%s" % ("on" if b.get("on") is True else "off", "on" if s.get("on") is True else "off", budget, pct, web, where)
+    return "budgetMin=%d budgetPct=%d webMax=%d site=%s" % (budget, pct, web, where)
 
 
-STICKY = ("db", "review", "update", "tasks")
+STICKY = ("db", "update", "tasks")
 
 
 def dropped(cfg, prev):

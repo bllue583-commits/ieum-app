@@ -1,4 +1,4 @@
-package kr.callbrief.pipeline.bench
+package kr.callbrief.pipeline
 
 import java.math.BigInteger
 import java.text.Normalizer

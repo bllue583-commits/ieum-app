@@ -49,7 +49,7 @@ internal object PhoneStatus {
         val watch:Watch=Watch(),
         /** DESIGN_V4 2절 (v3.1): permissions, the recording gap, follow-ups, store open, results, counts and latency. */
         val v31:V31=V31(),
-        /** DESIGN_V4 3절 (v3.3): the golden measurement and the number guard, numbers only. */
+        /** DESIGN_V4 3절 (v3.3): the number guard, numbers only. */
         val v33:V33=V33(),
         /** DESIGN_V4 4절 (v3.4, r14-1 makes the places, r14-3 writes the values): update, messages and record time. */
         val v34:V34=V34(),
@@ -63,11 +63,6 @@ internal object PhoneStatus {
         /** v3.8 r18-lock (DESIGN_V7 4.2): `security{certCheck, certSelf, saltedHash, legacyHashes}` ([UpdateCert.heartbeat],
          * [kr.callbrief.LocalPrivacy.heartbeat]) and `update.certUnknown` (downloads whose certificate could not be read). */
         val security:JSONObject?=null,val certUnknown:Long=0,
-        /** r18-bench (DESIGN_V7 4.4): `bench` and `samples` ([kr.callbrief.pipeline.bench.BenchState.heartbeat],
-         * [kr.callbrief.pipeline.bench.Samples.heartbeat]); left out of the file while never switched on. Numbers and codes only. */
-        val bench:JSONObject?=null,val samples:JSONObject?=null,
-        /** 확인 요청 (DESIGN_V8 10): `review` ([kr.callbrief.pipeline.review.Review.heartbeat]), counts only; left out while never on. */
-        val review:JSONObject?=null,
         /** v5.4 B1: `vad` ([VadStats]), what set the silence threshold of transcribed recordings; left out before the first. */
         val vad:JSONObject?=null,
         /** v3.9 r20-2 (DESIGN_V7 6): `feedback{wrong, undone}` ([TaskFeedback.heartbeat]), counts only; zeros when null. */
@@ -128,9 +123,8 @@ internal object PhoneStatus {
         val openInstalls:Long=0,val open:String?=null,
         /** v3.7: the "보안 위험 자동 차단" question shown ([blockAsk]) and its [설정 열기] pressed ([blockOpen]), counts. */
         val blockAsk:Long=0,val blockOpen:Long=0,val blockStatus:Int?=null,val autoBack:String?=null,val blockCode:String?=null,val blockRetries:Long=0)
-    /** v3.3: [golden] = [PipelineSettingsKeys.GOLDEN] (r13-2, [kr.callbrief.pipeline.GoldenMeasure]), [guard] =
-     * [PipelineSettingsKeys.GUARD_STATS] (r13-1). Both go through [counts]: no text, no names, only numbers and yes/no. */
-    data class V33(val golden:JSONObject?=null,val guard:JSONObject?=null)
+    /** v3.3: [guard] = [PipelineSettingsKeys.GUARD_STATS] (r13-1), through [counts]: no text, no names, only numbers and yes/no. */
+    data class V33(val guard:JSONObject?=null)
     /** Granted permissions and roles (r12-2); null: not read. */
     data class Permissions(val phoneState:Boolean,val overlay:Boolean,val redirectRole:Boolean,val installAllowed:Boolean,
         /** v3.6.1 (DESIGN_V7 K3): this process (pid, seconds since it started) and the raw app-op mode of drawing over apps
@@ -217,7 +211,6 @@ internal object PhoneStatus {
         if(o.has("lastInboxError")) w.lastInboxErrorSinceMs?.let { o.put("lastInboxErrorSinceMs",it) }
         putV31(o,i.v31)
         // v3.3: absent (null) until measured or counted; numbers only.
-        o.put("golden",i.v33.golden?.let(::counts) ?: JSONObject.NULL)
         o.put("guard",i.v33.guard?.let(::counts) ?: JSONObject.NULL)
         putV34(o,i.v34)
         putV35(o,i.v35)
@@ -225,11 +218,8 @@ internal object PhoneStatus {
         putV37(o,i.v37)
         o.put("security",i.security ?: JSONObject.NULL)
         o.optJSONObject("update")?.put("certUnknown",i.certUnknown)
-        o.optJSONObject("update")?.put("sig",i.updateSig?.let { kr.callbrief.pipeline.bench.Bench.safe(it) } ?: JSONObject.NULL)
-        i.bench?.let { o.put("bench",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.samples?.let { o.put("samples",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.review?.let { o.put("review",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.vad?.let { o.put("vad",kr.callbrief.pipeline.bench.Bench.safe(it)) }
+        o.optJSONObject("update")?.put("sig",i.updateSig?.let { safe(it) } ?: JSONObject.NULL)
+        i.vad?.let { o.put("vad",safe(it)) }
         o.put("feedback",TaskFeedback.heartbeat(i.feedback?.let { JSONObject().put(TaskFeedback.KEY,it) }))
         o.put("privacy",i.privacy ?: JSONObject.NULL)
         o.put("selfCheck",i.selfCheck ?: JSONObject.NULL)
@@ -397,8 +387,28 @@ internal object PhoneStatus {
             // Names and numbers: the private mailbox only (decided 11/4). Not in "문제 알리기" ([report]).
             CallLogReport.publish(context.applicationContext,store,input.appVersion,now)
         } catch(e:Exception) { Log.w(TAG,"heartbeat not sent: ${e.javaClass.simpleName}") }
-        // r18-bench (DESIGN_V7 4.4): the bench's switch, app/config.json (absent = off: one read, nothing else happens).
-        store?.let { kr.callbrief.pipeline.bench.Bench.onHeartbeat(context.applicationContext,it,now) }
+        // The switches of app/config.json, after the heartbeat went out or failed (RemoteConfig).
+        store?.let { RemoteConfig.onHeartbeat(context.applicationContext,it) }
+        runCatching { OldParts.clean(context.applicationContext) }
+    }
+
+    private val SAFE_KEY=Regex("[A-Za-z][A-Za-z0-9_]{0,39}")
+    private val SAFE_CODE=Regex("[A-Za-z0-9_]{1,40}")
+    /** What may go up from a block made elsewhere: numbers, yes/no, null and short codes ([A-Za-z0-9_], no 6-digit runs),
+     * under code-like keys, in nested objects and arrays. Any other string (a text, a name, a path) is dropped. */
+    fun safe(o:JSONObject):JSONObject {
+        fun ok(v:String)=SAFE_CODE.matches(v) && !Regex("\\d{6,}").containsMatchIn(v)
+        fun value(v:Any?):Any? = when(v) {
+            null,JSONObject.NULL -> JSONObject.NULL
+            is Number -> v.takeUnless { it is Double && !it.isFinite() }
+            is Boolean -> v
+            is String -> v.takeIf(::ok)
+            is JSONObject -> safe(v)
+            is org.json.JSONArray -> org.json.JSONArray().apply { for(k in 0 until v.length()) value(v.opt(k))?.let { put(it) } }
+            else -> null }
+        val out=JSONObject()
+        for(k in o.keys()) { if(!SAFE_KEY.matches(k)) continue;value(o.opt(k))?.let { out.put(k,it) } }
+        return out
     }
 
     /** The expiry the mailbox replies carried in this process goes to settings, so the next heartbeat has it even after a restart. */
@@ -443,14 +453,14 @@ internal object PhoneStatus {
                 runCatching { kr.callbrief.pipeline.call.CardStats.heartbeat(s,now,info?.lastUpdateTime,android.os.Build.VERSION.SDK_INT>=kr.callbrief.pipeline.call.CallCardOverlay.PROMOTE_SDK,
                     kr.callbrief.pipeline.call.CardStats.canPostPromoted(app)) }.getOrNull()),
             v31 = v31(app,s),
-            v33 = V33(jsonOf(s,PipelineSettingsKeys.GOLDEN),jsonOf(s,PipelineSettingsKeys.GUARD_STATS)),
+            v33 = V33(jsonOf(s,PipelineSettingsKeys.GUARD_STATS)),
             v34 = v34(app,s),
             v35 = v35(s),
             powerLedger = runCatching { PowerText.ledger(s) }.getOrNull(),
             v37 = runCatching { v37(app,s,now) }.onFailure { Log.w(TAG,"v3.7 numbers not read: ${it.javaClass.simpleName}") }.getOrDefault(V37()),
             security = runCatching { security(s) }.getOrNull(),certUnknown = UpdateCert.unknownCount(s),
             updateSig = runCatching { UpdateSig.heartbeat(app,s) }.getOrNull(),
-            bench = kr.callbrief.pipeline.bench.Bench.heartbeat(s),samples = kr.callbrief.pipeline.bench.Samples.heartbeat(s),review = kr.callbrief.pipeline.review.Review.heartbeat(s,runCatching { kr.callbrief.pipeline.review.ReviewFiles.read(app.noBackupFilesDir) }.getOrNull()),vad = VadStats.heartbeat(s),
+            vad = VadStats.heartbeat(s),
             feedback = TaskFeedback.heartbeat(s),privacy = privacy(s),selfCheck = selfCheck(s),
             weather = runCatching { kr.callbrief.pipeline.report.Weather.heartbeat(s,now) }.getOrNull())
     }

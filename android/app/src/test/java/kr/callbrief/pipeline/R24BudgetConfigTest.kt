@@ -5,9 +5,6 @@ import kr.callbrief.ProtectedTextHostTestBase
 import kr.callbrief.SecureSettings
 import kr.callbrief.ShadowTextAtomicFile
 import kr.callbrief.ShadowTextKeys
-import kr.callbrief.pipeline.bench.Bench
-import kr.callbrief.pipeline.bench.BenchScheduler
-import kr.callbrief.pipeline.bench.PowerConfig
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -19,7 +16,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
 /** v4.3 r24-3 (DESIGN_V8 6-4): the day's battery budget from the mailbox's app/config.json `power.budgetMin` (10..60, else
- * 20), read with the bench's switch at the heartbeat, the last value kept on a network error; the piece cap and the plug
+ * 20), read after the heartbeat, the last value kept on a network error; the piece cap and the plug
  * tail use the same minutes; the heartbeat says the minutes in force and where they came from. Generated values only. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],shadows=[ShadowTextKeys::class,ShadowTextKeys.ExistingApprovedSettings::class,ShadowTextAtomicFile::class])
@@ -39,14 +36,13 @@ class R24BudgetConfigTest:ProtectedTextHostTestBase() {
         override fun get(path:String):String = answer()
         override fun delete(path:String,sha:String) {}
     }
-    private val sched=object:BenchScheduler { override fun benchOn(app:Context) {};override fun benchOff(app:Context) {} }
-    private fun heartbeat(answer:()->String) { Bench.onHeartbeat(context,Inbox(answer),base,samples={ _,_,_ -> },work=sched) }
+    private fun heartbeat(answer:()->String) { RemoteConfig.onHeartbeat(context,Inbox(answer)) }
     private fun stored()=SecureSettings(context).snapshot().opt(PipelineSettingsKeys.POWER_BUDGET_MIN)
 
     @Test fun noConfigIsTwentyMinutes() {
         heartbeat { throw RuntimeException("INBOX_HTTP_404") }
         assertEquals(20,TranscriptionPower.BATTERY_BUDGET_MIN);assertEquals("default",TranscriptionPower.budgetSrc);assertNull(stored())
-        heartbeat { """{"bench":{"on":false}}""" }
+        heartbeat { """{"kakao":{"webMax":3000}}""" }
         assertEquals(20,TranscriptionPower.BATTERY_BUDGET_MIN);assertNull(stored())
     }
 
@@ -68,10 +64,12 @@ class R24BudgetConfigTest:ProtectedTextHostTestBase() {
         // The heartbeat's power block.
         val p=PowerText.heartbeat(null,base)
         assertEquals(40,p.getInt("budgetMin"));assertEquals("config",p.getString("budgetSrc"));assertEquals(40,p.getJSONObject("today").getInt("budgetMin"))
-        // A network error keeps the last value; the file gone (404) is the default again.
+        // A network error keeps the last value; so do no file (404) and a file that is no JSON (v6.1); a file without the block is the default again.
         heartbeat { throw java.io.IOException("offline") }
         assertEquals(40,TranscriptionPower.BATTERY_BUDGET_MIN);assertEquals(40,stored())
-        heartbeat { throw RuntimeException("INBOX_HTTP_404") }
+        heartbeat { throw RuntimeException("INBOX_HTTP_404") };heartbeat { "{oops" }
+        assertEquals(40,TranscriptionPower.BATTERY_BUDGET_MIN);assertEquals(40,stored())
+        heartbeat { "{}" }
         assertEquals(20,TranscriptionPower.BATTERY_BUDGET_MIN);assertNull(stored())
         assertEquals("default",PowerText.heartbeat(null,base).getString("budgetSrc"))
     }

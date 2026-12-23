@@ -5,7 +5,10 @@ import android.view.View
 import android.widget.*
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kr.callbrief.SecureSettings
 import kr.callbrief.pipeline.report.KakaoReport
@@ -48,12 +51,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         const val LOCK_SWITCH="잠금 화면에서도 이름과 한 줄 보기"
         /** v3.4 (DESIGN_V4 4.1-1): the optional outgoing-call role. */
         const val ROLE_OFFER="거는 전화에 번호를 더 빨리 알기"
-        /** The golden measurement screen (r13-2, DESIGN_V4 3.2-4), found by name: no line when the build has no such screen.
-         * r13-2 names it GoldenMeasureActivity ("골든 측정"). */
-        const val GOLDEN_ACTIVITY="kr.callbrief.pipeline.GoldenMeasureActivity"
-        /** Test hook: whether the golden screen is in this build (null: look for the class). */
-        @androidx.annotation.VisibleForTesting @Volatile internal var goldenHook:(()->Boolean)?=null
-        fun goldenInBuild():Boolean=goldenHook?.invoke() ?: runCatching { Class.forName(GOLDEN_ACTIVITY);true }.getOrDefault(false)
         /** v3.5 r15-3 (DESIGN_V5 2.3-1): the morning report's group (was the "알림 시각" part of 정리 for the morning hour). */
         const val MORNING_NAME="아침 보고"
         const val KAKAO_SWITCH="카카오톡으로 받기"
@@ -281,9 +278,10 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
     }
 
     /** Reads everything and draws the page; with [full] false only the status lights are drawn again (after a switch or a slider,
-     * whose own state is already on the screen). */
+     * whose own state is already on the screen). One at a time, in the order asked (v6.1): two at once could end the other way
+     * round, and what was read before a save was drawn over what was read after it, for good. */
     private fun refresh(full:Boolean=true) {
-        a.lifecycleScope.launch {
+        a.lifecycleScope.launch { refreshing.withLock {
             val result=runCatching { withContext(Dispatchers.IO) {
                 val snap=runCatching { settings().snapshot() }
                 val s=snap.getOrDefault(JSONObject())
@@ -312,16 +310,18 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
                 if(!drawn) { page.removeAllViews();CallUi.band(page,"설정");CallUi.retryCard(page,"설정을 읽지 못했어요. 다시 불러와 주세요.") { page.removeAllViews();enter() } }
                 else Toast.makeText(a,"설정을 새로 읽지 못했어요.",Toast.LENGTH_SHORT).show()
             }
-        }
+        } }
     }
+    private val refreshing=Mutex()
 
     /** Runs a settings write off the main thread. [redraw]: the page is read and drawn again after it (its place kept); without,
-     * only the status lights are. A failed write always draws the page again, so a switch shows what is really saved. */
+     * only the status lights are. A failed write always draws the page again, so a switch shows what is really saved. The write and
+     * what follows from it (the alarms of a new hour) are not cut off when the page closes right after ([leave]'s last save). */
     private fun save(hoursChanged:Boolean=false,redraw:Boolean=true,done:()->Unit={},block:(JSONObject)->Unit) {
         a.lifecycleScope.launch {
-            val ok=withContext(Dispatchers.IO) { runCatching { settings().update(block) }.isSuccess }
+            val ok=withContext(NonCancellable) { withContext(Dispatchers.IO) { runCatching { settings().update(block) }.isSuccess }
+                .also { if(it) CallPipelineStartup.settingsChanged(a,hoursChanged) } }
             if(!ok) Toast.makeText(a,"설정을 저장하지 못했어요.",Toast.LENGTH_LONG).show()
-            else CallPipelineStartup.settingsChanged(a,hoursChanged)
             done()
             if(live()) refresh(full=redraw || !ok)
         }
@@ -527,15 +527,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
             Toast.makeText(a,if(ok) "따로 된 사람으로 되돌렸어요" else "되돌리지 못했어요",Toast.LENGTH_SHORT).show()
             refresh()
         }
-    }
-
-    // ---- v3.3 (DESIGN_V4 3.2-4): the golden measurement, a quiet line at the end of 상태와 도움 ----
-    private fun goldenLink() {
-        if(!goldenInBuild()) return
-        body.addView(CallUi.linkButton(a,"골든 측정 ›") {
-            runCatching { a.startActivity(android.content.Intent().setClassName(a,GOLDEN_ACTIVITY)) }
-                .onFailure { Toast.makeText(a,"이 버전에는 아직 없어요.",Toast.LENGTH_SHORT).show() }
-        }.apply { tag="golden_link";contentDescription="골든 측정, 자막 정확도 재기" },LinearLayout.LayoutParams(-2,-2).apply { marginStart=-CallUi.dp(a,6) })
     }
 
     // ---- v3.1 r12-6: 지금 할 일과 진행 상황 ----
@@ -804,7 +795,6 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
         mergeUndo(s)
         roleOffer(s)
         if(kr.callbrief.BuildConfig.SYNTHETIC_TOOLS_ENABLED&&!CallInboxConfig.enabled&&modelState=="READY") { body.addView(CallUi.divider(a));body.addView(act("속도 측정 (시험용)","benchmark","재는 중이에요") { done -> benchmark(done) }) }
-        goldenLink()
         body=sheet
     }
 

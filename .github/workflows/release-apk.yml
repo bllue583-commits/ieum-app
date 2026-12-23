@@ -28,7 +28,7 @@ name: release-apk
 on:
   push:
     branches: ['feature/lean-calls']
-    paths: ['android/**', 'ops/review-key.pub', 'ops/update-key.pub', 'run_gradle.py', 'third_party/**', 'tools/build_android_whisper.py', 'tools/fetch_sherpa_onnx.py', 'tools/audio/**',
+    paths: ['android/**', 'ops/update-key.pub', 'run_gradle.py', 'third_party/**', 'tools/build_android_whisper.py', 'tools/audio/**',
             'docs/routines/**', 'tools/inbox/watchdog.py', 'tools/report_check.py', 'docs/VERSION', 'docs/UPDATE_NOTE.txt',
             '.github/workflows/release-apk.yml']
   workflow_dispatch:
