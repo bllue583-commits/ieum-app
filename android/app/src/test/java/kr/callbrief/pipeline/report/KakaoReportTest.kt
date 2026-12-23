@@ -458,7 +458,8 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         val o=JSONObject();ReportCoverage.note(o,day,CallRecordStore.DayCoverage(5,7,9,1),7,"phone",42)
         val c=ReportCoverage.snapshot(o)!!
         assertEquals("never more than the base",5,c.getInt("inReport"));assertEquals(5,c.getInt("pending"));assertEquals("phone",c.getString("source"))
-        assertEquals(listOf("day","yesterdayCalls","inReport","pending","failed","atMs","source","toldPending"),c.keys().asSequence().toList())
+        assertEquals(listOf("day","yesterdayCalls","inReport","pending","failed","atMs","source","toldPending","analyzed"),c.keys().asSequence().toList())
+        assertEquals("never more than the base",5,c.getInt("analyzed"))
         assertFalse("not said unless told so",c.getBoolean("toldPending"))
         ReportCoverage.note(o,day,CallRecordStore.DayCoverage(5,5,0,0),5,"routine",42,told=true);assertFalse("nothing waited",ReportCoverage.snapshot(o)!!.getBoolean("toldPending"))
         assertFalse("a count from before v6.6 has no answer",ReportCoverage.snapshot(JSONObject().put(PipelineSettingsKeys.REPORT_COVERAGE,

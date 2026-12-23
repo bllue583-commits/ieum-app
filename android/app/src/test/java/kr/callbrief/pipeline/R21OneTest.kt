@@ -63,6 +63,7 @@ class R21OneTest:ProtectedTextHostTestBase() {
         job("rec5","FAILED",permanent=0,requeues=1,reason="STALLED")
         val c=store(kst(23,0)).use { it.dayCoverage(day) }
         assertEquals("rec1 to rec5",5,c.calls);assertEquals("rec2, rec3",2,c.pending);assertEquals("rec1",1,c.failed);assertEquals(0,c.analyzed)
+        assertEquals("v6.6: rec5 is tried again: told as not summed up yet; rec4 ended",1,c.retrying);assertEquals(3,c.unfinished)
         assertEquals(1,store(kst(23,0)).use { it.dayCoverage(day.minusDays(1)) }.failed)
         port().use { p -> p.execute("UPDATE call_transcription_jobs SET requeue_count=2 WHERE recording_id='rec5'") }
         assertEquals("rec5's tries used up: counted",2,store(kst(23,0)).use { it.dayCoverage(day) }.failed)
@@ -76,7 +77,7 @@ class R21OneTest:ProtectedTextHostTestBase() {
         assertEquals(2,pending.getInt("yesterdayCalls"));assertEquals(1,pending.getInt("yesterdayFailed"))
         // The heartbeat's report.coverage and report.recent carry it too.
         val o=JSONObject();ReportCoverage.note(o,day.plusDays(1),c,0,"routine",1L)
-        val snap=ReportCoverage.snapshot(o)!!;assertEquals(1,snap.getInt("failed"))
+        val snap=ReportCoverage.snapshot(o)!!;assertEquals(1,snap.getInt("failed"));assertEquals(0,snap.getInt("analyzed"))
         assertEquals("a count from before r21-1 reads 0",0,ReportCoverage.snapshot(JSONObject().put(PipelineSettingsKeys.REPORT_COVERAGE,
             JSONObject().put("day","2026-11-14").put("yesterdayCalls",3).toString()))!!.getInt("failed"))
         val recent=Telemetry.coverageRecent(Telemetry.coverageDays(null,snap));assertEquals(1,recent.getJSONObject(0).getInt("failed"))

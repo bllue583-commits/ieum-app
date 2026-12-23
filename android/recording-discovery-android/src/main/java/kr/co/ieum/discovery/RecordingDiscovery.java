@@ -66,7 +66,8 @@ public final class RecordingDiscovery {
     private void observe(DiscoveryStore.State s,Metadata m,Decision d,long round,Moment now){
         Row r=s.rows.get(m.documentId);boolean isNew=r==null;
         // Existing code13 exclusions also forbid new filename/URI metadata persistence.
-        if(d.permission==Permission.EXCLUDED){if(r!=null){r.status=Status.HELD_EXCLUDED;r.leaseEpoch++;r.decision=d;r.seenRound=round;}return;}
+        // Its open intake is let go here: were it allowed again, the changed decision would drop it anyway (below).
+        if(d.permission==Permission.EXCLUDED){if(r!=null){r.pending=null;r.status=Status.HELD_EXCLUDED;r.leaseEpoch++;r.decision=d;r.seenRound=round;}return;}
         if(isNew){r=new Row();r.recordingId=recordingId(m.documentId);r.metadata=m;r.decision=d;
             Seed seed=bootstrap.find(selection,m,d);if(seed!=null){r.recordingId=seed.recordingId;r.versions=new ArrayList<>(seed.versions);r.sourceVersion=r.current()==null?0:r.current().sourceVersion;}
             s.rows.put(m.documentId,r);}
