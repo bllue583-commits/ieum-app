@@ -80,7 +80,7 @@ internal object CallFollowupNotice {
     internal var logWaitMs:Long=1_000L
     const val LOG_TRIES=3
     const val UNREADABLE=-1L
-    internal fun resetForTest() { shownStates=SHOWN;phoneBookName=::callLogName;store={ kr.callbrief.IeumApplication.store(it) };logDuration=::callLogDuration;logWaitMs=1_000L }
+    internal fun resetForTest() { shownStates=SHOWN;phoneBookName=::callLogName;store={ kr.callbrief.IeumApplication.store(it) };logDuration=::callLogDuration;logWaitMs=1_000L;background=BACKGROUND }
 
     /** What one notice is about. [who]: "김민수 대표"; [hash]: the phone key's fingerprint ([kr.callbrief.LocalPrivacy.numberHash]: salted from v3.8, plain SHA-256 before); [record]: the call record once known.
      * [dir]: "in" or "out" (v3.4; null in older entries). */
@@ -100,7 +100,15 @@ internal object CallFollowupNotice {
     }
 
     // ---- 1. the call ended ------------------------------------------------------------------------------------------
-    /** Called by r10-1's [CallSession] when a call is over (on a background thread: it reads the store and the call log).
+    private val BACKGROUND=android.os.Build.FINGERPRINT!="robolectric"
+    /** v5.8: off in host tests, where [later] then does its work at once. */
+    @Volatile internal var background:Boolean=BACKGROUND
+    private val worker by lazy { java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r,"ieum-followup").apply { isDaemon=true } } }
+    internal fun awaitIdle() { worker.submit {}.get(10,java.util.concurrent.TimeUnit.SECONDS) }
+    /** v5.8: [onCallEnded] on a thread of its own. It waits for the call log (up to 2 seconds) and for the call store, which a
+     * whole-store write holds for seconds; on the session's thread that held the next call's state and the card's going away. */
+    fun later(context:Context,end:CallSession.CallEnd) { if(background) worker.execute { onCallEnded(context,end) } else onCallEnded(context,end) }
+    /** Called by r10-1's [CallSession] through [later] when a call is over (on a background thread: it reads the store and the call log).
      * Posts "정리하고 있어요" for an answered call with a confirmed work counterpart; does nothing otherwise. */
     fun onCallEnded(context:Context,end:CallSession.CallEnd) {
         try {

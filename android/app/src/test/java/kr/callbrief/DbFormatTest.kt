@@ -109,7 +109,8 @@ class DbFormatTest : ProtectedTextHostTestBase() {
      * the new pair, so the phone proves the new code. */
     private val proofPairs=listOf(
         "v1082" to "434416d26bc226b4f8eaf7850b7ffcce463bd888082ac8a176a06ab102b3debf",
-        "v5.7-buffered" to "16c48d706b6c66aa69974096bfd30b2672387d880707780bbc1f90f0d6cedcc0")
+        "v5.7-buffered" to "16c48d706b6c66aa69974096bfd30b2672387d880707780bbc1f90f0d6cedcc0",
+        "v5.8-line" to "76f3342ce73cdac280bf4c52f34473cf964d8416bafda5bab17a18f8f1b0e67e")
     @Test fun theProofTagChangesWithTheSnapshotCode() {
         val path="call-core-android/src/main/java/kr/co/callsummary/core/android/ProtectedDatabase.java"
         val file=listOf("../$path","android/$path").map { java.io.File(it) }.first { it.isFile }

@@ -141,6 +141,15 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(tuple(int(x) for x in days.split(",")), cc.RETIRE_DAYS)
         self.assertEqual(tuple(int(x) for x in keeps.split(",")), cc.REQUEST_KEEP_DAYS)
 
+    def test_the_db_limit(self):
+        for ok in (16, 24, 32):
+            self.assertEqual(cc.problems({"db": {"limitMiB": ok}}), [], ok)
+        for bad in (0, 8, 20, 48, "24", True, 24.0, None):
+            self.assertTrue(cc.problems({"db": {"limitMiB": bad}}), bad)
+        src = open(os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "DbLimit.kt"), encoding="utf-8").read()
+        self.assertEqual(tuple(int(x) for x in re.search(r"val SIZES=setOf\(([0-9,]+)\)", src).group(1).split(",")), cc.LIMIT_MIB)
+        self.assertEqual(1, len(cc.dropped({"db": {"format": 1}}, {"db": {"format": 1, "limitMiB": 24}})))
+
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
         prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}

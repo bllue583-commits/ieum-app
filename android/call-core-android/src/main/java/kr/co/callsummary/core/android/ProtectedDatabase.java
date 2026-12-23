@@ -24,7 +24,7 @@ import javax.crypto.spec.GCMParameterSpec;
  * SQLite is memory-only, including temp tables. All tables (commands, history, receipts,
  * metadata and BLOBs) are sealed together before an outer transaction reports success.
  * This is not SQLCipher or field-level searchable encryption. It is deliberately bounded
- * to 16 MiB and does not automatically migrate, erase, or open a legacy plaintext store.
+ * ([MAX_PLAIN_BYTES], or what [plainLimit] allows a store) and does not automatically migrate, erase, or open a legacy plaintext store.
  */
 public final class ProtectedDatabase implements AutoCloseable {
     public interface Work<T>{T run();}
@@ -32,7 +32,20 @@ public final class ProtectedDatabase implements AutoCloseable {
     public interface LegacyPaths { List<File> legacyDatabaseFiles(String name); }
     private static final Map<String,State> STORES=new HashMap<>();
     private static final Map<SQLiteDatabase,State> BY_DATABASE=new IdentityHashMap<>();
+    /** The write line of a store without a line of its own ([plainLimit]). */
     public static final int MAX_PLAIN_BYTES=16*1024*1024;
+    /** v5.8 (design v5.7 10절): what every build from v5.8 on reads, whatever the write line is now: a store written while the
+     * line was higher must still open after it was lowered, or when the settings that hold it cannot be read. */
+    public static final int MAX_READ_BYTES=32*1024*1024;
+    private static final int STEP_BYTES=24*1024*1024;
+    private static final Map<String,Integer> LIMITS=new java.util.concurrent.ConcurrentHashMap<>();
+    /** v5.8: the write line of the store [name]: 16, 24 or 32 MiB. In force from its next write. */
+    public static void plainLimit(String name,int bytes){name(name);
+        if(bytes!=MAX_PLAIN_BYTES&&bytes!=STEP_BYTES&&bytes!=MAX_READ_BYTES)throw error("TEXT_STORE_LIMIT_INVALID");LIMITS.put(name,bytes);}
+    public static int plainLimit(String name){Integer n=LIMITS.get(name);return n==null?MAX_PLAIN_BYTES:n;}
+    /** The line for a store set to [set] whose last sealed state has [had] plain bytes: never below the step that state is on.
+     * A lowered line (or lost settings) then stops nothing: it is back in force once the store is under it again. */
+    static int lineFor(int set,long had){return Math.max(set,had<=MAX_PLAIN_BYTES?MAX_PLAIN_BYTES:had<=STEP_BYTES?STEP_BYTES:MAX_READ_BYTES);}
     public static final int MAX_ROW_BYTES=1024*1024;
     private static final String TAG="ProtectedDatabase";
     /** Measurement only (no content): every open call, every decrypt-and-restore of a sealed file, every Keystore lookup. */
@@ -46,7 +59,7 @@ public final class ProtectedDatabase implements AutoCloseable {
     public static long lastTransactionMs(){return lastTransactionMs;}
     /** v3.8 r18 (DESIGN_V7 4.1 S4): the store refused a write or an open for its size (the capacity code below).
      * Callers often swallow the exception; these counts and times do not go away with it (measurement only, no content).
-     * Counted per cause and store: [CAPACITY_TOTAL] (the 16 MiB or 100,000 row limit of the whole store) or [CAPACITY_ROW]
+     * Counted per cause and store: [CAPACITY_TOTAL] (the byte line, [plainLimit], or the 100,000 row limit of the whole store) or [CAPACITY_ROW]
      * (one row over 1 MiB), with the store name as given to open. */
     public static final String CAPACITY_CODE="TEXT_STORE_CAPACITY_REQUIRES_REVIEW";
     public static final String CAPACITY_TOTAL="TOTAL",CAPACITY_ROW="ROW";
@@ -155,21 +168,38 @@ public final class ProtectedDatabase implements AutoCloseable {
     }
     private static CoreException error(String code){return new CoreException(code);}
     private static void memoryOnly(SQLiteDatabase db){if(!":memory:".equals(db.getPath()))throw error("TEXT_STORE_UNREGISTERED_DISK_DATABASE");}
-    private static String sha(byte[] data)throws Exception{byte[] h=MessageDigest.getInstance("SHA-256").digest(data);StringBuilder s=new StringBuilder();for(byte b:h)s.append(String.format(Locale.ROOT,"%02x",b));return s.toString();}
+    private static byte[] digest(byte[] data)throws Exception{return MessageDigest.getInstance("SHA-256").digest(data);}
+    private static String sha(byte[] data)throws Exception{return hex(digest(data));}
+    private static String hex(byte[] h){StringBuilder s=new StringBuilder();for(byte b:h)s.append(String.format(Locale.ROOT,"%02x",b));return s.toString();}
     private static String quote(String identifier){return "\""+identifier.replace("\"","\"\"")+"\"";}
     private static byte[] readBounded(InputStream in,int maximum)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;
         try{while((n=in.read(buffer))!=-1){if(out.size()+n>maximum)throw capacity(CAPACITY_TOTAL);out.write(buffer,0,n);}return out.toByteArray();}
         finally{Arrays.fill(buffer,(byte)0);}
     }
+    /** The SHA-256 of a sealed file, read in pieces (v5.8: no second copy of the store in memory for it). */
+    private static String shaOf(InputStream in,int maximum)throws Exception{
+        MessageDigest d=MessageDigest.getInstance("SHA-256");byte[] buffer=new byte[1<<16];long total=0;int n;
+        while((n=in.read(buffer))!=-1){total+=n;if(total>maximum)throw capacity(CAPACITY_TOTAL);d.update(buffer,0,n);}return hex(d.digest());
+    }
+    /** The SHA-256 of a sealed file that is exactly [head] and then [body]; null when it is anything else. */
+    private static String shaIfSame(InputStream in,byte[] head,byte[] body)throws Exception{
+        MessageDigest d=MessageDigest.getInstance("SHA-256");byte[] buffer=new byte[1<<16];int at=0,n;
+        while((n=in.read(buffer))!=-1){
+            if((long)at+n>(long)head.length+body.length)return null;
+            for(int i=0;i<n;i++,at++)if(buffer[i]!=(at<head.length?head[at]:body[at-head.length]))return null;
+            d.update(buffer,0,n);
+        }
+        return at==head.length+body.length?hex(d.digest()):null;
+    }
     private static final class State {
         final String identity,alias;final byte[] aad;final File path;final AtomicFile atomic;
         final SQLiteDatabase db;final KeystoreTextKeys keys=new KeystoreTextKeys();
         final RandomAccessFile lockFile;final FileChannel lockChannel;final FileLock lock;
-        int refs,depth;volatile boolean held;boolean rollbackOnly;byte[] lastPlain,keyProof;String cipherHash;
+        int refs,depth;volatile boolean held;boolean rollbackOnly;byte[] lastHash,keyProof;long lastLength=-1;String cipherHash;
         /** Key proved for this state; reads then do not ask the Keystore again. Cleared when a write finds the key gone or changed. */
         volatile boolean verified;
-        /** total_changes() and main schema_version when the memory DB last matched [lastPlain]: equal means no snapshot is needed. */
+        /** total_changes() and main schema_version when the memory DB last matched [lastHash]: equal means no snapshot is needed. */
         long sealedChanges=-1,sealedSchema=-1;
         final Set<String> done=new HashSet<>(),pendingDone=new HashSet<>();
         State(File path,String schema)throws Exception{
@@ -189,16 +219,20 @@ public final class ProtectedDatabase implements AutoCloseable {
                 if(existing){
                     SecretKey key=existingKey();if(key==null)throw error("TEXT_STORE_KEY_UNAVAILABLE");
                     recoverArtifacts(key);
-                    byte[] encoded;try(InputStream in=readMainPreservingArtifacts()){encoded=readBounded(in,MAX_PLAIN_BYTES+128);}
+                    byte[] encoded;try(InputStream in=readMainPreservingArtifacts()){encoded=readBounded(in,MAX_READ_BYTES+128);}
                     RESTORES.incrementAndGet();
-                    byte[] plain=unseal(encoded,key);try{int opened=restore(db,plain);LeanStats ls=leanStats(storeName(path));ls.opened=opened;ls.plainBytes=plain.length;lastPlain=plain.clone();keyProof=sealProof(key);cipherHash=sha(encoded);verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);Arrays.fill(encoded,(byte)0);}
+                    byte[] plain=unseal(encoded,key);try{String fileHash=sha(encoded);encoded=null;int opened=restore(db,plain);LeanStats ls=leanStats(storeName(path));ls.opened=opened;ls.plainBytes=plain.length;matched(plain);keyProof=sealProof(key);cipherHash=fileHash;verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);}
                 }else{
                     if(schema==null)throw error("TEXT_STORE_NOT_INITIALIZED");
                     for(String statement:schema.split("\n-- statement-break\n"))db.execSQL(statement);
-                    byte[] plain=snapshot(db);try{SecretKey key=keys.existing(alias);if(key==null)key=keys.createForEmptyStore(alias);if(key==null)throw error("TEXT_STORE_KEY_UNAVAILABLE");persist(plain,key);lastPlain=plain.clone();keyProof=sealProof(key);verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);}
+                    byte[] plain=snapshot(db,line());try{SecretKey key=keys.existing(alias);if(key==null)key=keys.createForEmptyStore(alias);if(key==null)throw error("TEXT_STORE_KEY_UNAVAILABLE");persist(plain,key);matched(plain);keyProof=sealProof(key);verified=true;sealedNow();}finally{Arrays.fill(plain,(byte)0);}
                 }
             }catch(Exception e){close();if(e instanceof CoreException){noteCapacity((CoreException)e,path);throw e;}throw error("TEXT_STORE_AUTHENTICATION_OR_OPEN_FAILED");}
         }
+        /** The byte line of this store's writes now. */
+        int line(){return lineFor(plainLimit(storeName(path)),lastLength);}
+        /** v5.8: the plain bytes of the last sealed state are kept as their length and SHA-256, not as a copy of the store. */
+        void matched(byte[] plain)throws Exception{lastHash=digest(plain);lastLength=plain.length;}
         byte[] sealProof(SecretKey key)throws Exception{
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key);cipher.updateAAD(aad);
             byte[] encrypted=cipher.doFinal("IEUM_TEXT_KEY_CHECK".getBytes(StandardCharsets.UTF_8));byte[] proof=new byte[13+encrypted.length];proof[0]=1;System.arraycopy(cipher.getIV(),0,proof,1,12);System.arraycopy(encrypted,0,proof,13,encrypted.length);return proof;
@@ -229,7 +263,7 @@ public final class ProtectedDatabase implements AutoCloseable {
             byte[] lean=null;boolean proving=false;
             String build=leanBuild;File proved=new File(path.getPath()+".lean-proved"),running=new File(path.getPath()+".lean-proof");
             try{
-                lean=snapshotLean(db);
+                lean=snapshotLean(db,line(),lastLength);
                 if(leanOk==null){
                     if(build.equals(readTag(proved)))leanOk=true;
                     else{
@@ -267,13 +301,13 @@ public final class ProtectedDatabase implements AutoCloseable {
         }
         /** A round trip of this build did not match in this process (the marker keeps it for the next process). */
         boolean leanMismatch;
-        /** Format 1. v5.2 P6 (design v5.2 10절): over the 16 MiB byte line in format 1, a store this process read as format 2 or
+        /** Format 1. v5.2 P6 (design v5.2 10절): over the byte line ([line]) in format 1, a store this process read as format 2 or
          * last wrote as format 2 writes format 2 instead (counted as [LeanStats#forced]) unless this build's round trip did not
          * match: past the line a fall-back to format 1 (explicit format 1, a proof that died twice, a lean error, no settings)
          * must not stop every write. Format 2 over the line too: that refusal. Any other refusal, or a store never format 2 in
          * this process: as before. */
         byte[] formatOne(LeanStats st){byte[] p;
-            try{p=snapshot(db);}catch(CoreException e){
+            try{p=snapshot(db,line());}catch(CoreException e){
                 if(e.getCause()!=OVER_BYTES||(st.opened!=2&&st.last!=2)||leanMismatched())throw e;
                 CAPACITY_KIND.remove();p=forcedLean(st,e);st.forced++;st.last=2;st.plainBytes=p.length;
                 android.util.Log.w(TAG,"format 1 over the line; format 2 written");return p;
@@ -294,7 +328,7 @@ public final class ProtectedDatabase implements AutoCloseable {
             if(threw!=0){if(threw==1)unproven(build,running);CAPACITY_KIND.set(CAPACITY_TOTAL);throw over;}
             byte[] lean=null;
             try{
-                lean=snapshotLean(db);
+                lean=snapshotLean(db,line(),lastLength);
                 boolean same=true;
                 if(!build.equals(readTag(proved))){int tries=proofTries(readTag(running),build);
                     if(tries<PROOF_TRIES)same=proveLean(lean,st,build,tries,proved,running);
@@ -318,8 +352,8 @@ public final class ProtectedDatabase implements AutoCloseable {
         /** This build's round trip did not match (here or in an earlier process of the build); no build known: treated so. */
         boolean leanMismatched(){String build=leanBuild;return leanMismatch||build.isEmpty()||(build+":"+MISMATCH).equals(readTag(new File(path.getPath()+".lean-proof")));}
         /** Bounded raw bytes of a sealed file, or null when it is missing, unreadable or too large. */
-        byte[] sealedBytes(File f){if(!f.isFile()||f.length()>MAX_PLAIN_BYTES+128)return null;
-            try(InputStream in=new FileInputStream(f)){return readBounded(in,MAX_PLAIN_BYTES+128);}catch(Exception e){CAPACITY_KIND.remove();return null;}}
+        byte[] sealedBytes(File f){if(!f.isFile()||f.length()>MAX_READ_BYTES+128)return null;
+            try(InputStream in=new FileInputStream(f)){return readBounded(in,MAX_READ_BYTES+128);}catch(Exception e){CAPACITY_KIND.remove();return null;}}
         /** The bytes pass the AEAD check under [key] and hold a snapshot (the plain text is wiped at once). */
         boolean opens(byte[] encoded,SecretKey key){
             if(encoded==null)return false;
@@ -370,7 +404,7 @@ public final class ProtectedDatabase implements AutoCloseable {
             requireReady();
             if(depth>0){depth++;try{T r=work.run();if(!decider.commit(r))rollbackOnly=true;return r;}catch(RuntimeException e){rollbackOnly=true;throw e;}finally{depth--;}}
             boolean outer=true;depth=1;rollbackOnly=false;pendingDone.clear();long t0=System.nanoTime();db.beginTransaction();
-            byte[] plain=null;boolean durable=false;long changesAfter=-1,schemaAfter=-1;
+            byte[] plain=null,hash=null;boolean durable=false;long changesAfter=-1,schemaAfter=-1;
             try{
                 T result=work.run();
                 if(!decider.commit(result))return result;
@@ -379,13 +413,15 @@ public final class ProtectedDatabase implements AutoCloseable {
                 // the whole-store snapshot is skipped (r8-1). Any change, even one rolled back, takes the snapshot as before.
                 changesAfter=changes();schemaAfter=schemaVersion();
                 boolean unchanged=changesAfter==sealedChanges&&schemaAfter==sealedSchema&&changesAfter>=0;
-                if(outer&&!unchanged){long s0=System.nanoTime();plain=writeSnapshot();if(!Arrays.equals(lastPlain,plain)){
+                if(outer&&!unchanged){long s0=System.nanoTime();plain=writeSnapshot();
+                    try{hash=digest(plain);}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}
+                    if(plain.length!=lastLength||!Arrays.equals(lastHash,hash)){
                     SecretKey key;try{key=existingKey();}catch(Exception e){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     if(key==null){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     try{persist(plain,key);}catch(CoreException e){if(e.code.startsWith("TEXT_STORE_KEY")||e.code.equals("TEXT_STORE_AUTHENTICATION_FAILED"))verified=false;throw e;}
                     durable=true;
-                }noteSeal(storeName(path),(System.nanoTime()-s0)/1_000_000L);}
-                db.setTransactionSuccessful();if(outer&&plain!=null){if(lastPlain!=null)Arrays.fill(lastPlain,(byte)0);lastPlain=plain.clone();sealedChanges=changesAfter;sealedSchema=schemaAfter;}
+                    }noteSeal(storeName(path),(System.nanoTime()-s0)/1_000_000L);}
+                db.setTransactionSuccessful();if(outer&&plain!=null){lastHash=hash;lastLength=plain.length;sealedChanges=changesAfter;sealedSchema=schemaAfter;}
                 done.addAll(pendingDone);return result;
             }catch(CoreException e){noteCapacity(e,path);throw e;}catch(RuntimeException e){if(durable)held=true;throw e;}
             finally{try{db.endTransaction();}catch(RuntimeException e){held=true;throw error("TEXT_STORE_COMMIT_REVIEW_REQUIRED");}finally{depth--;pendingDone.clear();if(plain!=null)Arrays.fill(plain,(byte)0);
@@ -398,21 +434,20 @@ public final class ProtectedDatabase implements AutoCloseable {
         void persist(byte[] plain,SecretKey key){byte[] ciphertext=null;FileOutputStream out=null;
             try{
                 prove(key);
-                if(cipherHash!=null){byte[] current;try(InputStream in=readMainPreservingArtifacts()){current=readBounded(in,MAX_PLAIN_BYTES+128);}try{if(!cipherHash.equals(sha(current))){held=true;throw error("TEXT_STORE_EXTERNAL_CHANGE_REQUIRES_REVIEW");}}finally{Arrays.fill(current,(byte)0);}}
+                if(cipherHash!=null){String current;try(InputStream in=readMainPreservingArtifacts()){current=shaOf(in,MAX_READ_BYTES+128);}
+                    if(!cipherHash.equals(current)){held=true;throw error("TEXT_STORE_EXTERNAL_CHANGE_REQUIRES_REVIEW");}}
                 Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key);cipher.updateAAD(aad);
                 if(cipher.getIV().length!=12)throw error("TEXT_STORE_NONCE_INVALID");ciphertext=cipher.doFinal(plain);
                 out=atomic.startWrite();out.write(1);out.write(cipher.getIV());out.write(ciphertext);out.getFD().sync();
                 atomic.finishWrite(out);out=null;
-                byte[] committed;try(InputStream in=readMainPreservingArtifacts()){committed=readBounded(in,MAX_PLAIN_BYTES+128);}
-                try{
-                    if(committed.length!=ciphertext.length+13||committed[0]!=1||!Arrays.equals(Arrays.copyOfRange(committed,1,13),cipher.getIV())||!Arrays.equals(Arrays.copyOfRange(committed,13,committed.length),ciphertext)){
-                        held=true;throw error("TEXT_STORE_COMMIT_REVIEW_REQUIRED");
-                    }cipherHash=sha(committed);
-                }finally{Arrays.fill(committed,(byte)0);}
+                byte[] head=new byte[13];head[0]=1;System.arraycopy(cipher.getIV(),0,head,1,12);
+                String committed;try(InputStream in=readMainPreservingArtifacts()){committed=shaIfSame(in,head,ciphertext);}
+                if(committed==null){held=true;throw error("TEXT_STORE_COMMIT_REVIEW_REQUIRED");}
+                cipherHash=committed;
             }catch(Exception e){if(out!=null)atomic.failWrite(out);if(e instanceof CoreException)throw (CoreException)e;throw error("TEXT_STORE_COMMIT_FAILED");}
             finally{if(ciphertext!=null)Arrays.fill(ciphertext,(byte)0);}
         }
-        void close(){if(lastPlain!=null)Arrays.fill(lastPlain,(byte)0);if(keyProof!=null)Arrays.fill(keyProof,(byte)0);if(db!=null&&db.isOpen())db.close();try{if(lock!=null&&lock.isValid())lock.release();lockChannel.close();lockFile.close();}catch(Exception ignored){}}
+        void close(){if(keyProof!=null)Arrays.fill(keyProof,(byte)0);if(db!=null&&db.isOpen())db.close();try{if(lock!=null&&lock.isValid())lock.release();lockChannel.close();lockFile.close();}catch(Exception ignored){}}
     }
     /** v5.2 (DESIGN_V8 13): stores (by name) whose writes use format 2 (lean: no per-value wrapper, rowid as a plain number,
      * streamed). Empty (the default): every write is format 1. Restore reads both, always. [buildTag] names the build that
@@ -436,14 +471,18 @@ public final class ProtectedDatabase implements AutoCloseable {
      * lean proofs that did not match, lean proofs or lean snapshots that failed (an error, or a proof left half way by a
      * process that died: the store then writes format 1 in this process), the last proof's milliseconds (-1: none), the format
      * the store was read in when this process opened it (0: not opened), the plain bytes of the last seal or open (-1: none)
-     * and the writes made in format 2 because format 1 was over the 16 MiB line (P6). */
+     * and the writes made in format 2 because format 1 was over the byte line (P6). */
     public static final class LeanStats{public volatile int last,opened,proved,mismatches,errors,forced;public volatile long proofMs=-1,plainBytes=-1;}
     /** v5.7, measurement only: how long each whole-store write took (snapshot, encryption and file; a first format-2 proof in it
      * too), per store name. A snapshot that came out as the file already is counts as well: it costs nearly the same. */
     private static final class Seals{long count;final ArrayDeque<long[]> kept=new ArrayDeque<>();}
     private static final Map<String,Seals> SEALS=new HashMap<>();
     private static final int SEALS_KEPT=4096;
-    private static void noteSeal(String name,long ms){synchronized(SEALS){Seals s=SEALS.computeIfAbsent(name,k->new Seals());s.count++;
+    private static volatile long sealHeap=-1;
+    /** v5.8, measurement only: the most Java heap in use right after a whole-store write in this process (what is not collected
+     * yet counts too), or -1 before any. To be seen before a line is raised ([plainLimit]). */
+    public static long sealHeapBytes(){return sealHeap;}
+    private static void noteSeal(String name,long ms){Runtime rt=Runtime.getRuntime();sealHeap=Math.max(sealHeap,rt.totalMemory()-rt.freeMemory());synchronized(SEALS){Seals s=SEALS.computeIfAbsent(name,k->new Seals());s.count++;
         if(s.kept.size()>=SEALS_KEPT)s.kept.removeFirst();s.kept.addLast(new long[]{System.currentTimeMillis(),ms});}}
     /** Whole-store writes of [name] in this process so far. */
     public static long sealCount(String name){synchronized(SEALS){Seals s=SEALS.get(name);return s==null?0:s.count;}}
@@ -464,17 +503,18 @@ public final class ProtectedDatabase implements AutoCloseable {
         try{return Math.max(0,Integer.parseInt(marker.substring(at+1)));}catch(NumberFormatException e){return 0;}
     }
     /** v5.2 (design v5.2 P4): the plain bytes the open store [name] would seal in format 1 now, counted from a format-1
-     * snapshot that is wiped at once (nothing is written). Over the 16 MiB or row line in format 1: [MAX_PLAIN_BYTES]+1 (the
+     * snapshot that is wiped at once (nothing is written). Over the byte or row line in format 1: the store's line + 1 (the
      * line the judgement watches). -1 when the store is not open in this process, -2 when the snapshot fails otherwise.
      * For a once-a-day heartbeat number only: it costs one format-1 snapshot. */
     public static long formatOneBytes(String name){
         State s=null;synchronized(STORES){for(State x:STORES.values())if(storeName(x.path).equals(name)){s=x;break;}}
         if(s==null)return -1;
-        synchronized(s){byte[] p=null;try{if(s.held||!s.db.isOpen())return -1;p=snapshot(s.db);return p.length;}
-            catch(CoreException e){CAPACITY_KIND.remove();return CAPACITY_CODE.equals(e.code)?MAX_PLAIN_BYTES+1L:-2;}
+        synchronized(s){byte[] p=null;int line=s.line();try{if(s.held||!s.db.isOpen())return -1;p=snapshot(s.db,line);return p.length;}
+            catch(CoreException e){CAPACITY_KIND.remove();return CAPACITY_CODE.equals(e.code)?line+1L:-2;}
             catch(Throwable e){CAPACITY_KIND.remove();return -2;}finally{if(p!=null)Arrays.fill(p,(byte)0);}}
     }
-    private static byte[] snapshot(SQLiteDatabase db){try{
+    /** Format 1, refused over [line] bytes. */
+    private static byte[] snapshot(SQLiteDatabase db,int line){try{
         JSONArray objects=new JSONArray(),tables=new JSONArray();
         try(Cursor c=db.rawQuery("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,name",null)){
             while(c.moveToNext())objects.put(new JSONObject().put("type",c.getString(0)).put("name",c.getString(1)).put("sql",c.getString(2)));
@@ -508,9 +548,9 @@ public final class ProtectedDatabase implements AutoCloseable {
             }
         }
         byte[] result=new JSONObject().put("format",1).put("objects",objects).put("tables",tables).toString().getBytes(StandardCharsets.UTF_8);
-        if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);CAPACITY_KIND.set(CAPACITY_TOTAL);throw new CoreException(CAPACITY_CODE,OVER_BYTES);}return result;
+        if(result.length>line){Arrays.fill(result,(byte)0);CAPACITY_KIND.set(CAPACITY_TOTAL);throw new CoreException(CAPACITY_CODE,OVER_BYTES);}return result;
     }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}}
-    /** The cause of a format-1 refusal for the 16 MiB byte line only (not the row lines), for P6. No stack, no content. */
+    /** The cause of a format-1 refusal for the byte line only (not the row lines), for P6. No stack, no content. */
     private static final Throwable OVER_BYTES=new Throwable("TOTAL_BYTES",null,false,false){};
     /** True when [lean] restored into a fresh memory database gives the same lean bytes again. Format 2 carries the SQLite
      * type of every value, so equal bytes mean equal schema, rows, rowids, types and values (the review 12/5 lowered the
@@ -518,7 +558,7 @@ public final class ProtectedDatabase implements AutoCloseable {
     static boolean roundTrips(byte[] lean){
         String fake=roundTripForTest;if(fake!=null){if(fake.isEmpty())return false;throw error(fake);}
         SQLiteDatabase copy=null;byte[] again=null;
-        try{copy=restoreCopy(lean);again=snapshotLean(copy);return Arrays.equals(again,lean);}
+        try{copy=restoreCopy(lean);again=snapshotLean(copy,MAX_READ_BYTES,lean.length);return Arrays.equals(again,lean);}
         finally{if(again!=null)Arrays.fill(again,(byte)0);if(copy!=null)copy.close();}
     }
     /** For tests only, a test seam: nothing in the app sets it and nothing outside tests may. null, the default, is the real
@@ -535,9 +575,10 @@ public final class ProtectedDatabase implements AutoCloseable {
     private static void writeTagOrThrow(File f,String tag)throws IOException{java.nio.file.Files.write(f.toPath(),tag.getBytes(StandardCharsets.UTF_8));}
     /** v5.2 format 2: the same objects and tables; a row is [rowid, values...] with an integer as a JSON number, text as a
      * JSON string, null as null, and only a float ({"f":x}) or a blob ({"b":base64}) wrapped. Streamed (no object per value)
-     * and without org.json's escaping of '/'. Same row-size, row-count and size lines as format 1. */
-    private static byte[] snapshotLean(SQLiteDatabase db){
-        Buffer bytes=new Buffer(1<<20);
+     * and without org.json's escaping of '/'. Same row-size, row-count and size lines as format 1: refused over [line] bytes.
+     * v5.8 [expect]: about how long it will be (the last one's length), so the buffer does not double past it (-1: not known). */
+    private static byte[] snapshotLean(SQLiteDatabase db,int line,long expect){
+        Buffer bytes=new Buffer((int)Math.max(1<<20,Math.min(expect+(1<<18),MAX_READ_BYTES)));
         try{
             // v5.7: buffered. JsonWriter hands on every quote, comma and value by itself, and a bare OutputStreamWriter ran its
             // encoder for each: millions of calls for a store of 30,000 rows (about 17 s a write on the phone, 12/22).
@@ -572,7 +613,7 @@ public final class ProtectedDatabase implements AutoCloseable {
                                     default:w.value(c.getString(i));
                                 }
                             }w.endArray();
-                            if(bytes.size()>MAX_PLAIN_BYTES)throw capacity(CAPACITY_TOTAL);
+                            if(bytes.size()>line)throw capacity(CAPACITY_TOTAL);
                         }
                         w.endArray();
                     }
@@ -581,7 +622,7 @@ public final class ProtectedDatabase implements AutoCloseable {
             }
             w.endArray().endObject();w.flush();
             byte[] result=bytes.toByteArray();
-            if(result.length>MAX_PLAIN_BYTES){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
+            if(result.length>line){Arrays.fill(result,(byte)0);throw capacity(CAPACITY_TOTAL);}return result;
         }catch(CoreException e){throw e;}catch(Exception e){throw error("TEXT_STORE_SNAPSHOT_FAILED");}
         finally{wipe(bytes);}
     }

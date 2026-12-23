@@ -1,6 +1,6 @@
 """v3.4 r14-4 (DESIGN_V4 4.4-1): checks of the emulator call-card script tools/device/call_card_test.sh without an emulator.
 
-The script itself runs in device-test; here: it parses, it has the eleven checks, the cold case uses `am kill` and never
+The script itself runs in device-test; here: it parses, it has the twelve checks, the cold case uses `am kill` and never
 `am force-stop`, every case keeps its logcat, and the locked-notice reader tells a card notice with words from others."""
 import os
 import re
@@ -10,7 +10,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "device", "call_card_test.sh")
 CHECKS = ["ringingWindow", "stripAfter3s", "goneAfterIdle", "serviceGone", "outgoing", "unknownOff", "personalNothing",
-          "outgoingNoRole", "callWaiting", "coldWindow", "lockedNotice"]
+          "outgoingNoRole", "callWaiting", "coldWindow", "lockedSetup", "lockedNotice"]
 
 
 def source():

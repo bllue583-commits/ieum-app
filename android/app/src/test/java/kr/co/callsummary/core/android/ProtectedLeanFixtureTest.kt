@@ -79,7 +79,7 @@ class ProtectedLeanFixtureTest {
 
     /** The same fixture's rows through a store's own lean writer (format 2 again), for the proof above. */
     private fun leanOf(db:android.database.sqlite.SQLiteDatabase):ByteArray {
-        val m=ProtectedDatabase::class.java.getDeclaredMethod("snapshotLean",android.database.sqlite.SQLiteDatabase::class.java);m.isAccessible=true
-        return m.invoke(null,db) as ByteArray
+        val m=ProtectedDatabase::class.java.getDeclaredMethod("snapshotLean",android.database.sqlite.SQLiteDatabase::class.java,Int::class.javaPrimitiveType,Long::class.javaPrimitiveType);m.isAccessible=true
+        return m.invoke(null,db,ProtectedDatabase.MAX_READ_BYTES,-1L) as ByteArray
     }
 }

@@ -302,12 +302,12 @@ internal object StatusLights {
         val late=rows.filter { !FirstPass.isOld(it.dayMs,s,now) && now-it.createdMs>LIVE_LATE_MS }
         return late.size to late.minOfOrNull { it.createdMs }?.let { now-it }
     }
-    /** The protected store's share in use (design B1, review data #4): the sealed file against its 16 MB limit and the rows
+    /** The protected store's share in use (design B1, review data #4): the sealed file against its limit in force ([kr.callbrief.DbLimit]) and the rows
      * against the 100,000 row limit of a snapshot, whichever is fuller. */
     const val ROW_LIMIT=100_000L
-    fun dbPercent(bytes:Long?,rows:Long?):Int? {
+    fun dbPercent(bytes:Long?,rows:Long?,limit:Long=kr.callbrief.DbLimit.bytes()):Int? {
         if(bytes==null && rows==null) return null
-        val b=bytes?.let { it*100/CallRecordStore.DB_LIMIT_BYTES } ?: 0
+        val b=bytes?.let { it*100/limit } ?: 0
         val r=rows?.let { it*100/ROW_LIMIT } ?: 0
         return maxOf(b,r).toInt().coerceIn(0,100)
     }
