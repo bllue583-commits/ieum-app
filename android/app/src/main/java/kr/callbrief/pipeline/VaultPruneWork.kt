@@ -30,8 +30,14 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
         runCatching { AutoClose.daily(applicationContext,System.currentTimeMillis()) }
             .onFailure { android.util.Log.w("ieum.prune","closings not counted: ${it.javaClass.simpleName}") }
         GeneralLocalStore(CallPipelineStartup.storage(applicationContext)).use { it.pruneVault()
+            // Old recordings whose intake is refused for good are given up and their sealed copies go (OldIntakes); not during a call.
+            val old=if(OpenUpdate.inCall(applicationContext)) null else runCatching {
+                val settings=kr.callbrief.SecureSettings(applicationContext)
+                val folder=kr.callbrief.AutomaticRecordingDiscovery.selection(settings.snapshot())?.treeUri
+                it.endOldIntakes(folder?.let { tree -> kr.callbrief.SafSelectedRecordingSource(applicationContext,settings,tree) },now) }
+                .onFailure { e -> android.util.Log.w("ieum.prune","old intakes not ended: ${e.javaClass.simpleName}") }.getOrNull()
             // v5.8: how many sealed files are left, for the heartbeat's `vault`.
-            runCatching { val (files,loose)=it.vaultCounts();kr.callbrief.SecureSettings(applicationContext).update { s -> s.put(DbStore.VAULT,DbStore.vaultJson(files,loose,now).toString()) } } }
+            runCatching { val (files,loose)=it.vaultCounts();kr.callbrief.SecureSettings(applicationContext).update { s -> s.put(DbStore.VAULT,DbStore.vaultJson(files,loose,now,old).toString()) } } }
         CallPipelineStartup.selfHeal(applicationContext) // A2: daily check that the other works are still registered
         Result.success()
     } catch(e:Exception) { CallPipelineStartup.selfHeal(applicationContext);Result.failure() } // the next daily run tries again; no retry loop on a stuck row
