@@ -273,8 +273,8 @@ class RoutineDocTest {
         const val DOC_VERSION=14
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
-         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday). */
-        const val TIDY_VERSION=18
+         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday; v19: v6.8, demotePast). */
+        const val TIDY_VERSION=19
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
         val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00",
             14 to "b5a261c34e24 9c10a2d63f00")

@@ -22,7 +22,8 @@ LIMIT_MIB = (16, 24, 32)
 # v5.9: the same words as AutoClose.OFF and AutoClose.COUNT on the phone.
 AUTO_CLOSE = ("off", "count", "on")
 # v6.0: the same sets as AutoClose.QUIET, AutoClose.PAST and AutoHide.rules on the phone.
-HIDE_RULES = ("r1", "r2", "r3")
+# v6.8: r1b, guard60 and now; a phone before v6.8 ignores the whole list when it holds one of these.
+HIDE_RULES = ("r1", "r1b", "r2", "r3", "guard60", "now")
 QUIET_DAYS = (14, 21)
 PAST_DAYS = (3, 7, 14)
 # v6.4: the same words and set as Remind.of and Remind.LEADS on the phone.
@@ -107,12 +108,12 @@ def problems(cfg):
                     out.append(f"tasks: unknown key {k}")
             if "autoClose" in t and t["autoClose"] not in AUTO_CLOSE:
                 out.append("tasks.autoClose must be off, count or on")
-            # v6.5: jobs that end the same day (absent: count).
-            if "skipNow" in t and t["skipNow"] not in AUTO_CLOSE:
-                out.append("tasks.skipNow must be off, count or on")
+            # v6.5: jobs that end the same day (absent: count). v6.8: no "on"; the rule "now" hides them instead.
+            if "skipNow" in t and t["skipNow"] not in ("off", "count"):
+                out.append("tasks.skipNow must be off or count")
             r = t.get("rules")
             if "rules" in t and not (isinstance(r, list) and all(isinstance(x, str) and x in HIDE_RULES for x in r) and len(set(r)) == len(r)):
-                out.append("tasks.rules must be a list out of r1, r2, r3 (empty: nothing is hidden)")
+                out.append("tasks.rules must be a list out of " + ", ".join(HIDE_RULES) + " (empty: nothing is hidden)")
             if "quietDays" in t and not (_int(t["quietDays"], 14, 21) and t["quietDays"] in QUIET_DAYS):
                 out.append("tasks.quietDays must be 14 or 21")
             if "pastDays" in t and not (_int(t["pastDays"], 3, 14) and t["pastDays"] in PAST_DAYS):

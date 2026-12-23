@@ -1,5 +1,5 @@
 # 이음 새벽 정리 (매일) 지시문
-지시문 버전 18
+지시문 버전 19
 
 이 파일이 예약 작업 "이음 새벽 정리 (매일)" 프롬프트의 원본이다(설계도 C2, "새벽 정리" 절). v3.4(11/6)부터 예약 작업 프롬프트는 짧은 안내다(ieum-inbox를 pull하고, 실패하면 "확인 필요: 저장소 접근"만 답하고 끝냄, 아니면 저장소의 `routines/tidy.md`를 읽고 첫 "---" 다음부터 끝까지를 지시문으로 따름). 이 파일이 원본이고 배포 때 ieum-inbox `routines/tidy.md`로 복사한다.
 지금 예약 작업에 들어 있는 판(11/4 2판: 중복 방지, 자가 보고 설계도 B3 포함)과 같다. 저장소 문장만 clone 안내를 더해 고쳤다.
@@ -14,6 +14,7 @@ v6.0(12/23, 버전 14): 규칙에 걸려 폰이 목록에서 감춘 체크할 �
 v6.2 메모 분리(설계 v6.5 4-1, 버전 15): 현장 메모(siteMemo)와 업체 memo, trade는 이 작업만 하루 한 번 쓴다(매시간 분석은 memoMs가 36시간보다 오래됐을 때만 대신 쓴다). 7번에서 메모를 쓸 때 근거 기록 key를 memoSrc에, 시각을 memoMs에 적는다. 메모는 문자열 그대로다(폰은 메모를 글로 읽고 memoSrc는 읽지 않는다).
 v6.3 약속 시각(설계 v6.1~v6.5, 버전 16): state tasks에 `dueTime`("HH:MM" 또는 null)이 실린다. 오늘이 기한이고 시각이 있는 일은 briefing의 "오늘 꼭 할 일"과 9-1 `today`의 글 앞에 시각을 쓰고, 같은 tag 안에서 시각순으로 먼저 둔다. 보고서에 새 열쇠는 없다. 제안(6번)에는 시각을 쓰지 않는다. 옛 폰의 state에는 `dueTime`이 없다. 끝났거나 취소됐다고 들은 일(status needs_confirmation)에는 시각을 쓰지 않는다. 장부에 `tidyStateMs`(이번에 읽은 state의 generatedMs)를 남겨 다음 정리가 그 뒤에 적용된 기록을 모두 새 기록으로 본다.
 v6.7 끝났는지 묻지 않기(설계 v6.6~v7.0 5절, 버전 18): 아내는 리마인드로만 쓰므로 끝났는지 묻는 줄을 보고에서 뺀다. 9-1 보고서에서 `doneCheck`(끝났는지 확인할 일) 절을 없앴다(`changed`는 그대로). 끝난 것으로 보이는 일(status needs_confirmation)은 `today`에서 언제나 `optional`이고 맨 뒤이며, `check`에는 넣지 않는다. `confirm`은 숫자나 대상이 애매한 일(certainty tentative)만이다. 자가 보고에 `staleToday`(기한이 8일 넘게 지난 `today` 줄 수, 검사기가 세어 준 값)를 더했다. 6번의 done_suggested 제안과 briefing의 "끝났는지 확인할 일"은 그대로 둔다. 검사기는 한 버전 동안 옛 `doneCheck`도 받는다.
+v6.8 묵은 일 물러나기(설계 v6.6~v7.0 6절, 버전 19): 폰이 감추기를 켰을 때만 state 맨 위에 `demotePast: true`가 실린다. 그때는 기한이 8일 넘게 지난 일을 9-1 `today`에서 `important`로 쓰지 않는다. 이 열쇠가 없으면 18과 똑같이 한다. 보고서 형식은 18과 같다.
 루틴 시간: 매일 05:05 (`CRON_TZ=Asia/Seoul 5 5 * * *`, v3.7부터. 그 전 04:46은 `46 4`. 예약 작업 시각은 오케스트레이터가 배포 시각에 바꾼다).
 v3.4(11/6, DESIGN_V4 4.3-1, 4.3-2, 4.3-7, 버전 6): 저장소 접근 실패 길(`git pull`이나 push가 실패하면 고치지 않고 "확인 필요: 저장소 접근"으로 보고하고 끝냄), 2번에 업체 이름 고침(renameCompany), 6번 다시 쓰기에서 숫자를 바꾸지 않는 규칙(폰이 숫자가 달라진 다시 쓰기를 거부함), 자가 보고를 `status/last-run-tidy.json`으로 나눔(매시간 분석의 `status/last-run-hourly.json`을 덮어쓰지 않게)과 `repoOk`, `pushed`, 마지막에 워치독 실행(밤사이 빠진 매시간 실행을 아침에 한 번 더 본다). v3.3에서 넣은 합치기 장부 수정 규칙(mergePeople, unmergePeople, keepApart)과 mergeCandidates 형식은 그대로다.
 v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번에 "제안 항목에 rev를 그대로 적는다", 7번에 "없어지는 쪽은 지우지 않고 mergedInto만 적는다"를 보탰다. 폰은 rev가 지금과 다른 제안을 건너뛴다(밤사이 통화로 바뀐 일을 옛 판단으로 덮지 않는다). 바꿀 때는 이 파일을 먼저 고치고 ieum-inbox `routines/tidy.md`로 복사한 뒤(배포 때), 이름, 시각, 링크를 사용자에게 알린다.
@@ -82,7 +83,7 @@ v6.6(설계 v6.6 4-2, 버전 17): 시작할 때 `tools/run_lock.py`로 잠금을
    - `yesterday`: 어제 기록은 state의 records(atMs가 어제인 것)에서 읽고, records에 없는 어제 기록이 매시간 결과 요약(`story/today.json`의 day가 어제이면 그 text, `results/`에 폰이 아직 가져가지 않은 결과의 summary)에 보이면 보탠다(같은 일을 두 번 쓰지 않는다). 업무 통화와 문자를 **업체(업체가 없으면 사람) 단위로 묶어** 한 줄씩 쓴다. `who`는 장부 표기의 업체와 사람("△△철강 김민수 대표"), `what`은 무슨 일과 정해진 것("철근 단가 재협의, 견적서 금요일에 보내기로"). 약속, 금액, 날짜가 있는 줄을 먼저 두고 최대 8줄. 개인 통화(business가 false)는 넣지 않는다. 어제 업무 기록이 없으면 빈 배열 `[]`.
    - `today`: state tasks의 열린 체크할 일 중 가장 중요한 것 최대 10줄. 순서는 먼저 `tag` 순서(important, confirm, request, regular, optional)이고, 같은 tag 안에서는 오늘과 어제 요청한 것(createdMs)을 먼저, 그다음은 요청이 최근인 것부터다. 끝난 것으로 보이는 일(status가 needs_confirmation)은 모두 맨 뒤에 두고, 다른 일로 10줄이 차면 싣지 않는다. 다만 due가 오늘이고 dueTime이 있고 status가 needs_confirmation이 아닌 일은 같은 tag 안에서 맨 앞에 시각이 이른 것부터 둔다(tag 순서는 바꾸지 않는다). `id`는 그 체크할 일의 id 그대로, `what`은 제목(숫자는 바꾸지 않는다. due가 오늘이고 dueTime이 있고 status가 needs_confirmation이 아니면 앞에 시각을 붙인다: "14:00 3층 타설 일정 확인"), `who`는 업체(장부 표기, 없으면 빈 문자열), `since`는 요청 날짜 표현("오늘 요청", "어제 요청", "3일 전 요청"; 한국 시각 날짜 차이). `status`는 그 일 뒤의 문자, 메일, 후속 통화에서 이행 흔적이 보이면 맥락을 종합한 상태 글("메일 발송 확인 완료", "문자로 답 받음"), 흔적이 없으면 빈 문자열 `""`이다. 흔적이 있어도 완료 처리는 하지 않는다(6번의 done_suggested 제안과는 별개). `check`는 숫자나 대상이 애매한 일(certainty가 tentative)이면 `true`, 아니면 `false`.
    - `tag`: 그 일에 아내가 무엇을 해야 하는지 한 가지 기준으로 고른 분류 부호 하나(카카오톡 리스트의 썸네일이 된다). status가 needs_confirmation인 일은 언제나 optional이다(기한이나 금액이 있어도). 나머지는 important, confirm, regular, optional 순서로 보고 처음 맞는 것을 쓰고, 어디에도 맞지 않으면 request를 쓴다(아래 표는 보여 주는 순서다).
-     - `important`(중요): 금액, 계약, 안전, 공정(일정)이 걸린 일, 그리고 기한(due)이 오늘이거나 지난 일, 통화에서 "오늘 중", "급하다"고 한 일.
+     - `important`(중요): 금액, 계약, 안전, 공정(일정)이 걸린 일, 그리고 기한(due)이 오늘이거나 지난 일, 통화에서 "오늘 중", "급하다"고 한 일. 다만 state에 `demotePast`가 `true`면 기한에서 8일 이상 지난 일은 금액, 계약, 안전이 걸려 있어도 `important`로 쓰지 않고 `request`로 쓴다(열쇠가 없거나 `true`가 아니면 이 문장은 없는 것으로 본다).
      - `confirm`(확인): 숫자나 대상이 애매해 되물어야 하는 일(certainty tentative).
      - `request`(요청): 그 밖의 보통 일(상대가 하기로 한 일도 여기). 근거가 없으면 이것(기본값).
      - `regular`(정기): 매주, 매월 반복되는 보고, 점검, 정산.
@@ -113,7 +114,7 @@ v6.6(설계 v6.6 4-2, 버전 17): 시작할 때 `tools/run_lock.py`로 잠금을
 마지막 단계(자가 보고). 모든 처리가 끝나면 (처리할 것이 없었어도, 일부가 실패했어도 항상, 잠금이 busy여서 끝난 실행만 빼고) `status/last-run-tidy.json`을 새로 써서 그 파일만 커밋 "status"로 push한다(10번의 "tidy" 커밋을 push한 뒤 따로 하는 커밋이다). 파일이 이미 있으면 통째로 덮어쓴다. 매시간 분석의 `status/last-run-hourly.json`과 옛 `status/last-run.json`은 건드리지 않는다(옛 파일은 v3.3까지 두 작업이 함께 쓰던 것이라 새벽 정리가 매시간 분석의 상태를 가렸다). 형식은 아래 한 줄 JSON이다.
 
 ```json
-{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"18","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true,"staleToday":0}
+{"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"19","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true,"staleToday":0}
 ```
 
 - `routine`: 이 작업은 `tidy`.
@@ -121,7 +122,7 @@ v6.6(설계 v6.6 4-2, 버전 17): 시작할 때 `tools/run_lock.py`로 잠금을
 - `processed`: 읽은 기록 수. `skipped`: 건너뛴 수. `failed`: 처리하려다 실패한 수. `batches`: 제안한 항목 수.
 - `model`: 이번 실행에 쓴 모델 이름.
 - `limitHit`: 사용 한도 오류를 만났으면 `true`, 아니면 `false`.
-- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "18"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
+- `ledgerRev`: 이번에 쓴 장부의 rev. `promptVersion`은 "19"(이 지시문의 버전, 문자열)로 적고, `promptMismatch`는 `false`로 둔다.
 - `loggedTranscript`: 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`.
 - `repoOk`: 시작할 때 `git pull`이 됐으면 `true`. `pushed`: 10번의 "tidy" 커밋을 push했으면 `true`, 고칠 것이 없어 그 커밋이 없었어도 `true`, push가 실패했으면 `false`.
 - `reportWritten`: 이 실행이 끝날 때 오늘 날짜의 `report/YYYY-MM-DD.json`이 저장소에 push되어 있으면 `true`(이번에 썼거나 먼저 끝난 정리가 썼거나), 쓰지 않았거나("정리할 것 없음") 검사를 통과하지 못했거나 push가 실패했으면 `false`. 워치독이 05:30에 보고서가 없을 때 이 값으로 원인을 적는다.
