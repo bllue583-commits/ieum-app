@@ -705,7 +705,7 @@ object KakaoReport {
             // The heartbeat's report.coverage (DESIGN_V7 3.3): the phone's own count; of the phone's 06:00 report the lines that really
             // went out (v6.6), so a morning whose text did not go, or that told 3 of 27, does not read as a whole one.
             val told=out.went.any(::tellsPending)
-            if(out.sent>0 && cov!=null) ReportCoverage.note(o,reportDay,cov,if(source!=SOURCE_PHONE) cov.analyzed else if(made.yesterday in out.went) made.yesterdayLines else 0,source,now,told)
+            if(out.sent>0 && cov!=null) ReportCoverage.note(o,reportDay,cov,if(source!=SOURCE_PHONE) cov.analyzed else if(made.yesterday?.let { it in out.went }==true) made.yesterdayLines else 0,source,now,told)
             if(out.plainRetried>0) o.put(PLAIN_RETRIED,o.optLong(PLAIN_RETRIED,0)+out.plainRetried)
             if(out.sent>0) o.put(LAST_TEXTS,out.sent)
             if(out.error==null) {
