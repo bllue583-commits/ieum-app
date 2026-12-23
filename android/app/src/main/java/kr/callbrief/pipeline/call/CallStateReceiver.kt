@@ -29,7 +29,7 @@ class CallStateReceiver:BroadcastReceiver() {
                 CallSession.onPhoneState(app,state,number,persistLater=true)
                 // v3.0 (r11-1): the call card follows the state (nothing for an ignored call, see CallCardService.follow).
                 runCatching { CallCardService.follow(app,CallSession.current()) }
-            } finally { runCatching { CallSession.persist(app) };runCatching { pending?.finish() } }
+            } finally { runCatching { CallSession.persist(app) };if(pending!=null) kr.callbrief.pipeline.CallFollowupNotice.afterKept { runCatching { pending.finish() } } }
         }
     }
 }

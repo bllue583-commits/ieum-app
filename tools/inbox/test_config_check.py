@@ -150,6 +150,15 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(tuple(int(x) for x in re.search(r"val SIZES=setOf\(([0-9,]+)\)", src).group(1).split(",")), cc.LIMIT_MIB)
         self.assertEqual(1, len(cc.dropped({"db": {"format": 1}}, {"db": {"format": 1, "limitMiB": 24}})))
 
+    def test_the_closing_count(self):
+        for ok in ("off", "count"):
+            self.assertEqual(cc.problems({"tasks": {"autoClose": ok}}), [], ok)
+        for bad in ("on", True, None, 1, ["off"], "OFF"):
+            self.assertTrue(cc.problems({"tasks": {"autoClose": bad}}), bad)
+        self.assertTrue(cc.problems({"tasks": {"rules": ["r1"]}}));self.assertTrue(cc.problems({"tasks": "off"}))
+        self.assertEqual(1, len(cc.dropped({}, {"tasks": {"autoClose": "off"}})))
+        self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
+
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: once the phone reads db/review/update, a push that loses the block fails the copy step.
         prev = {"review": {"on": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}

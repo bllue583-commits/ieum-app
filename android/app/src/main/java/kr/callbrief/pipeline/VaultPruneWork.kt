@@ -26,6 +26,9 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
         // v3.7 r17-3 (DESIGN_V7 3.3): the store's biggest tables, once a day, for the heartbeat's dbTables (after the trim).
         runCatching { noteTables(applicationContext,System.currentTimeMillis()) }
             .onFailure { android.util.Log.w("ieum.prune","tables not counted: ${it.javaClass.simpleName}") }
+        // v5.9: the closing rules replayed over the past, numbers only (AutoClose). Reads the store, never writes it.
+        runCatching { AutoClose.daily(applicationContext,System.currentTimeMillis()) }
+            .onFailure { android.util.Log.w("ieum.prune","closings not counted: ${it.javaClass.simpleName}") }
         GeneralLocalStore(CallPipelineStartup.storage(applicationContext)).use { it.pruneVault()
             // v5.8: how many sealed files are left, for the heartbeat's `vault`.
             runCatching { val (files,loose)=it.vaultCounts();kr.callbrief.SecureSettings(applicationContext).update { s -> s.put(DbStore.VAULT,DbStore.vaultJson(files,loose,now).toString()) } } }

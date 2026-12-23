@@ -64,6 +64,25 @@ class TidyTest:ProtectedTextHostTestBase() {
         assertFalse(state.toString().contains("5555"));assertFalse(state.toString().contains("rec1"))
     }
 
+    /** v5.9: the closing rules are counted without a write: the sealed file and the board's revision are what they were. */
+    @Test fun theClosingCountReadsAndNeverWrites() {
+        seed()
+        val sealed=StatusLights.dbFile(context);assertTrue(sealed.isFile)
+        fun revision()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { it.query("SELECT revision FROM board_state").single()["revision"].toString() }
+        val bytes=sealed.readBytes();val rev=revision();var t=0L
+        store().use { db ->
+            val r=AutoClose.count(db,now+86_400_000L,{ false },{ t++ })!!
+            assertFalse(r.toString(),r.has("err"));assertEquals(3,r.getInt("items"));assertEquals(3,r.getJSONObject("now").getInt("open"))
+            // Thirty days on: the two items without a date are quiet, the contract is held back by its word.
+            val later=AutoClose.count(db,now+30*86_400_000L,{ false },{ t++ })!!
+            assertEquals("$later",3,later.getJSONObject("r2").getJSONObject("d14").let { it.getInt("quiet")+it.getInt("young")+it.getInt("held") })
+            assertFalse(Regex("[가-힣]").containsMatchIn(AutoClose.heartbeat(later.toString()).toString()))
+            assertNull("a call stops it and nothing is kept",AutoClose.count(db,now,{ true },{ t }))
+            var slow=0L;assertEquals("SLOW",AutoClose.count(db,now,{ false },{ slow+=3_000;slow })!!.getString("err"))
+        }
+        assertArrayEquals(bytes,sealed.readBytes());assertEquals(rev,revision())
+    }
+
     @Test fun proposalTouchesOnlyWhatTheAiOwnsAndNeverCompletes() {
         seed()
         val a=item("견적서 보내기");val b=item("견적 메일");val c=item("계약서 초안 받기")

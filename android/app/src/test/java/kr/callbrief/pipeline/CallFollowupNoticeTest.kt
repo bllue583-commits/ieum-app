@@ -94,6 +94,22 @@ class CallFollowupNoticeTest:ProtectedTextHostTestBase() {
         assertEquals("ieum-followup",on);assertEquals("김민수 대표와 통화를 정리하고 있어요",title(only().notification))
     }
 
+    /** v5.9: the broadcast is finished after the notice is kept, at once when there is none, and never held long. */
+    @Test fun theBroadcastWaitsForTheNoticeButNotForLong() {
+        knownCounterpart()
+        var told=0;CallFollowupNotice.afterKept { told++ };assertEquals(1,told)
+        val held=java.util.concurrent.CountDownLatch(1);val real=store();val kept=java.util.concurrent.CountDownLatch(1);var had=-1
+        CallFollowupNotice.background=true
+        CallFollowupNotice.store={ held.await(20,java.util.concurrent.TimeUnit.SECONDS);real }
+        CallFollowupNotice.later(app,end)
+        CallFollowupNotice.afterKept(60_000) { had=CallFollowupNotice.entries(app).size;kept.countDown() }
+        assertEquals("not yet",1L,kept.count)
+        val late=java.util.concurrent.CountDownLatch(1);CallFollowupNotice.afterKept(50) { late.countDown() }
+        assertTrue("held no longer than told",late.await(10,java.util.concurrent.TimeUnit.SECONDS))
+        held.countDown();assertTrue(kept.await(10,java.util.concurrent.TimeUnit.SECONDS));assertEquals(1,had)
+        CallFollowupNotice.awaitIdle()
+    }
+
     @Test fun workCallGetsOneNoticeThatTurnsIntoTheResult() {
         knownCounterpart()
         CallFollowupNotice.onCallEnded(app,end)

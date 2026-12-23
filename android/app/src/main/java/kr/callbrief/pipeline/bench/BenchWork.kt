@@ -352,6 +352,8 @@ internal object Bench {
         runCatching { kr.callbrief.DbLimit.apply(settings,text) }
         // v5.6 (design v5.7 9-2 #7): the old-record retirement switches (db.retireDays, db.requestKeepDays) next to it.
         runCatching { kr.callbrief.DbRetire.apply(settings,text) }
+        // v5.9: the count of the closing rules (tasks.autoClose, off or count).
+        runCatching { kr.callbrief.pipeline.AutoClose.apply(settings,text) }
         // v4.4 r25 review: the web view's fragment cap rides on it too.
         runCatching { KakaoConfig.apply(settings,text) }
         // v4.5 r26-1: the site of the forecast (no phone location: the coordinates are written in the config).

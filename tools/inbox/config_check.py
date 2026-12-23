@@ -20,6 +20,8 @@ RETIRE_DAYS = (0, 30, 45, 60, 90)
 REQUEST_KEEP_DAYS = (3, 14)
 # v5.8: the same set as DbLimit.SIZES on the phone.
 LIMIT_MIB = (16, 24, 32)
+# v5.9: the same words as AutoClose.OFF and AutoClose.COUNT on the phone.
+AUTO_CLOSE = ("off", "count")
 # v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
 FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
 WHOLE_W = (0.02, 0.05, 0.1, 0.2)
@@ -34,7 +36,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db"):
+        if k not in ("bench", "samples", "power", "kakao", "site", "review", "db", "tasks"):
             out.append(f"unknown block: {k}")
     b = cfg.get("bench")
     if b is not None:
@@ -111,6 +113,17 @@ def problems(cfg):
             # v5.8 (design v5.7 10절): how large the call store may be when it is written (absent: 16).
             if "limitMiB" in d and not (_int(d["limitMiB"], 16, 32) and d["limitMiB"] in LIMIT_MIB):
                 out.append("db.limitMiB must be 16, 24 or 32")
+    # v5.9 (design v5.9 5절): the count of the closing rules, off or count (absent: count). Nothing is ever closed by it.
+    t = cfg.get("tasks")
+    if t is not None:
+        if not isinstance(t, dict):
+            out.append("tasks must be an object")
+        else:
+            for k in t:
+                if k != "autoClose":
+                    out.append(f"tasks: unknown key {k}")
+            if "autoClose" in t and t["autoClose"] not in AUTO_CLOSE:
+                out.append("tasks.autoClose must be off or count")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
@@ -184,7 +197,7 @@ def summary(cfg):
     return "bench=%s samples=%s budgetMin=%d budgetPct=%d webMax=%d site=%s" % ("on" if b.get("on") is True else "off", "on" if s.get("on") is True else "off", budget, pct, web, where)
 
 
-STICKY = ("db", "review", "update")
+STICKY = ("db", "review", "update", "tasks")
 
 
 def dropped(cfg, prev):
@@ -199,6 +212,9 @@ def dropped(cfg, prev):
     if isinstance(p, dict) and isinstance(c, dict):
         out += [f"db.{k} was in the previous file and is missing now (the phone keeps its stored value; "
                 f"switch off with {off} instead)" for k, off in STICKY_DB if k in p and k not in c]
+    p, c = prev.get("tasks"), cfg.get("tasks")
+    if isinstance(p, dict) and isinstance(c, dict) and "autoClose" in p and "autoClose" not in c:
+        out.append("tasks.autoClose was in the previous file and is missing now (the phone keeps its stored value; write off or count)")
     return out
 
 
