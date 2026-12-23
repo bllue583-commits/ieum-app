@@ -30,7 +30,7 @@ class R25BoardTest:ProtectedTextHostTestBase() {
     private fun tag(a:android.app.Activity,t:String)=a.window.decorView.findViewWithTag<View>(t)
     private fun settle(check:()->Boolean) { repeat(400) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle") }
     private fun home(s:HomeScreen.Snapshot):MainActivity {
-        val a=launchMain(Screen.HOME);settle { tag(a,"home_today")!=null || tag(a,"retry_card")!=null };a.home.render(s);shadowOf(Looper.getMainLooper()).idle();return a
+        val a=launchQuietHome();settle { tag(a,"home_today")!=null || tag(a,"retry_card")!=null };a.home.render(s);shadowOf(Looper.getMainLooper()).idle();return a
     }
     private val today get()=CallUi.today()
     private fun report(day:java.time.LocalDate=today)=JSONObject().put("day",day.toString())
