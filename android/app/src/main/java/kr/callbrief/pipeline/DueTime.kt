@@ -31,9 +31,17 @@ internal object DueTime {
     private val MINUTE=Regex("^\\s*(\\d{1,2}|오|이)\\s*분")
     /** "네 시 십분 전", "4시 되기 10분 전", "세 시 30분 뒤": not the hour that was said. */
     private val OFFSET=Regex("^[^0-9]{0,8}(\\d{1,2}|오|이)\\s*분\\s*(?:전|뒤|후|있다|이따)")
-    /** Two hours in a row are a guess at one ("두 세시쯤", "1~2시", "2시나 3시", "2시에서 3시 사이"). */
-    private val JOINED=Regex("\\d{1,2}(?:\\s*시(?:\\s*반|\\s*\\d{1,2}\\s*분)?)?\\s*(?:[~\\-–\\u00B7,/]|이나|나|아니면|또는|혹은)\\s*$|\\d{1,2}\\s*에서\\s*$")
-    private val JOINS=Regex("^(?:\\s*반|\\s*\\d{1,2}\\s*분)?\\s*(?:[~\\-–\\u00B7,/]|이나|나|아니면|또는|혹은)\\s*(?:$PART\\s*)?\\d{1,2}(?:\\s*시(?!간)|:\\d)")
+    /** Two hours in a row are a guess at one ("두 세시쯤", "1~2시", "2시나 3시", "9시 10시쯤", "2시에서 3시 사이"). */
+    private val JOINED=Regex("(?:\\d{1,2}(?:\\s*시(?:\\s*반|\\s*\\d{1,2}\\s*분)?)?\\s*(?:[~\\-–\\u00B7,/]|이나|나|아니면|또는|혹은)|\\d{1,2}\\s*시(?:\\s*반|\\s*\\d{1,2}\\s*분)?|\\d{1,2}\\s*에서)\\s*(?:$PART\\s*)?$")
+    private val JOINS=Regex("^(?:\\s*반|\\s*\\d{1,2}\\s*분)?\\s*(?:[~\\-–\\u00B7,/]|이나|나|아니면|또는|혹은)?\\s*(?:$PART\\s*)?\\d{1,2}(?:\\s*시(?!간)|:\\d)")
+    /** Not at that hour but around it: "세 시 이후", "두 시 전까지", "네 시 전후", "세 시 넘어서"; "세 시 전화" is the hour. */
+    private val AROUND=Regex("^(?:\\s*반|\\s*\\d{1,2}\\s*분)?\\s*(?:이후|이전|전\\s*(?:까지|에|엔|후|쯤|으로|$)|후|넘|지나)")
+    /** "세시엔 안돼요", "두 시는 어려워요": the hour that will not do. */
+    private val REFUSED=Regex("^[^0-9.?!]{0,8}?(?:안\\s*(?:돼|되|될|됩|된|가|와|하|할|해)|못\\s*(?:가|갈|갑|와|해|하|할|오|올|봐|맞)|힘들|어려|어렵|곤란|불가)")
+    /** "아까 2시에", "어제 두 시에": told, not agreed. */
+    private val TOLD=Regex("(?:아까|어제|어저께|그제|그저께|방금|지난번?)[^0-9]{0,8}$")
+    /** "2시 30에": minutes without their word, so the hour alone is not what was said. */
+    private val LOOSE_MINUTE=Regex("^\\s*\\d{1,2}(?=\\s|에|까지|쯤|으로|로|이|요|$)(?!\\s*(?:분|시))")
     private val BETWEEN=Regex("^\\s*[^0-9]{0,3}(?:에서|부터|하고|랑|와|과)?\\s*(?:$PART\\s*)?(?:\\d{1,2}\\s*시(?:\\s*반)?)?\\s*사이")
     private val NATIVES=listOf("한","두","세","네","다섯","여섯","일곱","여덟","아홉","열","열한")
     /** "열 한시", written apart: eleven, not one. */
@@ -50,7 +58,7 @@ internal object DueTime {
         else -> if(h in 6..11) h+12 else null // 밤
     }
     /** Every time [text] says, "HH:MM"; a time that can be read two ways is left out (모르면 비운다). Without a part of the day an
-     * hour is one of 07:00 to 18:59, unless a part named elsewhere in the text would make it the other half. */
+     * hour is one of 07:00 to 16:59 (five and six may be either half), unless a part named elsewhere in the text would make it the other half. */
     fun read(text:String):List<String> {
         val t=NumberGuard.normalize(STUCK.replace(text,"$1 "));val out=ArrayList<String>()
         val parts=PART_WORD.findAll(t).toList();val own=HashSet<Int>() // parts said right before an hour, by where they start
@@ -60,7 +68,7 @@ internal object DueTime {
             val said=m.groupValues[1].toInt();val before=t.substring(0,m.range.first);val after=t.substring(m.range.last+1);val colon=m.groupValues[2]
             if(said !in 1..23 || JOINED.containsMatchIn(before) || JOINS.containsMatchIn(after) || BETWEEN.containsMatchIn(after) || GIVEN_UP.containsMatchIn(after)) continue
             if(said in 2..12 && Regex("(?<![가-힣])"+NATIVES[said-2]+"\\s*$").containsMatchIn(before)) continue
-            if(SPLIT.containsMatchIn(before) || OFFSET.containsMatchIn(after)) continue
+            if(SPLIT.containsMatchIn(before) || TOLD.containsMatchIn(before) || listOf(OFFSET,AROUND,REFUSED,LOOSE_MINUTE).any { it.containsMatchIn(after) }) continue
             val minute=when { colon.isNotEmpty() -> colon.toInt();HALF.containsMatchIn(after) -> 30
                 else -> MINUTE.find(after)?.groupValues?.get(1)?.let { when(it) { "오" -> 5;"이" -> 2;else -> it.toInt() } } ?: 0 }
             if(minute>59) continue
@@ -69,6 +77,7 @@ internal object DueTime {
                 // Written in 24 hours: "16시", "09:00". A part that says otherwise makes it unsure.
                 said>12 || (colon.isNotEmpty() && m.groupValues[1].startsWith("0")) -> said.takeIf { p==null || inPart(p,if(said>12) said-12 else said)==said }
                 p!=null -> inPart(p,said)
+                said==5 || said==6 -> null // ready-mixed concrete comes at six in the morning, a meeting at six in the evening
                 else -> { val day=if(said<7) said+12 else said
                     // "저녁 먹고 7시에", "밤 9시에서 10시로": the part may hold for this hour too.
                     day.takeIf { parts.none { o -> (o.range.first !in own || o.range.first<m.range.first) && inPart(o.groupValues[1],said).let { it!=null && it!=day } } } }

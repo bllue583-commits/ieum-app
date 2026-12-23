@@ -62,14 +62,17 @@ class DueTimeTest:ProtectedTextHostTestBase() {
             // The part of the day said with it (review 12/23).
             "21:00" to "밤 9시","05:00" to "새벽 5시","14:00" to "낮 2시","16:00" to "오후에 네 시","13:00" to "점심 1시","12:00" to "낮 12시","19:00" to "저녁때 7시에","19:00" to "내일저녁 일곱시에 봬요",
             "15:00" to "한 세 시쯤 갈게요","16:05" to "네 시 오분에 와요","16:00" to "3층 타설은 두 시에서 네 시로 하죠","16:00" to "두 시 말고 네 시에 봬요","14:00" to "두 시에 공사 시작해요","14:00" to "점심 먹고 2시에 봐요",
-            "14:00" to "한 시간 걸리니까 두 시에 봐요").forEach { (t,q) -> assertTrue("$t in $q: ${DueTime.read(q)}",DueTime.said(t,q)) }
+            "14:00" to "한 시간 걸리니까 두 시에 봐요","15:00" to "세 시 전화 주세요","15:00" to "세 시에 안전 교육이요","14:00" to "2시 3층에서 봐요","18:00" to "저녁 6시","06:00" to "새벽 여섯 시","18:00" to "18시까지요").forEach { (t,q) -> assertTrue("$t in $q: ${DueTime.read(q)}",DueTime.said(t,q)) }
         listOf("16:00" to "내일 오후에 봅시다","14:00" to "두 시간 걸려요","14:00" to "2시간이면 돼요","14:00" to "두 시 반에 만나요","14:30" to "2시에 만나요","16:00" to "오전 4시에 와요","04:00" to "오후 4시에 와요",
             "15:00" to "3층 타설이요","14:00" to "2026-11-04 10:00","14:30" to "2시 반장님이 오세요",
             // Read wrong before the review, word for word.
             "09:00" to "밤 9시","17:00" to "새벽 5시","02:00" to "낮 2시","04:00" to "오후에 네 시","12:00" to "밤 12시","16:10" to "네시 십분 전","15:00" to "두 세시쯤","12:00" to "1~2시","14:00" to "두 시공사",
             // Unsure: nothing is kept.
             "00:00" to "밤 12시","16:00" to "네시 십분 전","16:00" to "네시 오분 전에","14:00" to "1~2시","15:00" to "두세시쯤","14:00" to "2시나 3시","15:00" to "2시나 3시","14:00" to "2시~3시","15:00" to "두 시에서 세 시 사이",
-            "07:00" to "저녁 먹고 7시에","10:00" to "밤 9시에서 10시로","19:00" to "7시에 봐요","14:00" to "두 시 말고 네 시에","13:00" to "열 한시에","14:00" to "두 시안 중에","14:30" to "두 시 반입해요","13:00" to "한 시간만 늦추죠")
+            "07:00" to "저녁 먹고 7시에","10:00" to "밤 9시에서 10시로","19:00" to "7시에 봐요","14:00" to "두 시 말고 네 시에","13:00" to "열 한시에","14:00" to "두 시안 중에","14:30" to "두 시 반입해요","13:00" to "한 시간만 늦추죠",
+            // Second review: five and six without a part of the day, two hours without a word between, around, refused, told, loose minutes.
+            "18:00" to "레미콘 6시에 옵니다","06:00" to "레미콘 6시에 옵니다","17:00" to "다섯 시에 봬요","09:00" to "9시 10시쯤","10:00" to "9시 10시쯤","15:00" to "세 시 이후에 오세요","14:00" to "두 시 전까지 보내 주세요","16:00" to "네 시 전후로 갈게요",
+            "15:00" to "세시엔 안돼요","15:00" to "세 시는 어려워요","14:00" to "아까 2시에 통화한 대로요","14:00" to "2시 30에 봬요","14:30" to "2시 30에 봬요")
             .forEach { (t,q) -> assertFalse("$t in $q: ${DueTime.read(q)}",DueTime.said(t,q)) }
         listOf("9:00","24:00","14:60","오후 2시","none","",null).forEach { assertNull("$it",DueTime.clean(it)) }
         assertEquals("14:00",DueTime.clean(" 14:00 "));assertTrue(DueTime.isNone("none"));assertFalse(DueTime.isNone(null))
@@ -169,9 +172,36 @@ class DueTimeTest:ProtectedTextHostTestBase() {
     @Test fun theSameTitleAskedForAgainBringsItsTime() = store().use { s ->
         call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00")
         call(s,"3층 타설은 내일 네 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","16:00");assertEquals("2026-11-05" to "16:00",s.only())
-        call(s,"3층 타설은 금요일에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06",null);assertEquals("a new date alone","2026-11-06" to null,s.only())
-        call(s,"3층 타설은 금요일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06","14:00")
-        call(s,"3층 타설은 금요일에 한 시간만 늦추죠","create",null,"3층 타설 일정 확인","2026-11-06","15:00");assertEquals("not sure","2026-11-06" to null,s.only())
+        call(s,"3층 타설은 내일 한 시간만 늦추죠","create",null,"3층 타설 일정 확인","2026-11-05","17:00");assertEquals("not sure","2026-11-05" to null,s.only())
+        // Another day while the first is still ahead: two jobs, and each is found again by its day.
+        call(s,"3층 타설은 금요일에도 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06","14:00")
+        call(s,"3층 타설은 금요일 세 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06","15:00")
+        assertEquals(setOf("2026-11-05" to null,"2026-11-06" to "15:00"),s.openItems().map { it.due to it.dueTime }.toSet())
+        call(s,"3층 타설은 네 시에 하기로 했어요","create",null,"3층 타설 일정 확인",null,"16:00")
+        assertEquals("which day is not known",setOf("2026-11-05" to null,"2026-11-06" to "15:00"),s.openItems().map { it.due to it.dueTime }.toSet())
+    }
+
+    @Test fun anotherCompanysAppointmentLeavesTheItemAlone() = store().use { s ->
+        fun of(company:String,quote:String,due:String,time:String) { calls++;now=started+calls*600_000L
+            val c=CallTranscript("rec$calls",1,"a".repeat(64),now,60_000,"010-5555-6666","$company $quote",emptyList(),"m","b".repeat(64),true)
+            s.insert(c);val rid=CallRecordStore.recordId(c)
+            s.applyAnalysis(rid,ClaudeCallAnalysis("요약",emptyList(),null,null,emptyList(),listOf(ClaudeCallAnalysis.Task("create",null,"현장 회의 참석 확인",due,quote,company=company,dueTime=time)))) }
+        of("△△철강","회의는 내일 두 시에 하기로 했어요","2026-11-05","14:00")
+        of("□□콘크리트","회의는 내일 네 시에 하기로 했어요","2026-11-05","16:00");assertEquals("2026-11-05" to "14:00",s.only())
+        of("△△철강","회의는 내일 세 시에 하기로 했어요","2026-11-05","15:00");assertEquals("the same company","2026-11-05" to "15:00",s.only())
+    }
+
+    @Test fun anAppointmentMadeAgainIsOpenAgain() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
+        call(s,"3층 타설은 없던 걸로 하기로 했어요","done_suggested",id,"3층 타설 일정 확인",null,null)
+        call(s,"3층 타설은 금요일 세 시에 다시 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06","15:00")
+        assertEquals("open",s.openItems().single().status);assertEquals("2026-11-06" to "15:00",s.only())
+    }
+
+    /** The new date cannot be (before the call) and no time came with it: the job moved, so the old time is wrong too. */
+    @Test fun aDateThatCannotBeTakesTheOldTimeAway() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
+        call(s,"3층 타설은 월요일로 옮기기로 했어요","update",id,"3층 타설 일정 확인","2026-11-02",null);assertEquals("2026-11-05" to null,s.only())
     }
 
     @Test fun anItemSaidToBeDoneShowsNoTime() = store().use { s ->

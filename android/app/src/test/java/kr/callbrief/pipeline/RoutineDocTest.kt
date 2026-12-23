@@ -113,7 +113,7 @@ class RoutineDocTest {
         val handOver="${DOC_VERSION-2}과 ${DOC_VERSION-1}은"
         assertTrue(prompt.contains("\"promptVersion\": $handOver 폰이 업데이트되기 전의 과도기 요청"));assertTrue(prompt.contains("(과도기 버전 $handOver 제외)"))
         // v6.3 (v12): the agreed time, only when said, and an update that changes the time alone.
-        listOf("\"오전 중\", \"퇴근 전\", \"점심때\", \"두세 시쯤\"은 null","07:00~18:59 안의 시각","dueTime을 쓰는 일의 quote에는 그 시각을 말한 부분","시각만 바뀌면 due는 null로 두고 dueTime만",
+        listOf("\"오전 중\", \"퇴근 전\", \"점심때\", \"두세 시쯤\", \"1~2시\"","07:00~16:59 안의 시각","5시와 6시는 새벽인지 저녁인지 알 수 없으니 null","null이 아니라 \"none\"입니다","op \"done_suggested\"로 제안하고 quote에 취소한 말","dueTime을 쓰는 일의 quote에는 그 시각을 말한 부분","시각만 바뀌면 due는 null로 두고 dueTime만",
             "taskId, title, due, dueTime, status, company").forEach { assertTrue(it,rules.contains(it)) }
         assertFalse(prompt.contains("과도기 버전 4"));assertTrue(prompt.contains("이 지시문 버전($DOC_VERSION)과 다르면"))
         assertFalse("hourly no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
@@ -259,7 +259,7 @@ class RoutineDocTest {
          * v16: v6.3, the agreed time of today's items). */
         const val TIDY_VERSION=16
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
-        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "85ee4439d2a0 6c578e9411b0")
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6c578e9411b0")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

@@ -394,7 +394,8 @@ internal class ClaudeCallAnalyzer {
                     val time=given?.takeIf { (due==null || v.due!=null) && (t.due==null || due!=null) }
                         ?.takeIf { timeOf(it,t.quote,found==PROOF_EXACT) }
                         ?.takeUnless { DueTime.past(it,v.due ?: if(t.op=="update") r.openTasks.firstOrNull { o -> o.id==t.taskId }?.due else null,callAt) }
-                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.timeNone && t.op=="update",owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
+                    // A new date that cannot be (before the call) moved the item all the same: its old time is as wrong as its old date.
+                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
                         tentative=t.tentative || v.reasons.isNotEmpty(),guard=v.reasons)
                 } }.take(MAX_TASKS))
     }

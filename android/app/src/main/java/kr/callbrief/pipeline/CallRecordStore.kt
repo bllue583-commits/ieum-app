@@ -948,23 +948,31 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     val named=t.company?.takeIf { normName(it)!=null }?.let { findCompany(it) ?: "?" }
                     val dupCompany=if(t.company?.let { normName(it) }!=null) named else companyId
                     // v6.0: a hidden item of another company does not stand in the way; the call would bring back the wrong one.
-                    val dup=if(hasRecording) duplicateOf(t.title,dupCompany,now,hiddenElsewhere(hidden,dupCompany)) else null
+                    val found=if(hasRecording) duplicateOf(t.title,dupCompany,now,hiddenElsewhere(hidden,dupCompany)) else null
+                    // v6.3: the open items of the same title it may be; another company's only when this company has none.
+                    val twins=if(found==null || found.second || found.first in hidden) emptyList() else openTwins(t.title,hidden)
+                    val own=twins.filter { r -> val c=r.str("cid");c==null || dupCompany==null || c==dupCompany }
+                    val twin=own.ifEmpty { twins }.let { l -> l.firstOrNull { it.str("due_text")==t.due } ?: l.firstOrNull() }
+                    // The same job on another day while the first is still ahead is a second one (a job that moved comes as an update).
+                    val dup=if(twin!=null && found!!.first in twins.map { it.str("id") } && secondDay(t,twin,callMs)) null else found
                     // v6.0: the same company's hidden item is that job again: it shows again, with the new date if there is one
                     // (v6.1: not from a call before the last one that spoke of it).
                     if(dup!=null && dup.first in hidden) { revived+=dup.first;noted=true
                         val newer=(rows("SELECT COALESCE(last_call_ms,created_ms) AS m FROM workflow_items WHERE id=?",dup.first).single().long("m") ?: 0)<callMs
                         port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER))${if(newer) ",$NEW_DUE" else ""} WHERE id=?",callMs,*(if(newer) newDue(t) else emptyArray<Any?>()),dup.first) }
-                    // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update.
-                    // Not for a title that is only near (it may be another job), nor for an item that is closed or the user's own.
-                    else if(dup!=null && !dup.second && (t.due!=null || t.dueTime!=null || t.timeDropped)) {
-                        val old=rows("""SELECT i.status,i.revision,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS m,b.last_revision,(SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits
-                            FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.id=?""",dup.first).single()
-                        if(old.str("status") !in setOf("done","merged",WRONG) && (old.long("m") ?: 0)<callMs) {
-                            val theirs=old.long("last_revision")==null || (old.long("edits") ?: 0)>0 || old.long("revision")!=old.long("last_revision")
-                            if(!theirs) port.execute("UPDATE workflow_items SET $NEW_DUE,last_call_ms=? WHERE id=?",*newDue(t),callMs,dup.first)
-                            else if(otherTime(t,old)) port.execute("UPDATE workflow_items SET due_time=NULL WHERE id=?",dup.first)
-                            noted=true
-                        }
+                    // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update. Not
+                    // for a title that is only near (it may be another job), another company's item, or one that is closed or the user's
+                    // own; nor for a time without a date when two are open (which one it is for is not known).
+                    else if(dup!=null && twin!=null && own.isNotEmpty() && (t.due!=null || own.size==1) && (t.due!=null || t.dueTime!=null || t.timeDropped) && (twin.long("m") ?: 0)<callMs) {
+                        val item=twin.str("id")!!
+                        val theirs=twin.long("last_revision")==null || (twin.long("edits") ?: 0)>0 || twin.long("revision")!=twin.long("last_revision")
+                        if(!theirs) {
+                            val next=twin.long("revision")!!+1
+                            // Agreed again with a date: no longer "끝났는지 확인".
+                            port.execute("UPDATE workflow_items SET $NEW_DUE,status=CASE WHEN status='needs_confirmation' AND ?!='' THEN 'open' ELSE status END,revision=?,last_call_ms=? WHERE id=?",*newDue(t),t.due.orEmpty(),next,callMs,item)
+                            port.execute("UPDATE call_task_bindings SET last_revision=? WHERE item_id=?",next,item)
+                        } else if(otherTime(t,twin)) port.execute("UPDATE workflow_items SET due_time=NULL WHERE id=?",item)
+                        noted=true
                     }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
                     else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) } else {
@@ -1033,6 +1041,13 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private fun timeGone(t:ClaudeCallAnalysis.Task)=t.dueTime==null && (t.timeDropped || t.timeNone)
     /** [t] says another date or time than the item's [row] holds (or a time that is not sure). */
     private fun otherTime(t:ClaudeCallAnalysis.Task,row:Map<String,Any?>)=timeGone(t) || (t.dueTime!=null && t.dueTime!=row.str("due_time")) || (!t.due.isNullOrEmpty() && t.due!=row.str("due_text"))
+    /** v6.3: the open items with the words of [title], but for the [hidden] ones, oldest first. */
+    private fun openTwins(title:String,hidden:Set<String>)=rows("""SELECT i.id,i.title,i.status,i.revision,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS m,b.last_revision,tc.company_id AS cid,
+        (SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id LEFT JOIN task_companies tc ON tc.item_id=i.id
+        WHERE i.kind='TODO' AND i.status NOT IN ('done','merged','$WRONG') ORDER BY i.created_ms,i.id""").filter { it.str("id") !in hidden && NameKey.sameWords(title,it.str("title").orEmpty()) }
+    /** [t] is for another day than [twin], whose own day is not over at the call and which nobody said is done. */
+    private fun secondDay(t:ClaudeCallAnalysis.Task,twin:Map<String,Any?>,callMs:Long):Boolean { val old=twin.str("due_text").orEmpty().trim();val new=t.due.orEmpty()
+        return new.isNotEmpty() && ISO_DATE.matches(old) && old!=new && old>=kstDay(callMs).toString() && twin.str("status")!="needs_confirmation" && (twin.long("m") ?: 0)<=callMs }
     /** The one line a later call leaves on an item the user changed: "11/5 통화: 끝난 것으로 보여요". */
     private fun aiNote(callMs:Long,recording:String,t:ClaudeCallAnalysis.Task):String {
         val day=DateTimeFormatter.ofPattern("M/d").format(Instant.ofEpochMilli(callMs).atZone(KST))
