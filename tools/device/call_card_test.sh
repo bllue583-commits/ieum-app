@@ -269,7 +269,10 @@ wakefulness() { adb shell dumpsys power 2>/dev/null | grep -oE "mWakefulness=[A-
 keyguard_on() { adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true"; }
 say "locked: before sleep wakefulness=$(wakefulness)"
 lock_on=0
+# Awake first: hanging up (KEYCODE_ENDCALL) can leave the phone asleep already, put to sleep while the lock was still off, and
+# then no keyguard ever comes (run 51207386754: before sleep Asleep, lock screen on=false; run 289 was woken by POWER).
 for i in 1 2 3; do
+  adb shell input keyevent KEYCODE_WAKEUP; sleep 1
   adb shell input keyevent KEYCODE_SLEEP
   for j in 1 2 3 4 5; do sleep 1; [ "$(wakefulness)" != Awake ] && lock_on=$(keyguard_on) && [ "$lock_on" -gt 0 ] && break 2; done
 done
