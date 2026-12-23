@@ -102,7 +102,8 @@ internal data class ClaudeCallAnalysis(
     data class Task(val op:String,val taskId:String?,val title:String,val due:String?,val quote:String,val company:String?=null,val owner:String="unknown",val quoteFuzzy:Boolean=false,val tentative:Boolean=false,
                     val guard:List<String> =emptyList(),val corrected:String?=null,
                     /** v6.3: the agreed time "HH:MM" ([DueTime]). [timeDropped]: the answer gave one the quote does not say. */
-                    val dueTime:String?=null,val timeDropped:Boolean=false,val timeNone:Boolean=false)
+                    val dueTime:String?=null,val timeDropped:Boolean=false,val timeNone:Boolean=false,
+                    /** v6.5: ends the same day by itself ([NowJobs]). */ val now:Boolean=false)
     data class Counterpart(val personName:String?,val companyName:String?,val role:String?,val isStaff:Boolean)
     fun toJson():JSONObject=JSONObject().put("summary",summary).put("keyPoints",JSONArray(keyPoints))
         .put("counterpartName",counterpartName ?: JSONObject.NULL).put("counterpartCompany",counterpartCompany ?: JSONObject.NULL)
@@ -111,7 +112,7 @@ internal data class ClaudeCallAnalysis(
         .put("business",business).apply { corrected?.let { put("corrected",rawJson(it)) } }
         .put("promises",JSONArray().apply { promises.forEach { put(JSONObject().put("text",it.text).put("due",it.due ?: JSONObject.NULL).put("owner",it.owner).put("quote",it.quote).put("quoteFuzzy",it.quoteFuzzy)) } })
         .put("tasks",JSONArray().apply { tasks.forEach { put(JSONObject().put("op",it.op).put("taskId",it.taskId ?: JSONObject.NULL).put("title",it.title).put("due",it.due ?: JSONObject.NULL).put("dueTime",it.dueTime ?: if(it.timeNone) DueTime.NONE else JSONObject.NULL).put("quote",it.quote).put("company",it.company ?: JSONObject.NULL).put("owner",it.owner).put("certainty",if(it.tentative) "tentative" else "sure").put("quoteFuzzy",it.quoteFuzzy)
-            .apply { if(it.timeDropped) put("timeDropped",true);if(it.guard.isNotEmpty()) put("guard",JSONArray(it.guard));it.corrected?.let { c -> put("corrected",rawJson(c)) } }) } })
+            .apply { if(it.timeDropped) put("timeDropped",true);if(it.now) put("nature","now");if(it.guard.isNotEmpty()) put("guard",JSONArray(it.guard));it.corrected?.let { c -> put("corrected",rawJson(c)) } }) } })
     companion object {
         /** A value of any JSON type as JSON text ("corrected" is kept whatever shape rules v7 gives it); null when absent. */
         internal fun rawText(o:JSONObject,k:String):String? { if(!o.has(k) || o.isNull(k)) return null
@@ -134,7 +135,7 @@ internal data class ClaudeCallAnalysis(
                 o.optJSONArray("tasks").objects().map { Task(it.optString("op").lowercase(),it.str("taskId"),it.optString("title").trim(),it.str("due"),it.optString("quote").trim(),it.str("company"),it.optString("owner","unknown").lowercase(),it.optBoolean("quoteFuzzy",false),
                     it.optString("certainty").trim().lowercase()=="tentative",
                     it.optJSONArray("guard")?.let { g -> (0 until g.length()).map { i -> g.optString(i) }.filter { r -> r in NumberGuard.REASONS } }.orEmpty(),rawText(it,"corrected"),
-                    DueTime.clean(it.str("dueTime")),it.optBoolean("timeDropped",false),DueTime.isNone(it.str("dueTime"))) },
+                    DueTime.clean(it.str("dueTime")),it.optBoolean("timeDropped",false),DueTime.isNone(it.str("dueTime")),it.optString("nature").trim().lowercase()=="now") },
                 counterpart,o.str("siteMemo"),o.str("companyMemo"),o.str("companyTrade"),o.optBoolean("business",true),rawText(o,"corrected"))
         }
     }
@@ -170,7 +171,8 @@ internal class ClaudeCallAnalyzer {
             "tasks" to array(obj("op" to enum("create","update","done_suggested"),"taskId" to nullable("string"),"title" to str(),"due" to date(),"dueTime" to nullable("string").put("description","HH:MM(24시간) 또는 null, 정했던 시각을 없애거나 새 시각을 쓸 수 없을 때 none"),
                 "quote" to str("자막이나 texts 원문 그대로, 8글자 이상"),"company" to nullable("string"),
                 "owner" to enum("me","them","unknown").put("description","일을 하는 쪽: 사용자 me, 상대 them, 애매하면 unknown"),
-                "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative")),
+                "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative"),
+                "nature" to enum("now","later").put("description","통화 뒤 그날 안에 전달, 이동, 전화로 끝나는 일이면 now, 그 밖이나 애매하면 later")),
                 "체크할 일, 한 기록에 최대 5개"),
             "corrected" to array(obj("heard" to str("자막에 들린 표기"),"written" to str("[이름 목록]의 표기로 고쳐 쓴 것")),
                 "자막 오인을 고친 이름, 호칭, 업체명(숫자, 날짜, 규격은 고치지 않음), 없으면 빈 배열"))
@@ -186,7 +188,7 @@ internal class ClaudeCallAnalyzer {
          * 10 (v4.2 r23-7): rule 12, [최근 끝낸 체크할 일] lists what was finished in the last 3 days only; the same job finished
          * longer ago and promised again (weekly, monthly) is a new item. The result keys are 9's.
          * 11 (v6.2): the rules and the result format are 10's; the ledger's memos moved to the morning tidy (memoMs, memoSrc). */
-        const val PROMPT_VERSION=12
+        const val PROMPT_VERSION=13
         const val FORMAT=3
         /** Site words the speech recogniser tends to mishear (design C5 [용어]). */
         val TERMS=listOf("타설","양생","레미콘","슬럼프","거푸집","동바리","배근","D10","D13","D16","D19","D22","D25","샵드로잉","기성","내역서","견적서","도면",
@@ -395,7 +397,7 @@ internal class ClaudeCallAnalyzer {
                         ?.takeIf { timeOf(it,t.quote,found==PROOF_EXACT) }
                         ?.takeUnless { DueTime.past(it,v.due ?: if(t.op=="update") r.openTasks.firstOrNull { o -> o.id==t.taskId }?.due else null,callAt) }
                     // A new date that cannot be (before the call) moved the item all the same: its old time is as wrong as its old date.
-                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
+                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),now=NowJobs.sure(t.copy(due=due,tentative=t.tentative || v.reasons.isNotEmpty()),t.dueTime!=null || t.timeNone,callDay),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
                         tentative=t.tentative || v.reasons.isNotEmpty(),guard=v.reasons)
                 } }.take(MAX_TASKS))
     }

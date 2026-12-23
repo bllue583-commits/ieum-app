@@ -49,6 +49,43 @@ class AutoCloseTest {
         run(listOf(made,done,ev(at(21),text="철근 반입")),item()).r("r2.d14").are("seen" to 1,"done" to 1)
         run(listOf(ev(at(0),op("create","i",due="2026-10-05")),done),item()).r("r3.d3").are("seen" to 1,"done" to 1)
     }
+    /** v6.5: an item marked "now" is looked at from the next day (KST) on, for 14 days. */
+    @Test fun aJobMarkedNowIsCountedFromTheNextDay() {
+        val now=AutoClose.Op("create","i","철근 반입","",true,now=true);val made=ev(at(0),now)
+        val midnight=CallRecordStore.kstDay(at(0)).plusDays(1).atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli()
+        run(listOf(made),item()).r("skipNow").apply { are("quiet" to 1);assertEquals(1,getInt("made"));assertEquals(0,getInt("left")) }
+        run(listOf(made,ev(midnight-1,op("update","i"),known=midnight+day)),item()).r("skipNow").are("quiet" to 1)
+        run(listOf(made,ev(midnight)),item()).r("skipNow").are("seen" to 1)
+        run(listOf(made,ev(midnight,op("update","i"))),item()).r("skipNow").are("seen" to 1,"upd" to 1)
+        run(listOf(made,ev(at(20),op("update","i"))),item()).r("skipNow").are("quiet" to 1)
+        run(listOf(made),item(status="done",done=at(1))).r("skipNow").are()
+        run(listOf(made),item(),at=at(10)).r("skipNow").are("young" to 1);run(listOf(made),item(),at=midnight-1).r("skipNow").are()
+        run(listOf(ev(at(0),op("create","i")),ev(at(3),op("update","i"))),item()).r("skipNow").apply { are();assertEquals(0,getInt("made")) }
+        // Left out ("on"): no item to follow, only the number.
+        run(listOf(ev(at(0),AutoClose.Op("create","","철근 반입","",false,now=true)))).r("skipNow").apply { are();assertEquals(1,getInt("left")) }
+    }
+    /** v:4 (review 12/23): what a now job comes to is told apart from the job coming up again. */
+    @Test fun howAJobMarkedNowComesBack() {
+        val made=ev(at(0),AutoClose.Op("create","i","철근 반입","",true,now=true));val said=ev(at(2),op("done_suggested","i"),text="다 됨");val talk=ev(at(3),text="철근 반입 이야기")
+        run(listOf(made,said),item()).r("skipNow").are("seen" to 1,"done" to 1);run(listOf(made,said,talk),item()).r("skipNow").are("seen" to 1,"talk2" to 1)
+        run(listOf(made),item(status="merged",done=at(3))).r("skipNow").are();run(listOf(made,talk),item(status="merged",done=at(4))).r("skipNow").are("seen" to 1,"talk2" to 1)
+        // Analysed three days late: from the day after that on.
+        val late=ev(at(0),AutoClose.Op("create","i","철근 반입","",true,now=true),known=at(3))
+        run(listOf(late,ev(at(1),op("update","i"),known=at(3)+1)),item()).r("skipNow").are("quiet" to 1);run(listOf(late,ev(at(5),op("update","i"))),item()).r("skipNow").are("seen" to 1,"upd" to 1)
+        run(listOf(late),item(),at=at(16)).r("skipNow").are("young" to 1)
+    }
+    /** A later call that brings an amount shows that the item was alive; the words it had at the closing decide whether a rule could close it. */
+    @Test fun anAmountALaterCallBringsDoesNotTakeTheComingBackOut() {
+        val list=listOf(ev(at(0),op("create","i")),ev(at(5),op("done_suggested","i")),ev(at(8),op("update","i","철근 30톤 반입")))
+        val r=run(list,item(title="철근 30톤 반입",quote="30톤 들어와요"));r.r("r1").are("seen" to 1,"upd" to 1);assertEquals("held from now on",0,r.getJSONObject("now").getInt("r2d21"))
+        run(listOf(ev(at(0),op("create","i","철근 30톤 반입")),ev(at(5),op("done_suggested","i")),ev(at(8),op("update","i"))),item()).r("r1").are("held" to 1)
+        val now=ev(at(0),AutoClose.Op("create","i","철근 반입","",true,now=true));run(listOf(now,ev(at(3),op("update","i","철근 30톤 반입"))),item(title="철근 30톤 반입")).r("skipNow").are("seen" to 1,"upd" to 1)
+    }
+    @Test fun anItemChangedAgainAndThenFinishedCameBack() {
+        val made=ev(at(0),op("create","i"));val done=ev(at(5),op("done_suggested","i"));val again=ev(at(8),op("update","i"))
+        run(listOf(made,done,again),item(status="done",done=at(9))).r("r1").are("seen" to 1,"upd" to 1);run(listOf(made,done,again),item(status="done",done=at(7))).r("r1").are()
+        run(listOf(made,done,ev(at(8),text="철근 반입")),item(status="done",done=at(9))).r("r1").are()
+    }
     /** Joined with another item after the closing: the same job came up again, also when no call of its own tells it. */
     @Test fun anItemMergedAfterTheClosingCameBackAsAnotherOne() {
         val list=listOf(ev(at(0),op("create","i")),ev(at(5),op("done_suggested","i")));val c=AutoClose.night(at(5))
@@ -270,10 +307,10 @@ class AutoCloseTest {
         r.getJSONObject("r1").put("name","김민수").put("seen","셋")
         val h=AutoClose.heartbeat(r.toString())!!
         assertFalse(h.toString(),Regex("[가-힣]").containsMatchIn(h.toString()));assertTrue(h.isNull("err"));assertEquals("2026-12-24",h.getString("day"))
-        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now"),h.keys().asSequence().toSet())
+        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now","skipNow"),h.keys().asSequence().toSet())
         assertEquals(setOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade","cos"),h.r("r3.d14").keys().asSequence().toSet())
-        assertEquals("SLOW",AutoClose.heartbeat("""{"v":3,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
-        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":2,"day":"2026-12-24","ms":12,"items":3}"""))
+        assertEquals("SLOW",AutoClose.heartbeat("""{"v":4,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
+        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":3,"day":"2026-12-24","ms":12,"items":3}"""))
         assertNull(AutoClose.heartbeat(null));assertNull(AutoClose.heartbeat("x"))
     }
     @Test fun aStopEndsTheReplay() {

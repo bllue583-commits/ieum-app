@@ -102,10 +102,13 @@ def problems(cfg):
             out.append("tasks must be an object")
         else:
             for k in t:
-                if k not in ("autoClose", "rules", "quietDays", "pastDays"):
+                if k not in ("autoClose", "rules", "quietDays", "pastDays", "skipNow"):
                     out.append(f"tasks: unknown key {k}")
             if "autoClose" in t and t["autoClose"] not in AUTO_CLOSE:
                 out.append("tasks.autoClose must be off, count or on")
+            # v6.5: jobs that end the same day (absent: count).
+            if "skipNow" in t and t["skipNow"] not in AUTO_CLOSE:
+                out.append("tasks.skipNow must be off, count or on")
             r = t.get("rules")
             if "rules" in t and not (isinstance(r, list) and all(isinstance(x, str) and x in HIDE_RULES for x in r) and len(set(r)) == len(r)):
                 out.append("tasks.rules must be a list out of r1, r2, r3 (empty: nothing is hidden)")
@@ -194,7 +197,7 @@ def dropped(cfg, prev):
     p, c = prev.get("tasks"), cfg.get("tasks")
     if isinstance(p, dict) and isinstance(c, dict):
         out += [f"tasks.{k} was in the previous file and is missing now (the phone keeps its stored value; write it out)"
-                for k in ("autoClose", "rules", "quietDays", "pastDays") if k in p and k not in c]
+                for k in ("autoClose", "rules", "quietDays", "pastDays", "skipNow") if k in p and k not in c]
     p, c = prev.get("remind"), cfg.get("remind")
     if isinstance(p, dict) and isinstance(c, dict):
         out += [f"remind.{k} was in the previous file and is missing now (the phone keeps its stored value; write it out)"

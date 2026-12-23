@@ -39,7 +39,7 @@ class ScreensHomeCallsTest:ProtectedTextHostTestBase() {
     @After fun reset() { CallUi.applyTheme(app);CallsScreen.clock={ System.currentTimeMillis() };CallsScreen.readHook={} }
     private fun at(h:Int,m:Int)=CallUi.today().atTime(h,m).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
     private fun home(s:HomeScreen.Snapshot):MainActivity {
-        val a=launchMain(Screen.HOME);settle { tag(a,"home_today")!=null || tag(a,"retry_card")!=null };a.home.render(s);return a
+        val a=launchQuietHome();settle { tag(a,"home_today")!=null || tag(a,"retry_card")!=null };a.home.render(s);return a
     }
     private fun record(state:String,error:String?=null,createdMs:Long=0)=CallRecord("r","rec",at(9,0),60_000,null,null,"말",state,null,null,emptyList(),error,createdMs,null)
 

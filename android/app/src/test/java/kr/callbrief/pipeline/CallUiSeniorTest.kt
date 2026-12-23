@@ -32,7 +32,7 @@ class CallUiSeniorTest:ProtectedTextHostTestBase() {
     private val english=Regex("[A-Z]{3,}_[A-Z_]+|\\b(WAITING|FAILED|TRANSCRIBED|ANALYZED|null)\\b")
 
     private fun home(snapshot:HomeScreen.Snapshot):MainActivity {
-        val a=launchMain(Screen.HOME)
+        val a=launchQuietHome()
         settle(a) { a.window.decorView.findViewWithTag<View>("home_calls_button")!=null }
         a.home.render(snapshot);return a
     }
