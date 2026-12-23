@@ -6,14 +6,13 @@ import org.json.JSONObject
 /** v6.5 (design v6.1-v6.5, 바로 도는 일은 안 만들기): a job that ends the same day by passing it on, going or calling ("지금 갈게요",
  * "바로 보내 드릴게요") is no check item to keep. The analysis marks it (`nature` "now") and [sure] looks once more. Goes out
  * counting: such an item is made as before and only marked in the call's `applied`, and [AutoClose.replay] counts how many came
- * up again ([AutoClose.SKIP]). "on" leaves them out. */
+ * up again ([AutoClose.SKIP]). v6.8: they are never left out; the rule "now" of `tasks.rules` hides them the night after instead
+ * ([AutoHide]), so one that is spoken of again shows. An "on" stored by an earlier build reads as "count". */
 internal object NowJobs {
     /** Settings: `tasks.skipNow` of app/config.json. */
     const val SWITCH="tasksSkipNow"
-    const val OFF="off";const val COUNT="count";const val ON="on"
-    /** Why it was not made, in the call's `applied`. */
-    const val REASON="now"
-    private fun valid(v:Any?)=(v as? String)?.takeIf { it==OFF || it==COUNT || it==ON }
+    const val OFF="off";const val COUNT="count"
+    private fun valid(v:Any?)=(v as? String)?.takeIf { it==OFF || it==COUNT }
     /** Only an explicit allowed value changes what is stored. */
     fun apply(settings:SecureSettings,text:String?) {
         val want=valid(runCatching { JSONObject(text ?: return).optJSONObject("tasks")?.opt("skipNow") }.getOrNull()) ?: return

@@ -230,6 +230,15 @@ class AutoCloseTest {
         run(listOf(made,ev(at(20),op("update","i"))),item()).r("clock").apply { r("both").are("seen" to 1,"upd" to 1);r("two").are() }
         run(listOf(made,word,ev(at(20),op("update","i"))),item()).r("clock").apply { r("both").are();r("two").are("seen" to 1,"upd" to 1) }
     }
+    /** v6.8: whatever a call said of it, an item whose date is today or ahead stays. */
+    @Test fun nothingIsHiddenBeforeItsDateIsOver() {
+        val zone=ZoneId.of("Asia/Seoul");val today=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val made=ev(now-90*day,AutoClose.Op("create","i","철근 반입","",true,true));val done=ev(now-80*day,op("done_suggested","i"))
+        fun rule(e:List<AutoClose.Event>,due:LocalDate,title:String="철근 반입",status:String="needs_confirmation")=AutoClose.quiet(e,listOf(item(title=title,due=due.toString(),status=status)),emptyList(),now,AutoClose.PLANNED)["i"]
+        for(d in 0L..1L) { val due=today.plusDays(d)
+            assertNull("done $d",rule(listOf(made,done),due));assertNull("now $d",rule(listOf(made),due,status="open"));assertNull("guarded $d",rule(listOf(made,done),due,"철근 30톤 반입")) }
+        assertEquals("r1",rule(listOf(made,done),today.minusDays(1)));assertEquals("now",rule(listOf(made),today.minusDays(1),status="open"))
+    }
     /** What v6.8 turns on: none of the new rules holds unless it is asked for. */
     @Test fun theNewRulesHoldOnlyWhenAskedFor() {
         val e=listOf(ev(at(0),AutoClose.Op("create","i","철근 30톤 반입","",true,true)));val i=listOf(item(title="철근 30톤 반입",status="needs_confirmation"))
@@ -313,7 +322,7 @@ class AutoCloseTest {
     @Test fun theRulesComeOnlyFromAllowedValues() {
         fun s(mode:String?,rules:String?)=JSONObject().apply { mode?.let { put(AutoClose.SWITCH,it) };AutoHide.of("""{"tasks":${rules ?: "{}"}}""")?.let { put(AutoHide.RULES,it.toString()) } }
         val r=AutoHide.rules(s("on","""{"rules":["r1","r3"],"quietDays":14,"pastDays":3}"""));assertTrue(r.said);assertNull(r.quiet);assertEquals(3,r.past)
-        assertEquals(21,AutoHide.rules(s("on","""{"rules":["r2"]}""")).quiet);assertEquals(7,AutoHide.rules(s("on","""{"rules":["r3"],"pastDays":5}""")).past)
+        assertEquals(14,AutoHide.rules(s("on","""{"rules":["r2"]}""")).quiet);assertEquals(7,AutoHide.rules(s("on","""{"rules":["r3"],"pastDays":5}""")).past)
         for(m in listOf("off","count",null)) assertTrue(AutoHide.rules(s(m,"""{"rules":["r1"]}""")).none)
         assertTrue(AutoHide.rules(s("on",null)).none);assertTrue(AutoHide.rules(s("on","""{"rules":["r9"]}""")).none);assertNull(AutoHide.of("x"));assertNull(AutoHide.of("""{"tasks":{"rules":"r1"}}"""))
     }
