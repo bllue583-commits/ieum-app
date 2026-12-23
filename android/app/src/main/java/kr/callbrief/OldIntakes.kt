@@ -1,0 +1,81 @@
+package kr.callbrief
+
+import kr.co.callsummary.core.JsonCanonical
+import kr.co.callsummary.core.SqlCallRepository
+import kr.co.callsummary.core.android.AndroidSqlPort
+import kr.co.callsummary.core.android.JsonBridge
+import kr.co.ieum.discovery.DiscoveryTypes.Status
+
+/** Recordings given up: their intake was cut off, the board moved on, and they are older than
+ * [EncryptedRecordingStore.RESUME_MS], so [EncryptedRecordingStore] refuses them for good (INTAKE_REVISION_CONFLICT) while the
+ * discovery kept trying them.
+ *
+ * [TABLE] is the one record of it. The discovery's policy excludes a file named there ([keys], [NativeDiscoverySession]), so
+ * no change of settings, name or folder grant brings it back, and no new state goes into the queue (a build that does not
+ * know a state cannot read the queue at all). An intake already running when the row is written ends in the attach ([has]).
+ *
+ * The recording in the phone's folder is never touched. The sealed copy in the vault goes only on positive evidence:
+ * the open intake of a recording given up notes the file, no reference names it, and the discovery has seen the original in
+ * the folder since ([Status.HELD_EXCLUDED]; a file that left the folder is MISSING_ALIAS and keeps its copy). A file nobody
+ * noted is only counted ([Result.other]). */
+internal object OldIntakes {
+    const val TABLE="vault_given_up"
+    /** Sealed copies deleted in one run at most. */
+    const val DROP_A_RUN=30
+    /** More than this many at once is no backlog but a mistake: nothing is given up, the count is shown ([Result.fuse]). */
+    const val FUSE=200
+
+    /** One run. [givenUp]: all so far; [fresh]: in this run; [fuse]: how many were not given up because of [FUSE]; [dropped]
+     * and [failed]: sealed copies deleted and not deletable now; what is left of the loose files: [waiting] (noted by an intake
+     * given up), [open] (noted by another open intake), [other] (noted by none). */
+    data class Result(val givenUp:Int,val fresh:Int,val fuse:Int,val dropped:Int,val failed:Int,val waiting:Int,val open:Int,val other:Int)
+
+    /** The key of one file of one folder: a digest, so no name is kept. */
+    fun key(root:String,document:String):String=JsonCanonical.digest(SqlCallRepository.map("root",root,"document",document))
+    private fun exists(port:AndroidSqlPort,table:String=TABLE)=port.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",table).isNotEmpty()
+    fun keys(port:AndroidSqlPort):Set<String> =
+        if(!exists(port)) emptySet() else port.query("SELECT document_key FROM $TABLE").map { it["document_key"].toString() }.toSet()
+    fun has(port:kr.co.callsummary.core.SqlPort,recording:String):Boolean =
+        port.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",TABLE).isNotEmpty() &&
+            port.query("SELECT 1 FROM $TABLE WHERE recording_id=? LIMIT 1",recording).isNotEmpty()
+
+    /** An intake the vault's ledger still has open, with the folder and file it came from. */
+    class Open(val row:Map<String,Any?>,val metadata:Map<String,Any?>) {
+        val event=row["event_id"].toString();val recording=metadata["recording_id"].toString()
+        val file=row["ciphertext_sha256"]?.toString();val root=row["root"].toString();val document=row["document_id"].toString()
+        /** As [EncryptedRecordingStore] takes it: the filename time first, else the modified time; 0: not known. */
+        val recordedMs=DiscoveryCutoff.startedAtMs(metadata["display_name"]?.toString().orEmpty()) ?: (metadata["modified_at_ms"] as? Number)?.toLong() ?: 0L
+    }
+    fun open(port:AndroidSqlPort,owner:String):List<Open> = if(!exists(port,LedgerPrune.REQUESTS)) emptyList() else
+        port.query("""SELECT p.*,d.root,d.document_id FROM vault2_pending p JOIN ${LedgerPrune.REQUESTS} d ON d.operation_id=p.event_id AND d.owner_key=p.owner_key
+            WHERE p.owner_key=? AND p.completed=0 ORDER BY p.event_id""",owner).map { Open(it,JsonBridge.parseObject(it["metadata_json"].toString())) }
+
+    /** Records what is given up; ([Result.fresh], [Result.fuse]). [refused]: the attach would refuse this intake now, whatever
+     * is tried. The age is counted from the newest call stored when that is earlier than [now]: a phone clock that ran ahead
+     * gives nothing up. */
+    fun giveUp(port:AndroidSqlPort,owner:String,now:Long,refused:(Open)->Boolean):Pair<Int,Int> = port.transaction {
+        val newest=(port.query("SELECT MAX(filename_time_candidate_ms) AS m FROM local_files").single()["m"] as? Number)?.toLong() ?: return@transaction 0 to 0
+        val at=minOf(now,newest);val known=keys(port)
+        val due=open(port,owner).filter { o -> o.recordedMs>0 && at-o.recordedMs>EncryptedRecordingStore.RESUME_MS && key(o.root,o.document) !in known &&
+            port.query("SELECT 1 FROM recordings WHERE recording_id=?",o.recording).isEmpty() && refused(o) }.distinctBy { key(it.root,it.document) }
+        if(due.isEmpty()) return@transaction 0 to 0
+        if(due.size>FUSE) return@transaction 0 to due.size
+        port.execute("CREATE TABLE IF NOT EXISTS $TABLE(document_key TEXT PRIMARY KEY,recording_id TEXT NOT NULL,event_id TEXT NOT NULL,recorded_ms INTEGER NOT NULL,at_ms INTEGER NOT NULL)")
+        due.forEach { port.execute("INSERT INTO $TABLE VALUES(?,?,?,?,?)",key(it.root,it.document),it.recording,it.event,it.recordedMs,now) }
+        due.size to 0
+    }
+
+    /** The open intakes given up whose sealed copy may go now, by the queue of the selection in force ([scope]). */
+    fun droppable(port:AndroidSqlPort,owner:String,scope:String?):List<Open> = port.transaction {
+        if(scope==null || !exists(port)) return@transaction emptyList<Open>()
+        val given=port.query("SELECT recording_id FROM $TABLE").map { it["recording_id"].toString() }.toSet()
+        val seen=LedgerRetire.queue(port,setOf(LedgerRetire.ROWS)).rows.filter { it.scope==scope && it.row?.status==Status.HELD_EXCLUDED }
+            .associate { it.documentId to it.row!!.recordingId }
+        val named=refs(port)
+        open(port,owner).filter { it.recording in given && seen[it.document]==it.recording && it.file !in named }
+    }
+    fun refs(port:AndroidSqlPort):Set<String> = port.query("SELECT ciphertext_sha256 FROM vault2_refs").map { it["ciphertext_sha256"].toString() }.toSet()
+    /** Ends the intakes whose sealed copy is gone. */
+    fun end(port:AndroidSqlPort,owner:String,gone:List<Open>) { if(gone.isNotEmpty()) port.transaction {
+        gone.forEach { port.execute("DELETE FROM vault2_pending WHERE event_id=? AND owner_key=? AND completed=0",it.event,owner) };null } }
+}

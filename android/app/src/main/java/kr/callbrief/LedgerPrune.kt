@@ -29,6 +29,8 @@ import java.util.Base64
  *    force from before the retirement cutoff, every row, header and policy row of older selections, and the document rows
  *    no remaining row names ([LedgerRetire]).
  *
+ *  - the request of a recording given up ([OldIntakes]), once its open vault intake has ended and no queue row names it.
+ *
  * Everything else stays (the immutable receipts, the vault receipts and references, the queue rows with work left or after
  * the cutoff, their documents). One transaction; running it again changes nothing. Before the first run that
  * deletes anything the sealed file is copied once ([copyFile]; given up after [COPY_GIVE_UP_MS] of failures) and the copy is deleted [COPY_KEEP_MS] after (it still
@@ -226,7 +228,13 @@ internal object LedgerPrune {
             WHERE d.owner_key=? AND r.operation='OBSERVE' AND r.outcome='SAME_CONTENT' AND r.created_at_ms<=?
             AND NOT EXISTS(SELECT 1 FROM source_versions s WHERE s.observation_event_id=d.operation_id)
             ${if(PENDING in names) "AND NOT EXISTS(SELECT 1 FROM $PENDING p WHERE p.event_id=d.operation_id AND p.completed=0)" else ""}""",owner,cutoff)
-            .map { it["id"].toString() }.filter { it !in named.all }
+            .map { it["id"].toString() }.filter { it !in named.all }+
+            // The request of a recording given up, once its intake ended with its sealed copy ([OldIntakes]).
+            (if(REQUESTS !in names || PENDING !in names || OldIntakes.TABLE !in names) emptyList() else port.query("""SELECT d.operation_id AS id FROM $REQUESTS d
+                JOIN ${OldIntakes.TABLE} g ON g.event_id=d.operation_id
+                WHERE d.owner_key=? AND NOT EXISTS(SELECT 1 FROM $PENDING p WHERE p.event_id=d.operation_id)
+                AND NOT EXISTS(SELECT 1 FROM receipts r WHERE r.event_id=d.operation_id)""",owner)
+                .map { it["id"].toString() }.filter { it !in named.all })
         val pending=if(PENDING !in names) emptyList() else port.query("""SELECT p.event_id AS id FROM $PENDING p
             JOIN vault2_intake_receipts v ON v.event_id=p.event_id AND v.owner_key=p.owner_key AND v.request_digest=p.request_digest
             JOIN receipts r ON r.event_id=p.event_id AND r.recording_id=v.recording_id AND r.source_version=v.source_version

@@ -21,9 +21,13 @@ internal object DbStore {
     const val RETIRE="dbRetire"
     /** v5.8: {day, atMs, files, loose}: the sealed recordings in the vault after the daily prune, and those no reference names. */
     const val VAULT="vaultFiles"
-    fun vaultJson(files:Int,loose:Int,now:Long):JSONObject=JSONObject().put("day",Telemetry.day(now)).put("atMs",now).put("files",files).put("loose",loose)
+    fun vaultJson(files:Int,loose:Int,now:Long,old:kr.callbrief.OldIntakes.Result?=null):JSONObject=JSONObject().put("day",Telemetry.day(now)).put("atMs",now).put("files",files).put("loose",loose)
+        .also { o -> old?.let { o.put("givenUp",it.givenUp).put("givenUpNew",it.fresh).put("fuse",it.fuse).put("dropped",it.dropped).put("dropFailed",it.failed)
+            .put("looseGivenUp",it.waiting).put("looseOpen",it.open).put("looseOther",it.other) } }
+    /** The old recordings given up ([kr.callbrief.OldIntakes.Result]); null when that step did not run (a call, an error). */
+    private val VAULT_OLD=listOf("givenUp","givenUpNew","fuse","dropped","dropFailed","looseGivenUp","looseOpen","looseOther")
     fun vaultHeartbeat(stored:Any?):JSONObject? = jsonOf(stored)?.let { o -> JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
-        .put("atMs",num(o.opt("atMs"))).put("files",num(o.opt("files"))).put("loose",num(o.opt("loose"))) }
+        .put("atMs",num(o.opt("atMs"))).put("files",num(o.opt("files"))).put("loose",num(o.opt("loose"))).also { b -> VAULT_OLD.forEach { b.put(it,num(o.opt(it))) } } }
     /** The version code whose first prune ran (not skipped): the first run after an update is queued until it is this build's. */
     const val PRUNED_VERSION="dbPruneVersion"
     /** The light and the watchdog say "다 찼어요" while the last refusal is at most this old. */
@@ -63,7 +67,7 @@ internal object DbStore {
     private val RETIRE_NUMBERS=listOf("atMs","days","retireDays","keepDays","cutoffMs","storedCutoffMs","scopes","eligible","held","recent","noMeta",
         "docs","oldRoots","pins","versionReq3","chars","unreadable","copyWaitMs","charsAfterRetire","ms",
         // v5.7: why held and RETRY rows stay (LedgerRetire.count).
-        "heldNew","heldPending","retryNew","retryPending","retryVault","retryStale")
+        "heldNew","heldPending","retryNew","retryPending","retryVault","retryStale","retryOldestDays","retryNewestDays")
     /** A count put off (a call then): only this code, and only when that day has no count yet ([takesRetire]). */
     private val RETIRE_SKIPS=setOf(LedgerPrune.SKIP_IN_CALL)
     /** True when [next] goes in; false when it is a put-off count and [stored] is a real count of the same day (that stays). */
@@ -82,6 +86,7 @@ internal object DbStore {
                 (src.opt(key) as? Number)?.let { j.put(name,it.toLong()) } }
             return j }
         out.put("bySelection",nums("bySelection",listOf("current","old"))).put("byAge",nums("byAge",listOf("d30","d45","d60","d90"))).put("byStatus",nums("byStatus",null))
+            .put("retryAge",nums("retryAge",kr.callbrief.LedgerRetire.RETRY_AGES))
         // Codes as LedgerRetire.errCounts writes them; any other key is dropped here, not cleaned into one.
         fun errs(k:String):JSONObject { val j=JSONObject();val src=o.optJSONObject(k) ?: return j
             src.keys().asSequence().filter { it==kr.callbrief.LedgerRetire.OTHER || kr.callbrief.LedgerRetire.errCode(it) }.take(kr.callbrief.LedgerRetire.ERR_TOP+1)

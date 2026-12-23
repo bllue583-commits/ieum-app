@@ -232,6 +232,29 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
         }
         return deleted
     }
+    /** Whether this file of the folder was given up ([OldIntakes]): the discovery then leaves it alone. */
+    internal fun givenUpKeys():Set<String> = OldIntakes.keys(port)
+    /** Once a day ([kr.callbrief.pipeline.VaultPruneWork]): gives up the old recordings whose intake is refused for good, then
+     * deletes the sealed copies of those given up before (at most [OldIntakes.DROP_A_RUN]). The record is committed first and
+     * the database's transaction is over before the vault is locked. Cut off anywhere, the next run goes on from there. */
+    internal fun endOldIntakes(scope:String?,nowMs:Long=now()):OldIntakes.Result {
+        token.check()
+        val (fresh,fuse)=OldIntakes.giveUp(port,OWNER,nowMs) { encrypted.refused(it.row,it.metadata) }
+        var dropped=0;var failed=0;val gone=ArrayList<OldIntakes.Open>()
+        try {
+            for(o in OldIntakes.droppable(port,OWNER,scope).take(OldIntakes.DROP_A_RUN)) {
+                token.check()
+                val done=runCatching { o.file!=null && encrypted.dropGivenUp(o.recording,o.file) }
+                if(done.isFailure) { failed++;continue }
+                if(done.getOrThrow()) dropped++
+                gone+=o
+            }
+        } finally { OldIntakes.end(port,OWNER,gone) }
+        val given=OldIntakes.keys(port);val (mine,others)=OldIntakes.open(port,OWNER).partition { OldIntakes.key(it.root,it.document) in given }
+        val loose=encrypted.looseBlobs();val waiting=mine.mapNotNull { it.file }.toSet();val open=others.mapNotNull { it.file }.toSet()
+        return OldIntakes.Result(given.size,fresh,fuse,dropped,failed,loose.count { it in waiting },loose.count { it in open && it !in waiting },
+            loose.count { it !in waiting && it !in open })
+    }
     /** v5.8: heartbeat `vault` ([EncryptedRecordingStore.blobCounts]). */
     internal fun vaultCounts():Pair<Int,Int> = encrypted.blobCounts()
     /** v3.8 r18: the finished intake ledger lines nothing reads again, in one transaction ([LedgerPrune]); [busy] is a skip
