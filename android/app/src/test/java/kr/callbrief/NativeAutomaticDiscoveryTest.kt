@@ -514,21 +514,25 @@ class NativeAutomaticDiscoveryTest {
         }
     }
 
-    /** v6.0: a sealed file that fails again and again is replaced twice at most; after that the intake fails and no file is added. */
+    /** v6.0: a sealed file that fails again and again is replaced twice at most; after that the intake fails and no file is added.
+     * v6.1: a day later it may be sealed twice more. */
     @Test fun N46AnIntakeIsSealedAgainTwiceAtMost()=long {
         val src=Source().apply{put(modified=now-300_000)};val t=Time()
         cutAt("AFTER_REF_JOURNAL_BEFORE_ATTACH",src,t)
-        repeat(12) {
+        var wall=now
+        fun tries()=repeat(12) {
             // Every sealed file is broken before the next try, and the try is cut off right after its own sealing. One try only:
             // a cycle makes two, and the second would find the file just sealed whole.
             vaultFiles().forEach { it.writeBytes(ByteArray(0)) }
             GeneralLocalStore(context,{c->val root=c.noBackupFilesDir.toPath().resolve("audio-vault-v2")
-                GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)},{now},
+                GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)},{wall},
                 { p -> if(p=="AFTER_REF_JOURNAL_BEFORE_ATTACH") throw IllegalStateException("SYNTHETIC_STOP") })
                 .use{s->session(s,src,t).use{n->assertNotEquals("NO_READY_JOB",n.engine.processNext());assertNotEquals(Status.STORED,n.engine.rows().single().status)}}
             t.elapsed+=10
         }
-        assertEquals("the first file and two more",3,vaultFiles().size)
+        tries();assertEquals("the first file and two more",3,vaultFiles().size)
+        wall+=GeneralLocalStore.RESEAL_SPAN_MS-1;tries();assertEquals("not within the day",3,vaultFiles().size)
+        wall+=1;tries();assertEquals("two more the next day",5,vaultFiles().size)
     }
 
     /** A resumed intake (the board has moved, so it goes on by the rule of v5.7) during which the user excludes the call, the

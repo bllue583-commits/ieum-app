@@ -50,13 +50,16 @@ internal object AutoHide {
         }
         val s=settings.snapshot();val had=idsOf(s.opt(KEY));if(had.isEmpty()) return
         val left=allowed(had,rules(s))
-        if(left.size!=had.size) put(context,left,stored(s.opt(KEY)) ?: JSONObject())
+        // [had], not [ids]: with the switch already off [ids] may be empty, and the cards of what comes back would stay as they are.
+        if(left.size!=had.size) put(context,left,stored(s.opt(KEY)) ?: JSONObject(),had)
     }
     private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { it=="r1" && r.said || it=="r2" && r.quiet!=null || it=="r3" && r.past!=null }
 
     // ---- the set ------------------------------------------------------------------------------------------------------
     @Volatile private var held:Pair<Context,Map<String,String>>?=null
     private val lock=Any()
+    /** As a new process (tests). */
+    internal fun forget() { held=null }
     private fun idsOf(v:Any?):Map<String,String> = stored(v)?.optJSONObject("ids")?.let { o -> o.keys().asSequence().filter { ID.matches(it) }.associateWith { o.optString(it) }.filterValues { it in NAMES } }.orEmpty()
     /** The hidden items now, each with its rule. Read once per process; empty when it cannot be read (then tried again). */
     fun ids(context:Context):Map<String,String> {
@@ -68,9 +71,8 @@ internal object AutoHide {
         }
     }
     /** Stores [ids] over [old]'s other fields; the cards of every item that came or went are worked out again. */
-    private fun put(context:Context,ids:Map<String,String>,old:JSONObject,also:(JSONObject)->Unit={}) {
+    private fun put(context:Context,ids:Map<String,String>,old:JSONObject,before:Map<String,String> =ids(context),also:(JSONObject)->Unit={}) {
         val app=context.applicationContext ?: context
-        val before=ids(app)
         synchronized(lock) {
             val next=JSONObject(old.toString()).put("ids",JSONObject().apply { ids.forEach { (k,v) -> put(k,v) } })
             kr.callbrief.SecureSettings(app).update { it.put(KEY,next.toString());also(it) }

@@ -104,6 +104,40 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         assertEquals(1,AutoHide.heartbeat(settings.snapshot()).getJSONObject("back").getInt("talk1"))
         now+=day;night();assertEquals("and it stays",listOf(id),shown())
     }
+    /** v6.1: a member of staff speaks of the job, no company named: only the title tells it. The next nights leave it shown. */
+    @Test fun whatAnotherCallerBroughtBackStaysAfterTheNight() {
+        on();val id=quietItem();now+=day
+        val t=CallTranscript("rec9",1,"9".repeat(64),now,60_000,"010-9999-1111","자막",emptyList(),"m","b".repeat(64),true)
+        val a=JSONObject().put("summary","인사").put("keyPoints",JSONArray()).put("tasks",JSONArray().put(task("create","창호 도면 송부",due="2026-12-30")))
+        store { db -> db.insert(t);db.applyAnalysis(CallRecordStore.recordId(t),ClaudeCallAnalysis.parse(a)) }
+        assertEquals(listOf(id),shown())
+        sql { p -> p.execute("UPDATE workflow_items SET due_text='' WHERE id=?",id) }
+        repeat(2) { now+=day;night();assertEquals(listOf(id),shown()) }
+        now+=15*day;night();assertTrue("quiet again for as long",shown().isEmpty())
+    }
+    /** v6.1: a call from before the last one that spoke of the item, analysed late, does not take its date back. */
+    @Test fun anOlderCallDoesNotChangeTheDate() {
+        on();val id=quietItem()
+        sql { p -> p.execute("UPDATE workflow_items SET due_text='2026-12-30' WHERE id=?",id) }
+        val late=now;now=start-day
+        call("가나건재","인사",task("create","창호 도면 송부",due="2026-11-02"));now=late
+        assertEquals("2026-12-30",store { it.openItems() }.single().due)
+    }
+    @Test fun theTidyDoesNotJoinAShownItemIntoAHiddenOneAndMayMakeAnotherCompanysJob() {
+        on();val id=quietItem();now+=day
+        val b=call("다라설비","인사",task("create","벽지 고르기")).single().itemId
+        fun tidy(vararg ops:JSONObject)=store { it.applyTidy(JSONObject().put("tasks",JSONArray(ops.toList()))) }
+        fun create(company:String)=JSONObject().put("op","create").put("title","창호 도면 송부").put("company",company).put("basis","11/5")
+        assertEquals(0,tidy(JSONObject().put("op","merge").put("id",b).put("into",id)));assertEquals(listOf(b),shown())
+        assertEquals(0,tidy(create("가나건재")));assertEquals(1,tidy(create("다라설비")))
+        assertEquals(2,shown().size);assertEquals(setOf(id),AutoHide.ids(context).keys)
+    }
+    /** v6.1: switched off in a process that had not read the set yet: the cards are worked out again all the same. */
+    @Test fun switchingOffTouchesTheCards() {
+        on();quietItem();kr.callbrief.IeumApplication.shutdown();ContactCards.clearPending()
+        AutoHide.forget();switch("""{"tasks":{"autoClose":"count"}}""")
+        assertTrue(ContactCards.pendingKeys().isNotEmpty())
+    }
     @Test fun whatTheUserWroteOrTouchedIsNeverHiddenAndATidyItemIs() {
         on()
         val own=store { it.addUserItem("내가 적은 일") }!!

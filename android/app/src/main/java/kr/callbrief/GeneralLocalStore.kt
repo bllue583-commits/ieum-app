@@ -21,8 +21,9 @@ class GeneralLocalStore(private val context: Context,
 ) : AutoCloseable {
     data class VaultAccess(val vault: EncryptedAudioVault,val root: Path,val provision: EncryptedAudioVault.KeyProvisioner)
     companion object {
-        /** v6.0: a recording whose sealed file keeps failing is sealed again at most this often. */
+        /** v6.0: a recording whose sealed file keeps failing is sealed again at most this often within [RESEAL_SPAN_MS]. */
         const val RESEALS=2
+        const val RESEAL_SPAN_MS=24L*60*60*1000
         internal const val RESEAL_PREFS="ieum.vault.reseal"
         const val DATABASE="callbrief-local-v2.db"
         const val OWNER="local-device-v2"
@@ -77,10 +78,11 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
         } catch(error: Exception) { port.close();throw error }
     }
     /** v6.0: counts one more sealing of [recording] after a damaged file; false once it has had [RESEALS] ([recording] is an id
-     * made by the app). Kept outside the store: a count needs no whole-store write. */
+     * made by the app). v6.1: a day after the first of them they are forgotten, so two passing faults do not shut a call out for good. Kept outside the store: a count needs no whole-store write. */
     private fun reseal(context:Context,recording:String):Boolean {
-        val p=context.getSharedPreferences(RESEAL_PREFS,Context.MODE_PRIVATE);val n=p.getInt(recording,0)
-        return n<RESEALS && p.edit().putInt(recording,n+1).commit()
+        val p=context.getSharedPreferences(RESEAL_PREFS,Context.MODE_PRIVATE);val at=now()
+        val n=if(at-p.getLong("$recording.at",0L) in 0 until RESEAL_SPAN_MS) p.getInt(recording,0) else 0
+        return n<RESEALS && p.edit().putInt(recording,n+1).apply { if(n==0) putLong("$recording.at",at) }.commit()
     }
     /** Largest recording this store's database accepts (discovery holds bigger ones as HELD_UNSUPPORTED). */
     internal fun audioByteLimit():Long = runCatching { VaultSizeLimit.current(port) }.getOrDefault(VaultSizeLimit.OLD_BYTES)

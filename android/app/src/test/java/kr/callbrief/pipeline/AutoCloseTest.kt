@@ -65,6 +65,30 @@ class AutoCloseTest {
         val r=run(listOf(ev(at(0),op("create","i")),ev(at(3))),item(),t)
         r.r("r2.d14").are("quiet" to 1,"tidyMade" to 1);assertEquals(1,r.getInt("items"));assertEquals(2,r.getJSONObject("now").getInt("r2d21"))
     }
+    /** v:3: a call of someone else that names the item's company in a task is heard; what the making call said of other
+     * companies is not the item's. */
+    @Test fun aCallThatNamesTheCompanyInATaskIsHeard() {
+        fun staff(d:Int,text:String,vararg about:String)=AutoClose.Event(at(d),at(d)+60_000,setOf("k:s"),emptyList(),NameKey.bare(text),false,about.toSet())
+        val made=AutoClose.Event(at(0),at(0)+60_000,setOf("k:1"),listOf(op("create","i")),"",false,setOf(a,"c:b"));val done=ev(at(5),op("done_suggested","i"))
+        run(listOf(made,done,staff(8,"철근 반입",a)),item()).r("r1").are("seen" to 1,"talk2" to 1)
+        run(listOf(made,done,staff(8,"철근 반입","c:b")),item()).r("r1").are("quiet" to 1);run(listOf(made,done,staff(8,"철근 반입")),item()).r("r1").are("quiet" to 1)
+        val e=AutoClose.event(1,2,setOf("k:s"),"""{"analysis":{"summary":"인사","tasks":[{"op":"create","company":"가나건재"},{"op":"create","company":null},{"op":"create","company":"모름"}]}}""") { if(it=="가나건재") a else null }!!
+        assertEquals(setOf(a),e.about);assertEquals(setOf("k:s"),e.keys)
+    }
+    /** What holds now goes by the store's last call too; a "done" is not a mention there either. */
+    @Test fun theStoresLastCallKeepsAnItemThatNoAnalysisSpeaksOf() {
+        fun quiet(events:List<AutoClose.Event>,heard:Long?,said:Boolean=true,days:Int?=14,at:Long=at(20))=
+            AutoClose.quiet(events,listOf(AutoClose.Item("i","철근 반입","","","open",null,"a",null,heard)),emptyList(),at,AutoClose.Rules(said,days,null))["i"]
+        val made=ev(at(0),op("create","i"));val done=ev(at(5),op("done_suggested","i"))
+        assertEquals("r2",quiet(listOf(made),at(0)));assertNull(quiet(listOf(made),at(19)));assertEquals("r2",quiet(listOf(made),at(19),at=at(40)))
+        assertEquals("r1",quiet(listOf(made,done),at(5)));assertNull(quiet(listOf(made,done),at(19)))
+        assertEquals("the done is no mention for the quiet either","r2",quiet(listOf(made,done),at(5),said=false,at=at(15)))
+    }
+    @Test fun anItemOfNoOneIsHeld() {
+        val made=AutoClose.Event(at(0),at(0)+60_000,emptySet(),listOf(op("create","i")),"",false);val i=AutoClose.Item("i","철근 반입","","","open",null,null)
+        run(listOf(made),i).apply { r("r2.d14").are("held" to 1);assertEquals(0,getJSONObject("now").getInt("r2d21")) }
+        assertTrue(AutoClose.quiet(listOf(made),listOf(i),emptyList(),now,AutoClose.Rules(true,14,3)).isEmpty())
+    }
     @Test fun aTradeThatIsAlsoANameStaysInTheTitleAndWordsThatBeginAlikeAreOne() {
         val cuts=AutoClose.cuts(listOf("타일 반장","김민수"));assertFalse("타일" in cuts);assertTrue("김민수" in cuts && "감리" in cuts)
         assertEquals(listOf("타일","색상"),AutoClose.words("타일 색상 확인",cuts));assertEquals(listOf("견적"),AutoClose.words("견적서 견적 확인",cuts))
@@ -248,8 +272,8 @@ class AutoCloseTest {
         assertFalse(h.toString(),Regex("[가-힣]").containsMatchIn(h.toString()));assertTrue(h.isNull("err"));assertEquals("2026-12-24",h.getString("day"))
         assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now"),h.keys().asSequence().toSet())
         assertEquals(setOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade","cos"),h.r("r3.d14").keys().asSequence().toSet())
-        assertEquals("SLOW",AutoClose.heartbeat("""{"v":2,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
-        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":1,"day":"2026-12-24","ms":12,"items":3}"""))
+        assertEquals("SLOW",AutoClose.heartbeat("""{"v":3,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
+        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":2,"day":"2026-12-24","ms":12,"items":3}"""))
         assertNull(AutoClose.heartbeat(null));assertNull(AutoClose.heartbeat("x"))
     }
     @Test fun aStopEndsTheReplay() {
