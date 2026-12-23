@@ -14,8 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The check row of the check list and the company page (design G3, r8-5): the company badge, the title, the META line
- * ("김민수 님, 오늘 요청"), the AI's note, then [다 됐어요] at the end. Only an item a call made opens anything: the whole row and the
+/** The check row of the check list and the company page (design G3, r8-5; v7.0 without badges): the title, the META line
+ * ("확인 필요, 한빛철강 김민수 님, 오늘 요청"), the AI's note, then [다 됐어요] at the end. Only an item a call made opens anything: the whole row and the
  * person's name in the META line open that call. An item the user wrote or the morning tidy made shows no press at all. */
 internal object CheckRows {
     /** [personId]: the person of the call that made the item (v2.8): the name in the META line then opens the person page
@@ -24,44 +24,42 @@ internal object CheckRows {
             /** v3.9 r20-2: [틀렸어요] beside [다 됐어요]; never on an item the user wrote ([TaskActions.canBeWrong]). */ onWrong:((View)->Unit)?=null):LinearLayout {
         val open:(()->Unit)?=item.recordId?.let { id -> { a.openCall(id,item.callMs ?: item.createdMs) } }
         val openWho:(()->Unit)?=personId?.let { id -> { a.openPerson(id) } } ?: open
-        val outer=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;setPadding(CallUi.dp(a,16),CallUi.dp(a,14),CallUi.dp(a,16),CallUi.dp(a,14)) }
+        val outer=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;setPadding(CallUi.dp(a,16),CallUi.dp(a,16),CallUi.dp(a,16),CallUi.dp(a,if(onDone!=null) 12 else 16)) }
         if(open!=null) outer.apply { isClickable=true;isFocusable=true;background=CallUi.rowRipple();CallUi.onTap(this,action=open) }
         else outer.apply { isClickable=false;isFocusable=false;background=null }
-        // 1. The company badge, and the state ("확인 필요", "진행 중") beside it.
-        val pill=CallUi.stateWords(status).takeIf { it.isNotEmpty() }?.let { CallUi.pill(a,it,CallUi.ACCENT) }
-        // v3.3: "확인 필요" when a number or date may have been misheard (or the item was only loosely asked for).
-        val unsure=if(item.tentative) CallUi.unsureBadge(a) else null
-        if(!company.isNullOrBlank() || pill!=null || unsure!=null) outer.addView(LinearLayout(a).apply {
-            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;tag="task_badges"
-            if(!company.isNullOrBlank()) addView(CallUi.chip(a,company).apply { tag="task_company" },LinearLayout.LayoutParams(-2,-2).apply { marginEnd=CallUi.dp(a,8) })
-            unsure?.let { addView(it,LinearLayout.LayoutParams(-2,-2).apply { marginEnd=CallUi.dp(a,8) }) }
-            pill?.let { addView(it,LinearLayout.LayoutParams(-2,-2)) }
-        },LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=CallUi.dp(a,8) })
-        // 2. The title, without the "○○ 님께" the META line already says.
+        // 1. The title, without the "○○ 님께" the META line already says.
         val title=CallUi.shortTitle(item.title,item.counterpart)
         outer.addView(CallUi.text(a,title,CallUi.SUMMARY,true).apply { tag="task_title";setPadding(0,0,0,0) })
-        // 3. META: who asked and when. The name is a link to that call when a call made the item.
+        // 2. META: "확인 필요" first (v3.3: a number or date may have been misheard, or the item was only loosely asked for), the
+        // state ("진행 중"), the company, who asked and when. The name is a link to that call when a call made the item.
+        val state=CallUi.stateWords(status)
         // A name written with its number shows the name only; a bare number (no name known) stays a number.
         val person=item.counterpart?.takeIf { it.isNotBlank() }?.let { CallRecordStore.noNumber(it) ?: it }?.let(CallUi::who)
         // v6.3: with an agreed time still to come, it follows ("어제 요청, 내일 14:00").
         val asked=listOfNotNull(CallUi.requested(item.createdMs).takeIf { it.isNotEmpty() },DueTime.words(item.due,item.dueTime,CallUi.today()).takeIf { item.status!="needs_confirmation" }).joinToString(", ")
-        if(person!=null || asked.isNotEmpty()) {
-            val meta=CallUi.FitRow(a,flex=if(person!=null && asked.isNotEmpty()) 1 else 0,minFraction=0.3f,gapDp=0).apply { tag="task_meta" }
-            if(person!=null) meta.addView(CallUi.meta(a,if(asked.isNotEmpty()) "$person," else person,if(openWho!=null) CallUi.ACCENT else CallUi.SUBTLE,openWho!=null).apply {
-                tag=when { personId!=null -> "task_who_person";open!=null -> "task_who_link";else -> "task_who_name" };setPadding(0,0,CallUi.dp(a,4),0)
-                if(openWho!=null) { isClickable=true;isFocusable=true;background=CallUi.rowRipple();minHeight=CallUi.dp(a,40);gravity=Gravity.CENTER_VERTICAL
+        val named=!company.isNullOrBlank()
+        if(item.tentative || state.isNotEmpty() || named || person!=null || asked.isNotEmpty()) {
+            val link=person!=null && openWho!=null
+            val meta=CallUi.FlowRow(a).apply { tag="task_meta" }
+            if(item.tentative) meta.addView(CallUi.unsurePiece(a,state.isNotEmpty() || named || person!=null || asked.isNotEmpty()))
+            if(state.isNotEmpty()) meta.addView(CallUi.piece(a,if(named || person!=null || asked.isNotEmpty()) "$state," else state,"task_state",CallUi.INK,CallUi.Weight.SEMIBOLD))
+            if(company!=null && named) meta.addView(CallUi.piece(a,if(person==null && asked.isNotEmpty()) "$company," else company,"task_company"))
+            if(person!=null) meta.addView(CallUi.piece(a,if(asked.isNotEmpty()) "$person," else person,
+                when { personId!=null -> "task_who_person";open!=null -> "task_who_link";else -> "task_who_name" },
+                if(openWho!=null) CallUi.ACCENT else CallUi.SUBTLE,if(openWho!=null) CallUi.Weight.MEDIUM else CallUi.Weight.REGULAR).apply {
+                if(openWho!=null) { isClickable=true;isFocusable=true;background=CallUi.ripple(a,null,8);minHeight=CallUi.dp(a,40);gravity=Gravity.CENTER_VERTICAL
                     contentDescription=if(personId!=null) "$person 보기" else "$person 통화 보기";CallUi.onTap(this,action=openWho) }
-            },LinearLayout.LayoutParams(-2,-2))
-            if(asked.isNotEmpty()) meta.addView(CallUi.meta(a,asked,CallUi.SUBTLE).apply { tag="task_who";setPadding(0,0,0,0);gravity=Gravity.CENTER_VERTICAL
-                if(openWho!=null) minHeight=CallUi.dp(a,40) },LinearLayout.LayoutParams(-2,-2))
-            outer.addView(meta,LinearLayout.LayoutParams(-1,-2).apply { topMargin=CallUi.dp(a,if(openWho!=null) 0 else 6) })
+            })
+            if(asked.isNotEmpty()) meta.addView(CallUi.piece(a,asked,"task_who"))
+            // The name's 40dp of touch reaches over the title's last line and the room under it, so the line itself sits close.
+            outer.addView(meta,LinearLayout.LayoutParams(-1,-2).apply { topMargin=if(link) -CallUi.dp(a,6) else CallUi.dp(a,3);bottomMargin=if(link) -CallUi.dp(a,6) else 0 })
         }
-        // 4. The AI's note.
+        // 3. The AI's note.
         CallUi.aiNoteRow(a,item.aiNote)?.let { outer.addView(it) }
-        // 5. [다 됐어요] at the end of the row.
+        // 4. [다 됐어요] at the end of the row.
         onDone?.let { act -> outer.addView(CallUi.taskButtons(a,item.title,outer,act,onWrong?.takeIf { TaskActions.canBeWrong(item) }),
-            LinearLayout.LayoutParams(-2,-2).apply { gravity=Gravity.END;topMargin=CallUi.dp(a,10) }) }
-        outer.contentDescription=listOfNotNull(company,unsure?.let { CallUi.UNSURE },title,person,asked.takeIf { it.isNotEmpty() }).joinToString(", ")+(if(open!=null) ". 눌러서 통화 보기" else "")
+            LinearLayout.LayoutParams(-2,-2).apply { gravity=Gravity.END;topMargin=CallUi.dp(a,6) }) }
+        outer.contentDescription=listOfNotNull(company?.takeIf { it.isNotBlank() },CallUi.UNSURE.takeIf { item.tentative },state.takeIf { it.isNotEmpty() },title,person,asked.takeIf { it.isNotEmpty() }).joinToString(", ")+(if(open!=null) ". 눌러서 통화 보기" else "")
         return outer
     }
 }

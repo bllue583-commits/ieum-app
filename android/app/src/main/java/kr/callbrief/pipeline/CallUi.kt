@@ -43,11 +43,11 @@ import java.util.Locale
  * Sized for a reader in his 50s: reading text 18sp and up, asides (captions, badges) 16 and 15sp, touch targets 44dp and up,
  * plain Korean. Spacing is a grid of 8: screen sides 20, inside a sheet 16, a row 14 top and bottom, sections 24 apart, sheets 12 apart. */
 internal object CallUi {
-    // ---- type scale: screen title 30 Bold, big number 36 Bold, section 20 SemiBold, body 19, emphasis 19 SemiBold,
+    // ---- type scale (v7.0): screen title 26 Bold, big number 30 Bold, section 21 Bold, body 19, emphasis 19 SemiBold,
     // caption 16, badge 15 SemiBold. Lines: body 1.3, titles 1.15. -------------------------------------------------------
-    const val TITLE=30f
-    const val NUMBER=36f
-    const val HEADING=20f
+    const val TITLE=26f
+    const val NUMBER=30f
+    const val HEADING=21f
     const val BODY=19f
     const val SUMMARY=19f
     /** 16sp: the canvas labels of a chart and a span inside a line; on its own a TextView only through [meta]. */
@@ -64,9 +64,9 @@ internal object CallUi {
     // ---- colours: the light set and the night set; every colour is read from the current set when a view is built. ------
     private class Palette(val page:String,val card:String,val line:String,val ink:String,val subtle:String,val muted:String,val faint:String,
                           val accent:String,val accentSoft:String,val onAccent:String,val amber:String,val amberSoft:String,val amberRail:String,
-                          val ok:String,val mutedBar:String,val chip:String,val snack:String,val pageCaption:String)
-    private val LIGHT=Palette("#F2F4F6","#FFFFFF","#EEF0F2","#191F28","#6B7684","#6B7684","#B0B8C1","#3268F0","#EDF2FE","#FFFFFF","#B26B00","#FFF4E0","#F5A524","#0B8A5F","#D9E3FC","#F2F4F6","#2B323B","#5F6B78")
-    private val NIGHT=Palette("#111418","#1A1F26","#2A3038","#F2F4F6","#A4ADB8","#8B95A1","#4A525C","#6B93FF","#1F2B4A","#0B1020","#F2B84B","#33291A","#F2B84B","#3DD598","#2C3C66","#232A33","#2E3640","#A4ADB8")
+                          val ok:String,val mutedBar:String,val chip:String,val snack:String,val pageCaption:String,val cardEdge:String)
+    private val LIGHT=Palette("#F4F6F9","#FFFFFF","#E1E6ED","#141A24","#566072","#566072","#B0B8C1","#2B5FE3","#E9EFFE","#FFFFFF","#8A5200","#FAF0DC","#F5A524","#0B8A5F","#D9E3FC","#ECEFF4","#2B323B","#566072","#E6EAF0")
+    private val NIGHT=Palette("#0E1116","#1E2531","#2B323E","#F1F4F8","#A6B0BF","#8B95A1","#4A525C","#8FAEFF","#1F2B4B","#0B1020","#EDB95A","#35290F","#F2B84B","#3DD598","#2C3C66","#2A313D","#2E3640","#A6B0BF","#313A49")
     /** True while the phone is in night mode; set by [page] from the screen's configuration. */
     @Volatile var night=false
         private set
@@ -79,11 +79,13 @@ internal object CallUi {
     val LINE:Int get()=c(p.line)
     val INK:Int get()=c(p.ink)
     val SUBTLE:Int get()=c(p.subtle)
-    /** Quietest grey that is still text. In the light set it is the same as SUBTLE (#6B7684, 4.6:1 on white; review #29:
-     * the old #8B95A1 was 3.0:1); the night set keeps #8B95A1 (5.4:1 on the night sheet). */
+    /** Quietest grey that is still text. In the light set it is the same as SUBTLE (#566072, 6.3:1 on white; review #29:
+     * the old #8B95A1 was 3.0:1); the night set keeps #8B95A1 (5.1:1 on the night sheet). */
     val MUTED:Int get()=c(p.muted)
-    /** A caption straight on the grey page (not on a sheet): #5F6B78, 4.9:1 on #F2F4F6. */
+    /** A caption straight on the page (not on a sheet): #566072, 5.9:1 on #F4F6F9. */
     val PAGE_CAPTION:Int get()=c(p.pageCaption)
+    /** v7.0: the 1dp edge of a sheet, so a white sheet does not melt into the pale page. */
+    val CARD_EDGE:Int get()=c(p.cardEdge)
     /** Lines and inactive icons only, never text. */
     val FAINT:Int get()=c(p.faint)
     val ACCENT:Int get()=c(p.accent)
@@ -187,7 +189,7 @@ internal object CallUi {
         root.addView(strip,LinearLayout.LayoutParams(-1,0))
         val holder=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;tag="page_holder" }
         holder.addView(LinearLayout(a).apply { tag="page_band" })
-        val column=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(a,20),dp(a,8),dp(a,20),dp(a,24)) }
+        val column=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(a,20),dp(a,8),dp(a,20),dp(a,24));clipToPadding=false }
         holder.addView(column,LinearLayout.LayoutParams(-1,-2))
         val scroll=ScrollView(a).apply { setBackgroundColor(PAGE);isFillViewport=true;tag="page_scroll";clipToPadding=true;addView(holder) }
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -206,20 +208,71 @@ internal object CallUi {
     }
 
     /** Page header on the page itself: a back icon when needed, a small grey line above ([eyebrow]), a large title
-     * (with an optional round [trailing] button on its right), a grey line below. */
+     * (with an optional round [trailing] button on its right), a grey line below. [logo] (v7.0, home): the 이음 sign, drawn in
+     * the round, on the right of the two lines ([HeroRow]). */
     fun band(content:LinearLayout,title:String,subtitle:String?=null,back:(()->Unit)?=null,eyebrow:String?=null,
-             @Suppress("UNUSED_PARAMETER") overlap:Boolean=false,trailing:View?=null) {
+             @Suppress("UNUSED_PARAMETER") overlap:Boolean=false,trailing:View?=null,logo:Boolean=false) {
         val a=content.context as Activity
         val holder=content.parent as LinearLayout
         val band=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;tag="page_band";setPadding(dp(a,20),dp(a,if(back!=null) 4 else 24),dp(a,20),dp(a,8)) }
         if(back!=null) band.addView(iconButton(a,"back","뒤로",44,24,INK,null) { back() }.apply { tag="page_back" },LinearLayout.LayoutParams(dp(a,44),dp(a,44)).apply { marginStart=-dp(a,10);bottomMargin=dp(a,4) })
-        eyebrow?.let { band.addView(caption(a,it,PAGE_CAPTION).apply { setPadding(0,0,0,dp(a,2)) }) }
+        val small=eyebrow?.let { meta(a,it,PAGE_CAPTION).apply { tag="page_eyebrow";typeface=font(a,Weight.MEDIUM);setPadding(0,0,0,0) } }
+        val name=text(a,title,TITLE,true).apply { tag="page_title";letterSpacing=-0.03f;setPadding(0,0,0,0) }
+        if(logo) { band.clipChildren=false;band.clipToPadding=false;band.addView(HeroRow(a,small,name,LogoView(a)),LinearLayout.LayoutParams(-1,-2)) }
+        else {
+        small?.let { band.addView(it) }
         val head=LinearLayout(a).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
-        head.addView(text(a,title,TITLE,true).apply { tag="page_title";letterSpacing=-0.02f;setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
+        head.addView(name,LinearLayout.LayoutParams(0,-2,1f))
         if(trailing!=null) head.addView(trailing,LinearLayout.LayoutParams(trailing.layoutParams?.width ?: -2,trailing.layoutParams?.height ?: -2).apply { marginStart=dp(a,12) })
         band.addView(head)
+        }
         subtitle?.let { band.addView(caption(a,it,PAGE_CAPTION).apply { tag="page_subtitle";setPadding(0,dp(a,6),0,0) }) }
         holder.removeViewAt(0);holder.addView(band,0)
+    }
+
+    /** v7.0: the 이음 sign (the company's logo) as a still picture made from its 3D shape, one for the light page and one for the
+     * night page (drawable-nodpi, drawable-night-nodpi). The view's box is the sign itself; its soft shadow lies outside the box,
+     * so the parents must not clip. Decoration only: not read out. */
+    class LogoView(a:Context):View(a) {
+        private val art:Drawable?=runCatching { a.getDrawable(kr.callbrief.R.drawable.ieum_logo) }.getOrNull()
+        init { tag="page_logo";importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO }
+        override fun onDraw(c:Canvas) {
+            val d=art ?: return
+            val side=width*ART_SIDE;val x=-width*ART_LEFT;val y=-height*ART_TOP
+            d.setBounds(x.toInt(),y.toInt(),(x+side).toInt(),(y+side).toInt());d.draw(c)
+        }
+        private companion object { /** Where the sign's box sits in the square picture (measured from its opaque pixels). */
+            const val ART_SIDE=1.3483f;const val ART_LEFT=0.1404f;const val ART_TOP=0.1239f }
+    }
+    /** v7.0: the two lines of a page head with the logo on their right (62dp). When the title does not fit beside it on one line
+     * (large letters, a narrow phone), the logo gets smaller (44dp) and shares the small line only, and the title has the whole width. */
+    class HeroRow(a:Context,private val small:TextView?,private val title:TextView,private val logo:View):android.view.ViewGroup(a) {
+        /** True while the logo stands beside both lines (for tests). */
+        var beside=true
+            private set
+        private val gap=dp(a,12);private val big=dp(a,62);private val little=dp(a,44)
+        init { clipChildren=false;clipToPadding=false;small?.let { addView(it) };addView(title);addView(logo) }
+        override fun onMeasure(widthSpec:Int,heightSpec:Int) {
+            val w=if(MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED) dp(context,360) else MeasureSpec.getSize(widthSpec)
+            val free=MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED)
+            fun upTo(n:Int)=MeasureSpec.makeMeasureSpec(n.coerceAtLeast(0),MeasureSpec.AT_MOST)
+            title.measure(free,free);beside=title.measuredWidth+gap+big<=w
+            val side=if(beside) big else little
+            logo.measure(MeasureSpec.makeMeasureSpec(side,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(side,MeasureSpec.EXACTLY))
+            small?.measure(upTo(w-gap-side),free);title.measure(upTo(if(beside) w-gap-side else w),free)
+            val sh=small?.measuredHeight ?: 0
+            setMeasuredDimension(w,if(beside) maxOf(side,sh+title.measuredHeight) else maxOf(side,sh)+title.measuredHeight)
+        }
+        override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
+            val sh=small?.measuredHeight ?: 0;val side=logo.measuredWidth
+            val lines=if(beside) sh+title.measuredHeight else maxOf(side,sh)
+            val top=if(beside) (height-lines)/2 else (lines-sh)/2
+            small?.layout(0,top,small.measuredWidth,top+sh)
+            val ty=if(beside) top+sh else lines
+            title.layout(0,ty,title.measuredWidth,ty+title.measuredHeight)
+            val ly=if(beside) (height-side)/2 else 0
+            logo.layout(width-side,ly,width,ly+side)
+        }
     }
 
     private fun tabBar(a:Activity,current:Tab,onTab:(Tab)->Unit)=LinearLayout(a).apply {
@@ -249,11 +302,11 @@ internal object CallUi {
         }
     }
     /** How a bottom-bar tab shows whether it is the current one: by weight and a filled icon, not by a pale colour (review #29).
-     * On: ink, SemiBold, the icon filled; off: [MUTED] (4.6:1), Regular, the icon as a line. */
+     * On: ink, SemiBold, the icon filled and (v7.0) in the accent; off: [MUTED], Regular, the icon as a line. */
     fun tabLook(b:TextView,iconKind:String,on:Boolean) {
         val color=if(on) INK else MUTED
         b.setTextColor(color);b.typeface=font(b.context,if(on) Weight.SEMIBOLD else Weight.REGULAR)
-        b.setCompoundDrawablesWithIntrinsicBounds(null,icon(b.context,iconKind,color,26,filled=on),null,null)
+        b.setCompoundDrawablesWithIntrinsicBounds(null,icon(b.context,iconKind,if(on) ACCENT else color,26,filled=on),null,null)
     }
 
     /** Scroll position of the page now, to put back after a screen is built again (so a list does not jump to the top). */
@@ -281,14 +334,53 @@ internal object CallUi {
     fun meta(a:Context,value:String,color:Int=SUBTLE,bold:Boolean=false)=text(a,value,META,bold,color).apply { setTag(kr.callbrief.R.id.ui_min_sp,META) }
     /** A badge's words: 15sp SemiBold, marked so the size rule lets it be. */
     private fun badgeText(a:Context,value:String,color:Int)=text(a,value,BADGE,true,color).apply { setTag(kr.callbrief.R.id.ui_min_sp,BADGE) }
-    fun title(a:Context,value:String)=text(a,value,TITLE,true).apply { letterSpacing=-0.02f;setPadding(0,dp(a,8),0,dp(a,2)) }
-    fun heading(a:Context,value:String)=text(a,value,HEADING,true).apply { setPadding(dp(a,4),dp(a,24),0,dp(a,8)) }
-    /** Section heading with a text link on the right ("전체 보기 ›"). */
+    fun title(a:Context,value:String)=text(a,value,TITLE,true).apply { letterSpacing=-0.03f;setPadding(0,dp(a,8),0,dp(a,2)) }
+    fun heading(a:Context,value:String)=headingText(a,value).apply { setPadding(0,dp(a,24),0,dp(a,8)) }
+    /** The words of a section heading: 21sp Bold in ink (v7.0: size and room set a section apart, not a colour or a line). */
+    fun headingText(a:Context,value:String)=text(a,value,HEADING,true).apply { typeface=font(a,Weight.BOLD);letterSpacing=-0.02f }
+    /** Section heading: with an [action], [link] is a blue text link on the right ("전체 보기 ›"); without one it is a count,
+     * small and grey right beside the heading ("2개", v7.0). */
     fun section(a:Context,value:String,link:String?=null,action:(()->Unit)?=null)=LinearLayout(a).apply {
-        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(a,4),dp(a,24),0,dp(a,4))
-        addView(text(a,value,HEADING,true),LinearLayout.LayoutParams(0,-2,1f))
-        if(link!=null) addView(if(action!=null) linkButton(a,link,action) else caption(a,link,PAGE_CAPTION,true).apply { setPadding(0,0,dp(a,4),0) })
+        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(a,18),0,0);minimumHeight=dp(a,18+44)
+        val words=headingText(a,value)
+        if(link!=null && action==null) addView(FlowRow(a,8).apply { addView(words);addView(meta(a,link,PAGE_CAPTION).apply { typeface=font(a,Weight.MEDIUM);fontFeatureSettings="tnum" }) },LinearLayout.LayoutParams(0,-2,1f))
+        else addView(words,LinearLayout.LayoutParams(0,-2,1f))
+        if(link!=null && action!=null) addView(linkButton(a,link,action).apply { setPadding(dp(a,10),0,0,0) })
     }
+    /** v7.0: words that follow each other like one line and break only between the pieces ("확인 필요," "한빛철강" "김민수 님,"
+     * "어제 요청"), so a name or a day is never split while it fits a line; each piece keeps its own colour and press. */
+    class FlowRow(a:Context,gapDp:Int=4):android.view.ViewGroup(a) {
+        private val gap=dp(a,gapDp)
+        private fun shown()=(0 until childCount).map(::getChildAt).filter { it.visibility!=View.GONE }
+        /** The pieces of each line at a width of [w]. */
+        private fun lines(w:Int):List<List<View>> {
+            val out=ArrayList<ArrayList<View>>();var x=0
+            shown().forEach { v ->
+                if(out.isEmpty() || x+gap+v.measuredWidth>w) { out+=arrayListOf(v);x=v.measuredWidth } else { out.last()+=v;x+=gap+v.measuredWidth }
+            }
+            return out
+        }
+        override fun onMeasure(widthSpec:Int,heightSpec:Int) {
+            val w=if(MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED) Int.MAX_VALUE/4 else MeasureSpec.getSize(widthSpec)
+            val free=MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED)
+            shown().forEach { it.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.AT_MOST),free) }
+            val rows=lines(w)
+            val wide=rows.maxOfOrNull { r -> r.sumOf { it.measuredWidth }+gap*(r.size-1) } ?: 0
+            setMeasuredDimension(if(MeasureSpec.getMode(widthSpec)==MeasureSpec.EXACTLY) w else wide,rows.sumOf { r -> r.maxOf { it.measuredHeight } })
+        }
+        override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
+            var y=0
+            lines(width).forEach { row ->
+                val h=row.maxOf { it.measuredHeight };var x=0
+                row.forEach { v -> val top=y+(h-v.measuredHeight)/2;v.layout(x,top,x+v.measuredWidth,top+v.measuredHeight);x+=v.measuredWidth+gap }
+                y+=h
+            }
+        }
+    }
+    /** v7.0: one piece of a row's META line (16sp, no padding). */
+    fun piece(a:Context,value:String,tag:String,color:Int=SUBTLE,weight:Weight=Weight.REGULAR)=meta(a,value,color).apply { this.tag=tag;typeface=font(a,weight);setPadding(0,0,0,0) }
+    /** "확인 필요" as the first piece of a META line, in amber ([more]: other words follow). */
+    fun unsurePiece(a:Context,more:Boolean)=piece(a,if(more) "$UNSURE," else UNSURE,"task_unsure",AMBER,Weight.SEMIBOLD)
 
     // ---- sheets and buttons ---------------------------------------------------------------------------------------------
     internal fun sheet(a:Context,fill:Int,stroke:Int?=null,radius:Int=14)=GradientDrawable().apply {
@@ -324,9 +416,9 @@ internal object CallUi {
     }
     /** Cleans a screen text: no middle dot, no ellipsis. */
     fun clean(t:String)=t.replace(" · ",", ").replace("·",", ").replace("…","").replace("...","")
-    /** Text link button ("전체 보기 ›"), 48dp tall. */
+    /** Text link button ("전체 보기 ›"), 48dp tall; blue since v7.0 (blue words are the ones that can be pressed). */
     fun linkButton(a:Context,label:String,action:()->Unit)=Button(a).apply {
-        base(a,label,null,action);setTextColor(SUBTLE);textSize=17f;background=ripple(a,null,12);minHeight=dp(a,48);minimumHeight=dp(a,48);setPadding(dp(a,10),0,dp(a,8),0)
+        base(a,label,null,action);setTextColor(ACCENT);textSize=META;background=ripple(a,null,12);minHeight=dp(a,48);minimumHeight=dp(a,48);setPadding(dp(a,10),0,dp(a,8),0)
     }
     /** A round button with only an icon (44dp by default): dial, back, more. Always has a spoken [description]. */
     fun iconButton(a:Context,kind:String,description:String,sizeDp:Int=44,iconDp:Int=22,tint:Int=INK,fill:Int?=CHIP,action:()->Unit)=ImageView(a).apply {
@@ -353,14 +445,27 @@ internal object CallUi {
         return iconButton(a,"dial","$name 님께 전화 걸기",44,22,ACCENT,ACCENT_SOFT) { dial(a,n) }.apply { tag="dial_button" }
     }
     fun dial(a:Context,number:String) { runCatching { a.startActivity(Intent(Intent.ACTION_DIAL,android.net.Uri.fromParts("tel",number,null)).apply { if(a !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }) } }
-    /** A white sheet: rounded 20, no edge, no shadow. [rail] tints the sheet instead of drawing a stripe; [warn] is the amber
+    /** A white sheet: rounded 20, a hairline edge (v7.0), no shadow. [rail] tints the sheet instead of drawing a stripe; [warn] is the amber
      * tint (a call that could not be sorted out): there is no red in the app. */
     fun card(a:Context,warn:Boolean=false,rail:Int?=if(warn) AMBER else null)=LinearLayout(a).apply {
         orientation=LinearLayout.VERTICAL
-        background=sheet(a,when(rail) { null -> CARD;AMBER_RAIL,AMBER -> AMBER_SOFT;else -> ACCENT_SOFT },radius=20);clipToOutline=true
+        background=sheet(a,when(rail) { null -> CARD;AMBER_RAIL,AMBER -> AMBER_SOFT;else -> ACCENT_SOFT },if(rail==null) CARD_EDGE else null,20);clipToOutline=true
         val p=dp(a,16);setPadding(p,p,p,p)
         layoutParams=LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(a,6);bottomMargin=dp(a,6) }
     }
+    /** v7.0: the one sheet of a screen that floats (home's to-dos): a soft bluish shadow under it. */
+    fun lift(sheet:LinearLayout)=sheet.apply {
+        elevation=dp(context,8).toFloat()
+        if(android.os.Build.VERSION.SDK_INT>=28) { outlineSpotShadowColor=Color.rgb(27,43,77);outlineAmbientShadowColor=Color.rgb(27,43,77) }
+    }
+    /** v7.0: contents straight on the page, no sheet. [press]: 12dp wider on both sides, so a pressed row's ripple has room
+     * around its words (which still start at the page's side); the rows inside bring that 12dp as their own padding. */
+    fun flat(a:Context,press:Boolean=false)=LinearLayout(a).apply {
+        orientation=LinearLayout.VERTICAL
+        layoutParams=LinearLayout.LayoutParams(-1,-2).apply { if(press) { marginStart=-dp(a,12);marginEnd=-dp(a,12) } }
+    }
+    /** v7.0: rows on the page with a hairline between them ([flat] with press room). */
+    fun flatList(a:Context,rows:List<View>)=flat(a,press=true).apply { rows.forEach { r -> if(childCount>0) addView(hairline(a,12,12));addView(r) } }
     /** Small status word on a soft fill (e.g. "정리 중 1건"): 15sp SemiBold, corner 8. */
     fun pill(a:Context,value:String,color:Int)=badgeText(a,value,color).apply {
         val fill=when(color) { AMBER -> AMBER_SOFT;ACCENT -> ACCENT_SOFT;else -> CHIP }
@@ -374,7 +479,7 @@ internal object CallUi {
     fun gap(a:Context,h:Int=12)=View(a).apply { layoutParams=LinearLayout.LayoutParams(-1,dp(a,h)) }
     fun divider(a:Context)=View(a).apply { setBackgroundColor(LINE);layoutParams=LinearLayout.LayoutParams(-1,dp(a,1)).apply { topMargin=dp(a,12);bottomMargin=dp(a,12) } }
     /** A grey hairline inside a grouped list, inset by [inset] dp on the left. */
-    private fun hairline(a:Context,inset:Int)=View(a).apply { setBackgroundColor(LINE);layoutParams=LinearLayout.LayoutParams(-1,dp(a,1)).apply { marginStart=dp(a,inset);marginEnd=dp(a,16) } }
+    private fun hairline(a:Context,inset:Int,end:Int=16)=View(a).apply { setBackgroundColor(LINE);layoutParams=LinearLayout.LayoutParams(-1,dp(a,1)).apply { marginStart=dp(a,inset);marginEnd=dp(a,end) } }
 
     /** "오늘 요청", "어제 요청", "10월 28일 요청". */
     fun requested(ms:Long)=if(ms<=0) "" else when(val d=CallRecordStore.kstDay(ms)) {
@@ -412,7 +517,7 @@ internal object CallUi {
     }
 
     /** The one to-do row used on every screen, meant for the inside of a [list]: the title (what to do) across the whole row,
-     * below it a company badge with who and when it was asked for, and the [다 됐어요] button on the right of that line
+     * below it the company, who and when it was asked for (v7.0: words, no badge), and the [다 됐어요] button on the right of that line
      * (or under it, at the end, when the screen is narrow or the letters large); the AI's note at the bottom when there is one.
      * The whole row opens the call it came from when [onOpen] is given. Calm on purpose: no red, no countdown. */
     fun taskRow(a:Context,title:String,requestedMs:Long,company:String?,person:String?=null,status:String="",onDone:((View)->Unit)?=null,
@@ -422,19 +527,16 @@ internal object CallUi {
         if(onOpen!=null) outer.apply { isClickable=true;isFocusable=true;background=rowRipple();onTap(this,action=onOpen);contentDescription=null }
         outer.addView(text(a,title,SUMMARY,true).apply { tag="task_title";setPadding(0,0,0,0) })
         val who=listOfNotNull(person?.let { who(it) },requested(requestedMs).takeIf { it.isNotEmpty() }).joinToString(", ")
-        // Badge and words side by side while the words still get most of the line; else the words go under the badge.
-        val meta=if(company.isNullOrBlank() && who.isEmpty()) null else FitRow(a,flex=if(company.isNullOrBlank()) 0 else 1,minFraction=0.6f,gapDp=8).apply {
+        // v3.3: "확인 필요" (a number or date that may have been misheard) first, then the state, the company, who and when.
+        val state=stateWords(status)
+        val left=if(!unsure && state.isEmpty() && company.isNullOrBlank() && who.isEmpty()) null else FlowRow(a).apply {
             tag="task_meta"
-            if(!company.isNullOrBlank()) addView(chip(a,company).apply { tag="task_company" },LinearLayout.LayoutParams(-2,-2))
-            if(who.isNotEmpty()) addView(meta(a,who,SUBTLE).apply { tag="task_who";setPadding(0,0,0,0) },LinearLayout.LayoutParams(-2,-2))
+            if(unsure) addView(unsurePiece(a,state.isNotEmpty() || !company.isNullOrBlank() || who.isNotEmpty()))
+            if(state.isNotEmpty()) addView(piece(a,if(!company.isNullOrBlank() || who.isNotEmpty()) "$state," else state,"task_state",INK,Weight.SEMIBOLD))
+            if(!company.isNullOrBlank()) addView(piece(a,if(person==null && who.isNotEmpty()) "$company," else company,"task_company"))
+            if(who.isNotEmpty()) addView(piece(a,who,"task_who"))
         }
-        val state=stateWords(status).takeIf { it.isNotEmpty() }?.let { pill(a,it,ACCENT) }
-        // v3.3: "확인 필요" (a number or date that may have been misheard) beside the state, in words.
-        val pill=if(!unsure) state else LinearLayout(a).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;tag="task_badges"
-            addView(unsureBadge(a),LinearLayout.LayoutParams(-2,-2).apply { topMargin=dp(a,6);marginEnd=dp(a,8) })
-            state?.let { addView(it) } }
         val done=onDone?.let { taskButtons(a,title,outer,it,onWrong) }
-        val left=if(meta!=null && pill!=null) LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;addView(meta);addView(pill) } else meta ?: pill
         if(done!=null) {
             // The button stays on the badge line only while that line fits whole; otherwise it moves under it, at the end.
             val line=FitRow(a,flex=0,minFraction=1f,gapDp=12,endWhenStacked=true).apply { tag="task_line" }
@@ -453,9 +555,10 @@ internal object CallUi {
     fun taskButtons(a:Context,title:String,row:View,onDone:(View)->Unit,onWrong:((View)->Unit)?=null):View {
         val done=Button(a).apply {
             text="다 됐어요";isAllCaps=false;stateListAnimator=null;textSize=17f;typeface=font(a,Weight.SEMIBOLD);setTextColor(INK);tag="task_done"
-            maxLines=1;isSingleLine=true;background=ripple(a,sheet(a,CHIP,radius=14))
-            setCompoundDrawablesWithIntrinsicBounds(icon(a,"tick",SUBTLE,20),null,null,null);compoundDrawablePadding=dp(a,6)
-            minHeight=dp(a,48);minimumHeight=dp(a,48);minWidth=0;minimumWidth=0;setPadding(dp(a,12),0,dp(a,14),0)
+            // v7.0: a quiet 44dp pill inside the 48dp that can be pressed, the tick in blue.
+            maxLines=1;isSingleLine=true;background=android.graphics.drawable.InsetDrawable(ripple(a,sheet(a,CHIP,radius=22),22),0,dp(a,2),0,dp(a,2))
+            setCompoundDrawablesWithIntrinsicBounds(icon(a,"tick",ACCENT,20,2.4f),null,null,null);compoundDrawablePadding=dp(a,6)
+            minHeight=dp(a,48);minimumHeight=dp(a,48);minWidth=0;minimumWidth=0;setPadding(dp(a,14),0,dp(a,16),0)
             contentDescription="$title, 다 됐어요";onTap(this) { onDone(row) }
         }
         if(onWrong==null) return done
@@ -493,9 +596,8 @@ internal object CallUi {
         return caption(a,"AI 메모: "+firstSentence(t),SUBTLE).apply { tag="ai_note";setPadding(0,dp(a,6),0,0) }
     }
 
-    /** Rows grouped in one sheet (corner 16) with hairlines between them, inset by [inset] dp past the badge (iOS-style grouped list). */
+    /** Rows grouped in one sheet (corner 20) with hairlines between them, inset by [inset] dp past the badge (iOS-style grouped list). */
     fun list(a:Context,rows:List<View>,inset:Int=72)=card(a).apply {
-        background=sheet(a,CARD,radius=16)
         setPadding(0,0,0,0)
         addRows(a,this,rows,inset)
     }
@@ -504,10 +606,10 @@ internal object CallUi {
 
     /** Badge for a person (a circle) or a company (a rounded square): the first letter on a soft tint picked from the name. */
     fun avatar(a:Context,name:String,sizeDp:Int=44,company:Boolean=false)=TextView(a).apply {
-        val fgs=listOf("#3268F0","#0B8A5F","#B26B00","#7B4FD6","#8A5A2B")
+        val fgs=listOf("#2B5FE3","#0B8A5F","#8A5200","#7B4FD6","#8A5A2B")
         val night=night
         val clean=name.filter { it.isLetter() }
-        val fg=Color.parseColor(if(night) listOf("#6B93FF","#3DD598","#F2B84B","#A98BFF","#D9A66B")[(clean.hashCode() and 0x7fffffff)%fgs.size] else fgs[(clean.hashCode() and 0x7fffffff)%fgs.size])
+        val fg=Color.parseColor(if(night) listOf("#8FAEFF","#3DD598","#EDB95A","#A98BFF","#D9A66B")[(clean.hashCode() and 0x7fffffff)%fgs.size] else fgs[(clean.hashCode() and 0x7fffffff)%fgs.size])
         val bg=blend(fg,CARD,if(night) 0.22f else 0.10f)
         text=clean.firstOrNull()?.toString() ?: "";textSize=18f;setTextColor(fg);typeface=font(a,Weight.SEMIBOLD);gravity=Gravity.CENTER
         if(clean.isEmpty()) foreground=android.graphics.drawable.InsetDrawable(icon(a,if(company) "company" else "person",fg,22),dp(a,(sizeDp-22)/2)) // no letter to show
@@ -520,11 +622,13 @@ internal object CallUi {
     }
 
     /** One call (or company) inside a list sheet: badge, who and the time on top, one sentence below. The whole row is the button.
-     * [company] draws the badge as a rounded square, [avatarName] picks the badge letter when it is not the first word of [who]. */
-    fun memoRow(a:Context,time:String,who:String,memo:String,quiet:Boolean=false,company:Boolean=false,avatarName:String?=null,onOpen:()->Unit)=LinearLayout(a).apply {
-        orientation=LinearLayout.HORIZONTAL;isClickable=true;isFocusable=true;background=rowRipple()
-        gravity=Gravity.TOP;setPadding(dp(a,16),dp(a,14),dp(a,16),dp(a,14));minimumHeight=dp(a,72);contentDescription="$time $who, $memo. 눌러서 자세히 보기"
-        addView(avatar(a,avatarName ?: who.removePrefix("(주)").trim().split(' ').first(),44,company))
+     * [company] draws the badge as a rounded square, [avatarName] picks the badge letter when it is not the first word of [who].
+     * [plain] (v7.0, home): no badge (its letter only repeats the name beside it), for a [flatList]. */
+    fun memoRow(a:Context,time:String,who:String,memo:String,quiet:Boolean=false,company:Boolean=false,avatarName:String?=null,plain:Boolean=false,onOpen:()->Unit)=LinearLayout(a).apply {
+        orientation=LinearLayout.HORIZONTAL;isClickable=true;isFocusable=true;background=if(plain) ripple(a,null,12) else rowRipple()
+        val side=dp(a,if(plain) 12 else 16);val ends=dp(a,if(plain) 12 else 14)
+        gravity=Gravity.TOP;setPadding(side,ends,side,ends);minimumHeight=dp(a,if(plain) 64 else 72);contentDescription="$time $who, $memo. 눌러서 자세히 보기"
+        if(!plain) addView(avatar(a,avatarName ?: who.removePrefix("(주)").trim().split(' ').first(),44,company))
         val words=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
         // The time sits on the right of the name while the name fits on one line next to it; otherwise the name keeps the
         // whole line (a phone number or "업체 사람" is never broken) and the time goes under it as an aside.
@@ -532,7 +636,7 @@ internal object CallUi {
         head.addView(text(a,who,BODY,true).apply { tag="memo_who";setPadding(0,0,0,0) },LinearLayout.LayoutParams(-2,-2))
         if(time.isNotEmpty()) head.addView(meta(a,time,SUBTLE).apply { tag="memo_time";maxLines=1;setPadding(0,0,0,0) },LinearLayout.LayoutParams(-2,-2))
         words.addView(head)
-        words.addView(text(a,memo,BODY,color=if(quiet) MUTED else SUBTLE).apply { setPadding(0,dp(a,2),0,0) })
+        words.addView(text(a,memo,if(plain) ASIDE else BODY,color=when { quiet -> MUTED;plain -> INK;else -> SUBTLE }).apply { setPadding(0,dp(a,2),0,0) })
         addView(words,LinearLayout.LayoutParams(0,-2,1f))
         onTap(this,action=onOpen)
     }
@@ -764,7 +868,7 @@ internal object CallUi {
         head.addView(text(a,label,BODY).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
         head.addView(text(a,"${n}개",BODY,true).apply { setPadding(0,0,0,0);fontFeatureSettings="tnum" })
         addView(head)
-        addView(StackBar(a,listOf(n to ACCENT,(max-n).coerceAtLeast(0) to ACCENT_SOFT),split=false),LinearLayout.LayoutParams(-1,dp(a,10)).apply { topMargin=dp(a,8) })
+        addView(StackBar(a,listOf(n to SUBTLE,(max-n).coerceAtLeast(0) to CHIP),split=false),LinearLayout.LayoutParams(-1,dp(a,10)).apply { topMargin=dp(a,8) })
     }
     /** A traffic light for a status line: the [label] as a grey aside on top, then the [value] in SemiBold with a round dot
      * in front of it (green when [good], amber otherwise). The same shape at every width, so the lights of one sheet line up. */
