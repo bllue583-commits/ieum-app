@@ -62,6 +62,14 @@ class RemoteConfigTest:ProtectedTextHostTestBase() {
         val o=JSONObject(s().optString(AutoHide.RULES));assertEquals(14,o.getInt("quietDays"));assertEquals(3,o.getInt("pastDays"));assertTrue(o.toString().contains("r3"))
         read("""{"tasks":{"rules":[]}}""");assertFalse(s().optString(AutoHide.RULES).contains("r3"))
     }
+    @Test fun tasksSkipNow()=switch(NowJobs.SWITCH,"""{"tasks":{"skipNow":"on"}}""","on","""{"tasks":{"skipNow":"count"}}""","count")
+    @Test fun remind() {
+        assertEquals(Remind.COUNT,Remind.mode(s()));assertEquals(60,Remind.leadMin(s()))
+        read("""{"remind":{"mode":"on","leadMin":30}}""");assertEquals(Remind.ON,Remind.mode(s()));assertEquals(30,Remind.leadMin(s()))
+        read("""{"remind":{"mode":"off"}}""");assertEquals(Remind.OFF,Remind.mode(s()));assertEquals("the other part stays",30,Remind.leadMin(s()))
+        read("""{"remind":{"mode":"loud","leadMin":45}}""");assertEquals(Remind.OFF,Remind.mode(s()));assertEquals(30,Remind.leadMin(s()))
+        read("{}");assertEquals(Remind.OFF,Remind.mode(s()))
+    }
     @Test fun powerBudgetMin()=switch(PipelineSettingsKeys.POWER_BUDGET_MIN,"""{"power":{"budgetMin":40}}""",40,"""{"power":{"budgetMin":30}}""",30)
     @Test fun powerBudgetPct()=switch(PipelineSettingsKeys.POWER_BUDGET_PCT,"""{"power":{"budgetPct":10}}""",10,"""{"power":{"budgetPct":7}}""",7)
     @Test fun powerNightMin()=switch(PipelineSettingsKeys.POWER_NIGHT_MIN,"""{"power":{"nightMin":150}}""",150,"""{"power":{"nightMin":0}}""",0)

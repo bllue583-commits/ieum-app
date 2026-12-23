@@ -138,12 +138,28 @@ class ConfigCheckTest(unittest.TestCase):
         for bad in ({"rules": "r1"}, {"rules": ["r4"]}, {"rules": ["r1", "r1"]}, {"rules": [["r1"]]}, {"rules": None}, {"quietDays": 15}, {"quietDays": "14"}, {"pastDays": 5}, {"pastDays": True}):
             self.assertEqual(1, len(cc.problems({"tasks": bad})), bad)
         self.assertEqual(2, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "rules": ["r1"], "pastDays": 3}})))
+        for ok in ("off", "count", "on"):
+            self.assertEqual(cc.problems({"tasks": {"skipNow": ok}}), [], ok)
+        for bad in ("yes", True, None, 1):
+            self.assertEqual(1, len(cc.problems({"tasks": {"skipNow": bad}})), bad)
+        self.assertEqual(1, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "skipNow": "on"}})))
         main = os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline")
         src = open(os.path.join(main, "AutoClose.kt"), encoding="utf-8").read()
         for name, want in (("QUIET", cc.QUIET_DAYS), ("PAST", cc.PAST_DAYS)):
             self.assertEqual(tuple(int(x) for x in re.search(r"val %s=listOf\(([0-9,]+)\)" % name, src).group(1).split(",")), want)
         self.assertEqual(1, len(cc.dropped({}, {"tasks": {"autoClose": "off"}})))
         self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
+
+    def test_the_line_before_an_agreed_time(self):
+        for ok in ({"mode": "off"}, {"mode": "count"}, {"mode": "on", "leadMin": 30}, {"leadMin": 90}, {}):
+            self.assertEqual(cc.problems({"remind": ok}), [], ok)
+        for bad in ({"mode": "ON"}, {"mode": True}, {"mode": ["on"]}, {"leadMin": 45}, {"leadMin": "60"}, {"leadMin": True}, {"at": 1}):
+            self.assertEqual(1, len(cc.problems({"remind": bad})), bad)
+        self.assertTrue(cc.problems({"remind": "on"}))
+        self.assertEqual(1, len(cc.dropped({}, {"remind": {"mode": "on"}})))
+        self.assertEqual(1, len(cc.dropped({"remind": {"mode": "on"}}, {"remind": {"mode": "on", "leadMin": 30}})))
+        src = open(os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline", "Remind.kt"), encoding="utf-8").read()
+        self.assertEqual(tuple(int(x) for x in re.search(r"val LEADS=listOf\(([0-9,]+)\)", src).group(1).split(",")), cc.LEAD_MIN)
 
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: a push that loses the block fails the copy step.

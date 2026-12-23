@@ -258,6 +258,8 @@ internal class CallRecordAnalysisRunner(
                     .put("unlinked",privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED] ?: 0).toString()) } }
             if(consent) runCatching { warnIfStalled(db) } // from data on the phone, whatever failed above
             if(sent>0) runCatching { afterSend() }
+            // v6.4: an item made or moved, or hidden in the night: the next line before an agreed time is set again.
+            Remind.check(context,db,clock())
           }
         }
         // A whole pass went through: an error kept from an earlier one is over.

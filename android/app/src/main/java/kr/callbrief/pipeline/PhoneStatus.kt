@@ -98,7 +98,9 @@ internal object PhoneStatus {
         /** v6.2: `oldPartsGone` ([OldParts.gone]), yes or no; null: not looked at. */
         val oldPartsGone:Boolean?=null,
         /** v6.3: `dueTime` ([DueTime.heartbeat]). */
-        val dueTime:JSONObject?=null)
+        val dueTime:JSONObject?=null,
+        /** v6.4: `remind` ([Remind.heartbeat]). */
+        val remind:JSONObject?=null)
     /** v3.5: heartbeat `kakao{on,linked,sent,failed,lastSentMs,error}` and `report{day,source}`; numbers, dates and codes only. */
     data class V35(val kakaoLinked:Boolean=false,val kakaoSent:Long=0,val kakaoFailed:Long=0,val kakaoLastSentMs:Long?=null,
         val kakaoError:String?=null,val reportDay:String?=null,val reportSource:String?=null,
@@ -252,6 +254,7 @@ internal object PhoneStatus {
         o.put("autoClose",closing ?: JSONObject.NULL)
         o.put("oldPartsGone",v.oldPartsGone ?: JSONObject.NULL)
         o.put("dueTime",v.dueTime?.let(::counts) ?: JSONObject.NULL)
+        o.put("remind",v.remind ?: JSONObject.NULL)
     }
     private val DAY=Regex("""\d{4}-\d{2}-\d{2}""")
     private fun dayOrNull(v:String?)=v?.takeIf { DAY.matches(it) } ?: JSONObject.NULL
@@ -396,6 +399,7 @@ internal object PhoneStatus {
         // The switches of app/config.json, after the heartbeat went out or failed (RemoteConfig).
         store?.let { RemoteConfig.onHeartbeat(context.applicationContext,it) }
         runCatching { OldParts.clean(context.applicationContext) }
+        Remind.check(context,now=now)
     }
 
     private val SAFE_KEY=Regex("[A-Za-z][A-Za-z0-9_]{0,39}")
@@ -513,7 +517,7 @@ internal object PhoneStatus {
         } }.onFailure { Log.w(TAG,"stages not read: ${it.javaClass.simpleName}") }
         return V37(latency,window,coverage,Telemetry.coverageRecent(covDays),UseStats.heartbeat(UseStats.stored(s),now),
             jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY),runCatching { AutoHide.heartbeat(s) }.getOrNull(),runCatching { OldParts.gone(app,s) }.getOrNull(),
-            timed?.let { DueTime.heartbeat(s.opt(DueTime.KEY),it) })
+            timed?.let { DueTime.heartbeat(s.opt(DueTime.KEY),it) },runCatching { Remind.heartbeat(s) }.getOrNull())
     }
     /** The v3.4 keys r14-3 writes (read by name; absent until written). */
     internal fun v34(s:JSONObject):V34 = V34(s.optString(PipelineSettingsKeys.UPDATE_ERROR_CODE).takeIf { it.isNotBlank() },

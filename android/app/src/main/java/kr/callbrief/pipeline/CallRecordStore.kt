@@ -77,7 +77,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** [duplicate]: a create left out because the same item exists (counted in DUPLICATE_SKIPPED, not stored). */
     data class Applied(val op:String,val itemId:String,val title:String,val due:String?,val applied:Boolean,val note:String?=null,val duplicate:Boolean=false,
         /** Why it was not applied, when the store knows: "older" = a call earlier than the last one that changed the item (C5). */
-        val reason:String?=null)
+        val reason:String?=null,
+        /** v6.5: a job that ends the same day ([NowJobs]); with [reason] [NowJobs.REASON] it was left out. */ val now:Boolean=false)
     companion object {
         val KST:ZoneId=ZoneId.of("Asia/Seoul")
         const val TRANSCRIBED="TRANSCRIBED";const val ANALYZED="ANALYZED";const val FAILED="FAILED"
@@ -555,7 +556,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private fun map(r:Map<String,Any?>):CallRecord {
         val json=r.str("analysis_json")?.let { JSONObject(it) }
         val applied=json?.optJSONArray("applied")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map {
-            Applied(it.getString("op"),it.getString("itemId"),it.getString("title"),it.optString("due").ifEmpty { null },it.getBoolean("applied"),it.optString("note").ifEmpty { null },reason=it.optString("reason").ifEmpty { null }) } }.orEmpty()
+            Applied(it.getString("op"),it.getString("itemId"),it.getString("title"),it.optString("due").ifEmpty { null },it.getBoolean("applied"),it.optString("note").ifEmpty { null },reason=it.optString("reason").ifEmpty { null },now=it.optBoolean("now",false)) } }.orEmpty()
         return CallRecord(r.str("record_id")!!,r.str("recording_id")!!,r.long("started_ms"),r.long("duration_ms") ?: 0,r.str("counterpart"),r.str("counterpart_key"),
             r.str("transcript").orEmpty(),r.str("state")!!,r.str("summary"),json?.optJSONObject("analysis")?.let { ClaudeCallAnalysis.parse(it) },applied,
             r.str("error"),r.long("created_ms")!!,r.long("analyzed_ms"),r.str("linked_person"))
@@ -941,6 +942,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         // v3.3 (DESIGN_V4 3.1-3): items made now that a confusable number sets apart from one asked for shortly before.
         val confused=mutableMapOf<Int,String>()
         val hidden=AutoHide.ids(cardContext).keys
+        // v6.5: read only when the analysis marked one; settings that cannot be read leave everything as before.
+        val nowMode=if(a.tasks.none { it.now }) NowJobs.OFF else runCatching { NowJobs.mode(kr.callbrief.SecureSettings(cardContext).snapshot()) }.getOrDefault(NowJobs.OFF)
+        val skipNow=nowMode==NowJobs.ON;val markNow=nowMode!=NowJobs.OFF
         val applied=a.tasks.mapIndexed { index,t ->
             when(t.op) {
                 "create" -> {
@@ -951,7 +955,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     val found=if(hasRecording) duplicateOf(t.title,dupCompany,now,hiddenElsewhere(hidden,dupCompany)) else null
                     // v6.3: the open items of the same title it may be; another company's only when this company has none.
                     val twins=if(found==null || found.second || found.first in hidden) emptyList() else openTwins(t.title,hidden)
-                    val own=twins.filter { r -> val c=r.str("cid");c==null || dupCompany==null || c==dupCompany }
+                    val own=twins.filter { r -> val c=r.str("cid")
+                        // Neither says a company: the same number then, when both are known.
+                        if(c==null && dupCompany==null) ckey==null || r.str("ckey").let { it==null || it==ckey } else c==null || dupCompany==null || c==dupCompany }
                     val twin=own.ifEmpty { twins }.let { l -> l.firstOrNull { it.str("due_text")==t.due } ?: l.firstOrNull() }
                     // The same job on another day while the first is still ahead is a second one (a job that moved comes as an update).
                     val dup=if(twin!=null && found!!.first in twins.map { it.str("id") } && secondDay(t,twin,callMs)) null else found
@@ -963,7 +969,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update. Not
                     // for a title that is only near (it may be another job), another company's item, or one that is closed or the user's
                     // own; nor for a time without a date when two are open (which one it is for is not known).
-                    else if(dup!=null && twin!=null && own.isNotEmpty() && (t.due!=null || own.size==1) && (t.due!=null || t.dueTime!=null || t.timeDropped) && (twin.long("m") ?: 0)<callMs) {
+                    else if(dup!=null && twin!=null && own.isNotEmpty() && !secondDay(t,twin,callMs) && (t.due!=null || own.size==1) && (t.due!=null || t.dueTime!=null || t.timeDropped) && (twin.long("m") ?: 0)<callMs) {
                         val item=twin.str("id")!!
                         val theirs=twin.long("last_revision")==null || (twin.long("edits") ?: 0)>0 || twin.long("revision")!=twin.long("last_revision")
                         if(!theirs) {
@@ -975,7 +981,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         noted=true
                     }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
-                    else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) } else {
+                    else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) }
+                    else if(t.now && skipNow) Applied("create","",t.title,t.due,false,reason=NowJobs.REASON,now=true) else {
                         val item="wf_item_"+UUID.randomUUID().toString().replace("-","")
                         val itemCompany=taskCompany(t.company) ?: companyId
                         val memo=itemCompany?.let { confusableMemo(t.title,it,callMs) }
@@ -984,7 +991,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         port.execute("INSERT INTO workflow_items(id,recording_id,case_id,kind,title,edition,due_text,status,revision,source_key,evidence_quote,created_ms,tentative,last_call_ms,ai_note,due_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",item,recording,case,"TODO",t.title.take(240),"",t.due.orEmpty(),"open",1,null,t.quote,callMs,if(t.tentative || memo!=null) 1 else 0,callMs,memo,t.dueTime)
                         port.execute("INSERT INTO call_task_bindings VALUES(?,?,?,?)",item,id,1,now)
                         itemCompany?.let { port.execute("INSERT OR REPLACE INTO task_companies VALUES(?,?)",item,it) }
-                        Applied("create",item,t.title,t.due,true)
+                        Applied("create",item,t.title,t.due,true,now=t.now && markNow)
                     }
                 }
                 else -> {
@@ -1029,7 +1036,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(t.dueTime!=null || t.timeDropped) timed["given"]=(timed["given"] ?: 0)+1
             if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1 }
         val json=JSONObject().put("analysis",kept.toJson()).put("applied",JSONArray().apply { applied.forEach {
-            put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) } }) } })
+            put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) };if(it.now) put("now",true) }) } })
         port.execute("UPDATE call_records SET state='ANALYZED',summary=?,analysis_json=?,error=NULL,analyzed_ms=? WHERE record_id=?",a.summary,json.toString(),now,id)
         if(applied.any { it.applied } || noted) port.execute("UPDATE board_state SET revision=revision+1 WHERE owner_key=?",GeneralLocalStore.OWNER)
         applied
@@ -1042,7 +1049,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** [t] says another date or time than the item's [row] holds (or a time that is not sure). */
     private fun otherTime(t:ClaudeCallAnalysis.Task,row:Map<String,Any?>)=timeGone(t) || (t.dueTime!=null && t.dueTime!=row.str("due_time")) || (!t.due.isNullOrEmpty() && t.due!=row.str("due_text"))
     /** v6.3: the open items with the words of [title], but for the [hidden] ones, oldest first. */
-    private fun openTwins(title:String,hidden:Set<String>)=rows("""SELECT i.id,i.title,i.status,i.revision,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS m,b.last_revision,tc.company_id AS cid,
+    private fun openTwins(title:String,hidden:Set<String>)=rows("""SELECT i.id,i.title,i.status,i.revision,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS m,b.last_revision,tc.company_id AS cid,(SELECT c.counterpart_key FROM call_records c WHERE c.record_id=b.record_id) AS ckey,
         (SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id LEFT JOIN task_companies tc ON tc.item_id=i.id
         WHERE i.kind='TODO' AND i.status NOT IN ('done','merged','$WRONG') ORDER BY i.created_ms,i.id""").filter { it.str("id") !in hidden && NameKey.sameWords(title,it.str("title").orEmpty()) }
     /** [t] is for another day than [twin], whose own day is not over at the call and which nobody said is done. */
@@ -1090,6 +1097,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO' $tail""",*args)
         .map { OpenItem(it.str("id")!!,it.str("title")!!,it.str("due_text").orEmpty().trim(),it.str("status")!!,it.long("revision")!!,it.str("edition").orEmpty(),it.str("counterpart"),it.str("cname"),it.long("created_ms") ?: 0,it.str("ai_note"),it.long("tentative")==1L,
             it.str("recording_id"),it.str("call_id"),it.long("call_ms"),it.str("due_time")) }
+    /** v6.4: the open, shown items agreed for a time from [today] on ([Remind]). */
+    fun appointments(today:String):List<OpenItem> = openRows("AND i.due_time IS NOT NULL AND i.due_text>=? ORDER BY i.due_text,i.due_time LIMIT 100",today)
     /** v6.3: open items with an agreed time, a count for the heartbeat ([DueTime.heartbeat]). */
     fun timedOpen():Int = rows("SELECT COUNT(*) AS n FROM workflow_items WHERE status NOT IN ('done','merged','wrong') AND kind='TODO' AND due_time IS NOT NULL").firstOrNull()?.long("n")?.toInt() ?: 0
     /** The user's "완료했어요": marks one item done and records the edit so analysis never touches it again. */
@@ -2140,8 +2149,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     }
     private fun closeEvents(check:()->Unit):List<AutoClose.Event> {
         val events=ArrayList<AutoClose.Event>();var after=""
-        val seen=HashMap<String,String>() // name -> company key, "" for none: the same few names come in every call
-        val company={ n:String -> seen.getOrPut(n) { findCompany(n)?.let(AutoClose::companyKey).orEmpty() }.takeIf { it.isNotEmpty() } }
+        // As [findCompany] does, read at once: a query for each name could wait each time for a write of the whole store.
+        val byName=HashMap<String,String>()
+        rows("SELECT a.name_key,a.company_id AS id FROM company_aliases a JOIN companies c ON c.id=a.company_id").forEach { byName[it.str("name_key").orEmpty()]=it.str("id")!! }
+        rows("SELECT name_key,id FROM companies ORDER BY updated_ms").forEach { byName[it.str("name_key").orEmpty()]=it.str("id")!! }
+        val company={ n:String -> byName[companyKey(n)]?.let(AutoClose::companyKey) }
         while(true) {
             check()
             val page=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id>? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL AND c.analyzed_ms IS NOT NULL ORDER BY c.record_id LIMIT $AUTO_CLOSE_PAGE",after)
