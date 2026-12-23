@@ -1,5 +1,6 @@
 package kr.callbrief.pipeline.bench
 
+import kr.callbrief.pipeline.KoCer
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -318,7 +319,7 @@ internal object BenchAudio {
     }
 }
 
-/** r18-bench: the switch. The heartbeat reads app/config.json ([onHeartbeat]); with nothing there (the default) the bench and
+/** r18-bench: the switch. The heartbeat reads app/config.json ([onConfig]); with nothing there (the default) the bench and
  * the samples do nothing at all: no work is queued, no library is loaded, no model is fetched. */
 internal object Bench {
     const val CONFIG_KEY="benchConfig"
@@ -335,36 +336,12 @@ internal object Bench {
 
     fun cleanupModels(app:Context)=runCatching { BenchModels(File(app.noBackupFilesDir,BenchModels.DIR),PipelineModelOkHttp()) { 0L }.deleteAll() }
 
-    /** Called by the heartbeat ([kr.callbrief.pipeline.PhoneStatus.publish]) with the mailbox. Missing file (404) or unreadable
-     * content = off; a network error changes nothing this hour. Never throws. */
-    fun onHeartbeat(app:Context,store:kr.callbrief.pipeline.CallInboxStore,now:Long=System.currentTimeMillis(),
+    /** From [kr.callbrief.pipeline.RemoteConfig.onHeartbeat]: a missing file or unreadable content = off. Never throws. */
+    fun onConfig(app:Context,text:String?,now:Long=System.currentTimeMillis(),
                     samples:(Context,SamplesConfig,Long)->Unit={ a,c,t -> Samples.onHeartbeat(a,c,t) },
                     work:BenchScheduler=BenchScheduler.REAL) = runCatching {
-        val text=try { store.get(BenchConfigs.PATH) } catch(e:Exception) {
-            if(e.message=="INBOX_HTTP_404") null else return@runCatching }
         val (bench,sample)=BenchConfigs.parse(text)
         val settings=SecureSettings(app)
-        // v4.3 r24-3: the day's battery budget rides on the same read (a network error above keeps the last value).
-        runCatching { PowerConfig.apply(settings,text) }
-        // v5.2 (DESIGN_V8 13): the sealed store's write format (db.format) rides on it too.
-        runCatching { kr.callbrief.DbFormat.apply(settings,text) }
-        // v5.8: and its write line (db.limitMiB).
-        runCatching { kr.callbrief.DbLimit.apply(settings,text) }
-        // v5.6 (design v5.7 9-2 #7): the old-record retirement switches (db.retireDays, db.requestKeepDays) next to it.
-        runCatching { kr.callbrief.DbRetire.apply(settings,text) }
-        // v5.9: the count of the closing rules (tasks.autoClose: off, count or on).
-        runCatching { kr.callbrief.pipeline.AutoClose.apply(settings,text) }
-        // v6.0: and the rules that hide (tasks.rules, quietDays, pastDays).
-        runCatching { kr.callbrief.pipeline.AutoHide.apply(app,settings,text) }
-        // v4.4 r25 review: the web view's fragment cap rides on it too.
-        runCatching { KakaoConfig.apply(settings,text) }
-        // v4.5 r26-1: the site of the forecast (no phone location: the coordinates are written in the config).
-        runCatching { kr.callbrief.pipeline.report.SiteConfig.apply(settings,text) }
-        // 확인 요청 (DESIGN_V8 10, user 12/4): its switch rides on the same read, then its hourly sweep.
-        runCatching { kr.callbrief.pipeline.review.ReviewConfig.apply(settings,text) }
-        runCatching { kr.callbrief.pipeline.review.Review.onHeartbeat(app,store) }
-        // v5.5 K1-스위치: update.enforce, on only (a missing file or false never turns it off).
-        runCatching { kr.callbrief.pipeline.UpdateSig.onConfig(app,settings,text) }
         val snap=settings.snapshot()
         val (oldBench,oldSamples)=config(snap)
         val changed=oldBench!=bench || oldSamples!=sample
@@ -379,72 +356,11 @@ internal object Bench {
         samples(app,sample,now)
     }
 
-    private val SAFE_KEY=Regex("[A-Za-z][A-Za-z0-9_]{0,39}")
-    private val SAFE_CODE=Regex("[A-Za-z0-9_]{1,40}")
-    /** What may go up from the bench and the samples: numbers, yes/no, null and short codes ([A-Za-z0-9_], no 6-digit runs),
-     * under code-like keys, in nested objects and arrays. Any other string (a text, a name, a path) is dropped. */
-    fun safe(o:JSONObject):JSONObject {
-        fun ok(v:String)=SAFE_CODE.matches(v) && !Regex("\\d{6,}").containsMatchIn(v)
-        fun value(v:Any?):Any? = when(v) {
-            null,JSONObject.NULL -> JSONObject.NULL
-            is Number -> v.takeUnless { it is Double && !it.isFinite() }
-            is Boolean -> v
-            is String -> v.takeIf(::ok)
-            is JSONObject -> safe(v)
-            is org.json.JSONArray -> org.json.JSONArray().apply { for(k in 0 until v.length()) value(v.opt(k))?.let { put(it) } }
-            else -> null }
-        val out=JSONObject()
-        for(k in o.keys()) { if(!SAFE_KEY.matches(k)) continue;value(o.opt(k))?.let { out.put(k,it) } }
-        return out
-    }
-
     /** The heartbeat's `bench` block (null while it was never on). */
     fun heartbeat(s:JSONObject):JSONObject? = runCatching { BenchState.heartbeat(BenchState.parse(s.optString(BenchState.KEY)),config(s).first) }.getOrNull()
 }
 
-/** v4.3 r24-3 (DESIGN_V8 6-4): `power.budgetMin` (v4.6 r27-1: and `power.budgetPct`, 3..15; v5.0 r31-1: and `power.nightMin`, 0..180) of the mailbox's app/config.json, read with the bench's switch at every
- * heartbeat ([Bench.onHeartbeat]). A whole number 10..60 is kept in settings and put in force; no file, no `power` block or
- * a value out of range (5, 100, "40") means the default (the stored value goes). A network error never reaches here (the
- * last value stays). */
-internal object PowerConfig {
-    /** The budget [text] (the config file, null: none) asks for, null for the default. */
-    fun budgetOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("budgetMin") }.getOrNull()
-        ?.let { kr.callbrief.pipeline.TranscriptionPower.validBudget(it) }
-    /** v4.6 r27-1: the battery share (%) [text] asks for (`power.budgetPct`, 3..15), null for the default. */
-    fun budgetPctOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("budgetPct") }.getOrNull()
-        ?.let { kr.callbrief.pipeline.TranscriptionPower.validBudgetPct(it) }
-    /** v5.0 r31-1 (DESIGN_V8 11-2): the night's minutes [text] asks for (`power.nightMin`, 0..180, 0 = off), null for the default. */
-    fun nightMinOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("power")?.opt("nightMin") }.getOrNull()
-        ?.let { kr.callbrief.pipeline.TranscriptionPower.validNightMin(it) }
-    fun apply(settings:SecureSettings,text:String?) {
-        keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_BUDGET_MIN,budgetOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validBudget(it) }
-        keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_BUDGET_PCT,budgetPctOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validBudgetPct(it) }
-        keep(settings,kr.callbrief.pipeline.PipelineSettingsKeys.POWER_NIGHT_MIN,nightMinOf(text)) { kr.callbrief.pipeline.TranscriptionPower.validNightMin(it) }
-        kr.callbrief.pipeline.TranscriptionPower.load(settings.snapshot())
-    }
-    private fun keep(settings:SecureSettings,key:String,want:Int?,valid:(Any?)->Int?) {
-        val snap=settings.snapshot()
-        val stored=valid(snap.opt(key))
-        if(want!=stored || (want==null && snap.has(key))) settings.update { if(want==null) it.remove(key) else it.put(key,want) }
-    }
-}
-
-/** v4.4 r25 review: `kakao.webMax` of the mailbox's app/config.json, read like [PowerConfig]: a whole number 1000..6000 is kept
- * in settings ([kr.callbrief.pipeline.report.KakaoReport.WEB_MAX_KEY]); no file, no `kakao` block or a value out of range means
- * the default (the stored value goes). */
-internal object KakaoConfig {
-    fun webMaxOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("kakao")?.opt("webMax") }.getOrNull()
-        ?.let { kr.callbrief.pipeline.report.KakaoReport.validWebMax(it) }
-    fun apply(settings:SecureSettings,text:String?) {
-        val want=webMaxOf(text)
-        val key=kr.callbrief.pipeline.report.KakaoReport.WEB_MAX_KEY
-        val snap=settings.snapshot()
-        val stored=kr.callbrief.pipeline.report.KakaoReport.validWebMax(snap.opt(key))
-        if(want!=stored || (want==null && snap.has(key))) settings.update { if(want==null) it.remove(key) else it.put(key,want) }
-    }
-}
-
-/** Test seam for what [Bench.onHeartbeat] queues. */
+/** Test seam for what [Bench.onConfig] queues. */
 internal interface BenchScheduler {
     fun benchOn(app:Context)
     fun benchOff(app:Context)

@@ -253,7 +253,7 @@ class V54CodecTest:ProtectedTextHostTestBase() {
         assertEquals(1,h.getInt("inCall"));assertEquals(1,h.getInt("plugged"));assertEquals(1,h.getInt("transient"));assertEquals(1,h.getInt("software"))
         assertFalse(h.has("revived"))
         assertNull(CodecFails.heartbeat(JSONObject()) { 0 })
-        val safe=kr.callbrief.pipeline.bench.Bench.safe(h)
+        val safe=PhoneStatus.safe(h)
         assertEquals(h.toString(),safe.toString())
     }
 

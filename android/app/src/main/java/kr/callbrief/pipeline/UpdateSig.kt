@@ -156,7 +156,7 @@ internal object UpdateSig {
     }
     /** Pure: the config file asks for enforce. */
     fun wantsEnforce(text:String?):Boolean = runCatching { JSONObject(text ?: return false).optJSONObject("update")?.optBoolean("enforce",false)==true }.getOrDefault(false)
-    /** The hourly read of app/config.json ([kr.callbrief.pipeline.bench.Bench.onHeartbeat], [text] null = no file). Turns
+    /** The hourly read of app/config.json ([RemoteConfig.onHeartbeat], [text] null = no file). Turns
      * enforce on when asked and this build has read a good envelope; once on, it puts back whichever place is missing.
      * Never turns it off. */
     fun onConfig(c:Context,settings:SecureSettings,text:String?) {

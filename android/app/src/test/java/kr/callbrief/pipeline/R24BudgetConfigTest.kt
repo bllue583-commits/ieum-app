@@ -5,9 +5,6 @@ import kr.callbrief.ProtectedTextHostTestBase
 import kr.callbrief.SecureSettings
 import kr.callbrief.ShadowTextAtomicFile
 import kr.callbrief.ShadowTextKeys
-import kr.callbrief.pipeline.bench.Bench
-import kr.callbrief.pipeline.bench.BenchScheduler
-import kr.callbrief.pipeline.bench.PowerConfig
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -39,8 +36,7 @@ class R24BudgetConfigTest:ProtectedTextHostTestBase() {
         override fun get(path:String):String = answer()
         override fun delete(path:String,sha:String) {}
     }
-    private val sched=object:BenchScheduler { override fun benchOn(app:Context) {};override fun benchOff(app:Context) {} }
-    private fun heartbeat(answer:()->String) { Bench.onHeartbeat(context,Inbox(answer),base,samples={ _,_,_ -> },work=sched) }
+    private fun heartbeat(answer:()->String) { RemoteConfig.onHeartbeat(context,Inbox(answer),base) }
     private fun stored()=SecureSettings(context).snapshot().opt(PipelineSettingsKeys.POWER_BUDGET_MIN)
 
     @Test fun noConfigIsTwentyMinutes() {

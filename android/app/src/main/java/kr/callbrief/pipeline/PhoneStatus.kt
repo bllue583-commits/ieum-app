@@ -225,11 +225,11 @@ internal object PhoneStatus {
         putV37(o,i.v37)
         o.put("security",i.security ?: JSONObject.NULL)
         o.optJSONObject("update")?.put("certUnknown",i.certUnknown)
-        o.optJSONObject("update")?.put("sig",i.updateSig?.let { kr.callbrief.pipeline.bench.Bench.safe(it) } ?: JSONObject.NULL)
-        i.bench?.let { o.put("bench",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.samples?.let { o.put("samples",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.review?.let { o.put("review",kr.callbrief.pipeline.bench.Bench.safe(it)) }
-        i.vad?.let { o.put("vad",kr.callbrief.pipeline.bench.Bench.safe(it)) }
+        o.optJSONObject("update")?.put("sig",i.updateSig?.let { safe(it) } ?: JSONObject.NULL)
+        i.bench?.let { o.put("bench",safe(it)) }
+        i.samples?.let { o.put("samples",safe(it)) }
+        i.review?.let { o.put("review",safe(it)) }
+        i.vad?.let { o.put("vad",safe(it)) }
         o.put("feedback",TaskFeedback.heartbeat(i.feedback?.let { JSONObject().put(TaskFeedback.KEY,it) }))
         o.put("privacy",i.privacy ?: JSONObject.NULL)
         o.put("selfCheck",i.selfCheck ?: JSONObject.NULL)
@@ -397,8 +397,27 @@ internal object PhoneStatus {
             // Names and numbers: the private mailbox only (decided 11/4). Not in "문제 알리기" ([report]).
             CallLogReport.publish(context.applicationContext,store,input.appVersion,now)
         } catch(e:Exception) { Log.w(TAG,"heartbeat not sent: ${e.javaClass.simpleName}") }
-        // r18-bench (DESIGN_V7 4.4): the bench's switch, app/config.json (absent = off: one read, nothing else happens).
-        store?.let { kr.callbrief.pipeline.bench.Bench.onHeartbeat(context.applicationContext,it,now) }
+        // The switches of app/config.json, after the heartbeat went out or failed (RemoteConfig).
+        store?.let { RemoteConfig.onHeartbeat(context.applicationContext,it,now) }
+    }
+
+    private val SAFE_KEY=Regex("[A-Za-z][A-Za-z0-9_]{0,39}")
+    private val SAFE_CODE=Regex("[A-Za-z0-9_]{1,40}")
+    /** What may go up from a block made elsewhere: numbers, yes/no, null and short codes ([A-Za-z0-9_], no 6-digit runs),
+     * under code-like keys, in nested objects and arrays. Any other string (a text, a name, a path) is dropped. */
+    fun safe(o:JSONObject):JSONObject {
+        fun ok(v:String)=SAFE_CODE.matches(v) && !Regex("\\d{6,}").containsMatchIn(v)
+        fun value(v:Any?):Any? = when(v) {
+            null,JSONObject.NULL -> JSONObject.NULL
+            is Number -> v.takeUnless { it is Double && !it.isFinite() }
+            is Boolean -> v
+            is String -> v.takeIf(::ok)
+            is JSONObject -> safe(v)
+            is org.json.JSONArray -> org.json.JSONArray().apply { for(k in 0 until v.length()) value(v.opt(k))?.let { put(it) } }
+            else -> null }
+        val out=JSONObject()
+        for(k in o.keys()) { if(!SAFE_KEY.matches(k)) continue;value(o.opt(k))?.let { out.put(k,it) } }
+        return out
     }
 
     /** The expiry the mailbox replies carried in this process goes to settings, so the next heartbeat has it even after a restart. */

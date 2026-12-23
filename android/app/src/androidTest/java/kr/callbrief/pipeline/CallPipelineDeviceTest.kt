@@ -64,7 +64,7 @@ class CallPipelineDeviceTest {
      * the inline flag (?U) in KoCer threw when the object was first used on the phone (ExceptionInInitializerError, 11/14 — the
      * bench never finished a piece, twice) while every unit test passed. Same expectations as BenchTest.numbersNamesAndHallucinations. */
     @Test fun t0_benchTextMathOnThisAndroid() {
-        val k=kr.callbrief.pipeline.bench.KoCer
+        val k=KoCer
         val r=k.normalize("철근 삼십만 원, 레미콘 두 대. 대한철강 김민수");val h=k.normalize("철근 30만원 레미콘 3대 대한철강")
         assertEquals(1 to 2,k.numberHits(r,h))
         assertEquals(1 to 2,k.nameHits(r,h,listOf("대한철강","김민수","없는업체").map(k::normalize)))
@@ -75,7 +75,7 @@ class CallPipelineDeviceTest {
         assertTrue(bench.on);assertFalse(samples.on)
         val state=kr.callbrief.pipeline.bench.BenchState.fresh(7,1L)
         kr.callbrief.pipeline.bench.BenchState.setStage(state,"REFS");kr.callbrief.pipeline.bench.BenchState.setError(state,"ExceptionInInitializerError")
-        val hb=kr.callbrief.pipeline.bench.Bench.safe(kr.callbrief.pipeline.bench.BenchState.heartbeat(state,bench)!!)
+        val hb=PhoneStatus.safe(kr.callbrief.pipeline.bench.BenchState.heartbeat(state,bench)!!)
         assertEquals("REFS",hb.getString("stage"));assertEquals("ExceptionInInitializerError",hb.getString("err"))
         report("t0_bench",JSONObject().put("ok",true).put("numbers",r.count { it.isDigit() }))
     }

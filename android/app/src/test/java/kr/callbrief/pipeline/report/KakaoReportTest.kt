@@ -885,10 +885,10 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals(2000,KakaoReport.WEB_FRAGMENT_MAX);assertEquals(2000,KakaoReport.webMaxIn(null))
         assertEquals(3500,KakaoReport.webMaxIn(JSONObject().put(KakaoReport.WEB_MAX_KEY,3500)))
         for(bad in listOf<Any>(999,6001,"3500",3500.5,true)) assertEquals(2000,KakaoReport.webMaxIn(JSONObject().put(KakaoReport.WEB_MAX_KEY,bad)))
-        assertEquals(3000,kr.callbrief.pipeline.bench.KakaoConfig.webMaxOf("""{"kakao":{"webMax":3000}}"""))
-        assertNull(kr.callbrief.pipeline.bench.KakaoConfig.webMaxOf("""{"kakao":{"webMax":500}}"""));assertNull(kr.callbrief.pipeline.bench.KakaoConfig.webMaxOf(null))
+        assertEquals(3000,kr.callbrief.pipeline.KakaoConfig.webMaxOf("""{"kakao":{"webMax":3000}}"""))
+        assertNull(kr.callbrief.pipeline.KakaoConfig.webMaxOf("""{"kakao":{"webMax":500}}"""));assertNull(kr.callbrief.pipeline.KakaoConfig.webMaxOf(null))
         val st=SecureSettings(app)
-        kr.callbrief.pipeline.bench.KakaoConfig.apply(st,"""{"power":{"budgetMin":40},"kakao":{"webMax":4000}}""")
+        kr.callbrief.pipeline.KakaoConfig.apply(st,"""{"power":{"budgetMin":40},"kakao":{"webMax":4000}}""")
         assertEquals(4000,KakaoReport.webMaxIn(st.snapshot()))
         val beat=PhoneStatus.build(PhoneStatus.Input(1_000L,"v4.4",1070,0,null,5,6,"READY","","",12,v35=PhoneStatus.v35(st.snapshot()))).getJSONObject("kakao")
         assertEquals(4000,beat.getInt("webMax"))
@@ -896,7 +896,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         KakaoReport.webBase={ "https://example.github.io/ieum-app/report/" };listOn(ListSender())
         assertNull(KakaoReport.send(app,withBoard(tagged(8)),KakaoReport.SOURCE_ROUTINE))
         assertEquals(0L,settings().getLong(KakaoReport.LAST_WEB_CUT))
-        kr.callbrief.pipeline.bench.KakaoConfig.apply(st,"""{"power":{"budgetMin":40}}""")
+        kr.callbrief.pipeline.KakaoConfig.apply(st,"""{"power":{"budgetMin":40}}""")
         assertEquals("no block, the default",2000,KakaoReport.webMaxIn(st.snapshot()));assertFalse(st.snapshot().has(KakaoReport.WEB_MAX_KEY))
     }
 }

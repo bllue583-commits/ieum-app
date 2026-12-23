@@ -310,8 +310,8 @@ internal object Weather {
     }
 }
 
-/** v4.5 r26-1: `site{lat, lon, label}` of the mailbox's app/config.json, read with the bench's switch at every heartbeat like
- * [kr.callbrief.pipeline.bench.KakaoConfig]: a valid block ([Weather.validSite]) is kept in settings ([Weather.SITE_KEY]);
+/** v4.5 r26-1: `site{lat, lon, label}` of the mailbox's app/config.json, read at every heartbeat like
+ * [kr.callbrief.pipeline.KakaoConfig]: a valid block ([Weather.validSite]) is kept in settings ([Weather.SITE_KEY]);
  * no file, no block or a value out of range means Incheon ([Weather.DEFAULT_SITE]). */
 internal object SiteConfig {
     fun siteOf(text:String?):Weather.Site? = runCatching { JSONObject(text ?: return null).opt("site") }.getOrNull()?.let(Weather::validSite)
