@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 이음 mark: a round link (ㅇ) and a square link (ㅁ) chained through each other, the initials of 이/음 joined like
-     two links of a chain. Adaptive-icon foreground on the 108dp canvas; the mark sits inside the 66dp safe zone
-     (x 27..81, y 35..73) so no launcher mask clips it. Strokes 8dp, round ends; the gaps at the two crossings make the
-     over/under reading. Keep in step with ic_launcher_monochrome.xml and ic_stat_ieum.xml. -->
+<!-- The 이음 logo, traced from the sign on the office wall: 이 and 음 share one stem, so the two ㅇ are eyes and the round ㅁ
+     is a smile. One measure rules it: with a ring radius of 1, every stroke and every gap is .46. Adaptive-icon foreground
+     on the 108dp canvas, scale 9.2, inside the 66dp safe circle so no launcher mask clips it. Keep in step with
+     ic_launcher_monochrome.xml and ic_stat_ieum.xml. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M41.8,69 A15,15 0 0 1 31.46,43.32 A15,15 0 0 1 57,54" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" />
-    <path android:pathData="M62.56,39 L74.5,39 A6.5,6.5 0 0 1 81,45.5 L81,62.5 A6.5,6.5 0 0 1 74.5,69 L57.5,69 A6.5,6.5 0 0 1 51,62.5 L51,53.96" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M31.37,42.04 a7.08,7.08 0 1 1 14.17,0 a7.08,7.08 0 1 1 -14.17,0 Z" android:strokeColor="#FFFFFF" android:strokeWidth="4.23" android:strokeLineCap="butt" android:strokeLineJoin="miter" />
+    <path android:pathData="M62.46,42.04 a7.08,7.08 0 1 1 14.17,0 a7.08,7.08 0 1 1 -14.17,0 Z" android:strokeColor="#FFFFFF" android:strokeWidth="4.23" android:strokeLineCap="butt" android:strokeLineJoin="miter" />
+    <path android:pathData="M41.76,62.1 L76.63,62.1 L76.63,64.21 A11.32,11.32 0 0 1 54,64.21 L54,30.36" android:strokeColor="#FFFFFF" android:strokeWidth="4.23" android:strokeLineCap="butt" android:strokeLineJoin="miter" />
 </vector>

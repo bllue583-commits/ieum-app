@@ -318,10 +318,14 @@ class R28RepeatCallTest:ProtectedTextHostTestBase() {
         return v
     }
 
-    /** r28-4: the name row comes before today's line; at 2.0 times on 360dp the line takes its shortest form in one line. */
+    /** r28-4: the name row comes before today's line; at 2.0 times the line takes the longest form that fits one line. On 360dp
+     *  that is the short form since v6.5.1 (the bundled 한글 is about 6% narrower than the phone's); on a narrower card the
+     *  shortest one. */
     @Test fun largeLettersTakeTheShortestFormAndKeepTheNameRow() {
         val c=CallCardView.Content.of(card(twoTasks),wall).withRepeat("오늘 09:12 통화(3분), 정리 중이에요")
-        val v=cardView(c,2.0f)
+        val wide=cardView(c,2.0f).findViewWithTag<TextView>("card_repeat")
+        assertEquals("오늘 통화, 정리 중이에요",wide.text.toString());assertEquals(1,wide.lineCount);assertEquals(View.VISIBLE,wide.visibility)
+        val v=cardView(c,2.0f,widthPx=CallUi.dp(app,312))
         val t=v.findViewWithTag<TextView>("card_repeat")
         assertEquals("오늘 통화, 정리 중",t.text.toString());assertEquals(1,t.lineCount);assertEquals(View.VISIBLE,t.visibility)
         assertEquals(View.VISIBLE,v.findViewWithTag<View>("card_who").visibility)

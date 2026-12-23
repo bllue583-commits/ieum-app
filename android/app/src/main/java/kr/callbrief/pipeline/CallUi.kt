@@ -160,7 +160,8 @@ internal object CallUi {
         column.addView(c);return c
     }
 
-    /** Pretendard (SIL OFL), bundled: one typeface family everywhere, weight for hierarchy. */
+    /** Pretendard (SIL OFL), bundled: one typeface family everywhere, weight for hierarchy. The full family, not
+     *  "Pretendard Std": Std has no 한글, so every Korean letter fell back to the phone's own font (FontCoverageTest). */
     enum class Weight(val res:Int) { REGULAR(kr.callbrief.R.font.pretendard_regular),MEDIUM(kr.callbrief.R.font.pretendard_medium),
         SEMIBOLD(kr.callbrief.R.font.pretendard_semibold),BOLD(kr.callbrief.R.font.pretendard_bold) }
     private val faces=HashMap<Weight,Typeface>()
