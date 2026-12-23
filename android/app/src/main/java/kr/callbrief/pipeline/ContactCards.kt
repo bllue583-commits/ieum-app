@@ -55,7 +55,7 @@ internal data class ContactCard(
     /** [requestedMs]: when it was asked for (the "요청 날짜" the screens show). [tentative]: "확인 필요" (v3.3). v2: [dueMs] the due
      * date as KST midnight (null when the item's date is not a plain date); [checkReason] why it is "확인 필요" (null when it is not). */
     data class Task(val id:String,val title:String,val requestedMs:Long,val status:String,val aiNote:String?,val tentative:Boolean=false,
-                    val dueMs:Long?=null,val checkReason:String?=null)
+                    val dueMs:Long?=null,val checkReason:String?=null,/** v6.3: "HH:MM" of [dueMs]. */ val dueTime:String?=null)
     data class IssueLine(val title:String,val status:String)
     /** [dir]: "in" or "out". */
     data class Text(val atMs:Long,val dir:String,val first:String)
@@ -66,7 +66,7 @@ internal data class ContactCard(
         .put("lastCallMs",lastCallMs ?: JSONObject.NULL).put("lastDirection",lastDirection ?: JSONObject.NULL)
         .put("recent",JSONArray().apply { recent.forEach { put(JSONObject().put("atMs",it.atMs).put("kind",it.kind).put("summaryFirst",it.summaryFirst).apply { if(it.unsure) put("unsure",true) }) } })
         .put("openTasks",JSONArray().apply { openTasks.forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("requestedMs",it.requestedMs).put("status",it.status).put("aiNote",it.aiNote ?: JSONObject.NULL)
-            .put("dueMs",it.dueMs ?: JSONObject.NULL).put("checkReason",it.checkReason ?: JSONObject.NULL).apply { if(it.tentative) put("tentative",true) }) } })
+            .put("dueMs",it.dueMs ?: JSONObject.NULL).put("checkReason",it.checkReason ?: JSONObject.NULL).apply { if(it.tentative) put("tentative",true);it.dueTime?.let { t -> put("dueTime",t) } }) } })
         .put("issues",JSONArray().apply { issues.forEach { put(JSONObject().put("title",it.title).put("status",it.status)) } })
         .put("texts",JSONArray().apply { texts.forEach { put(JSONObject().put("atMs",it.atMs).put("dir",it.dir).put("first",it.first)) } })
         .put("updatedMs",updatedMs)
@@ -88,7 +88,7 @@ internal data class ContactCard(
             o.long("lastCallMs"),o.text("lastDirection"),
             o.list("recent") { Recent(it.optLong("atMs"),it.optString("kind"),it.optString("summaryFirst"),it.optBoolean("unsure",false)) },
             o.list("openTasks") { Task(it.optString("id"),it.optString("title"),it.optLong("requestedMs"),it.optString("status"),it.text("aiNote"),it.optBoolean("tentative",false),
-                it.long("dueMs"),it.text("checkReason")) },
+                it.long("dueMs"),it.text("checkReason"),it.text("dueTime")) },
             o.list("issues") { IssueLine(it.optString("title"),it.optString("status")) },
             o.list("texts") { Text(it.optLong("atMs"),it.optString("dir"),it.optString("first")) },
             o.optLong("updatedMs"),
@@ -408,7 +408,7 @@ internal object ContactCards {
             recordLast!=null -> recordLast.long("at") to when(recordLast.str("direction")) { "받은 전화" -> "in";"건 전화" -> "out";else -> null }
             else -> null to null
         }
-        val tasks=store.cardRows("""SELECT i.id,i.title,i.status,i.created_ms,i.ai_note,i.tentative,i.due_text,
+        val tasks=store.cardRows("""SELECT i.id,i.title,i.status,i.created_ms,i.ai_note,i.tentative,i.due_text,i.due_time,
             CASE WHEN i.id IN (SELECT b.item_id FROM call_task_bindings b JOIN call_records c ON c.record_id=b.record_id WHERE $mine) THEN 0 ELSE 1 END AS far
             FROM workflow_items i WHERE i.kind='TODO' AND i.status NOT IN ('done','merged','wrong')${store.shown()} AND (
               i.id IN (SELECT b.item_id FROM call_task_bindings b JOIN call_records c ON c.record_id=b.record_id WHERE $mine)
@@ -416,7 +416,7 @@ internal object ContactCards {
             ORDER BY far,i.created_ms DESC LIMIT $TASKS""",*(mineArgs+mineArgs+listOf(companyId ?: "")).toTypedArray())
             .map { val tentative=it.long("tentative")==1L
                 ContactCard.Task(it.str("id")!!,PrivacyRules.removePhoneTokens(it.str("title").orEmpty()).trim(),it.long("created_ms") ?: 0,it.str("status").orEmpty(),it.str("ai_note"),tentative,
-                    dueMs(it.str("due_text")),checkReason(tentative,it.str("ai_note"))) }
+                    dueMs(it.str("due_text")),checkReason(tentative,it.str("ai_note")),it.str("due_time")) }
         val issues=company?.let { c -> store.issues(c.name).take(ISSUES).map { ContactCard.IssueLine(it.title,it.status) } }.orEmpty()
         val texts=store.cardRows("""SELECT COALESCE(c.started_ms,c.created_ms) AS at,c.recording_id,c.summary,c.transcript,c.analysis_json FROM call_records c
             WHERE c.counterpart_key IN $inV AND (c.recording_id LIKE 'sms:%' OR c.recording_id LIKE 'mail:%') ORDER BY at DESC LIMIT 8""",*v.toTypedArray())

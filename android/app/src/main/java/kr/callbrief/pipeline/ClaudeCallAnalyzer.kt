@@ -64,12 +64,14 @@ internal data class ClaudeCallRequest(
      * each only when stored: [owner] "me", "them" or "unknown", [person] that call's counterpart by the name the screens show
      * (not the ledger id), [quote] the evidence text (masked and cut to [QUOTE_HEAD] when sent). */
     data class OpenTask(val id:String,val title:String,val due:String,val status:String,val company:String?=null,val asked:String?=null,
-        val owner:String?=null,val person:String?=null,val quote:String?=null)
+        val owner:String?=null,val person:String?=null,val quote:String?=null,/** v6.3: "HH:MM". */ val dueTime:String?=null)
     data class PersonCard(val name:String,val role:String?,val staff:Boolean,val company:String?)
     data class CompanyCard(val name:String,val trade:String?,val memo:String)
     data class PastCall(val date:String,val who:String?,val summary:String)
     /** Every task id the model may refer to. */
     val knownTaskIds:Set<String> get()=openTasks.map { it.id }.toSet()
+    /** v6.3: the day and the minute of the call, when both are known. */
+    val callAt:java.time.LocalDateTime? get()=listOfNotNull(callLog?.startTime,callTimeKst).firstNotNullOfOrNull { runCatching { java.time.LocalDateTime.parse(it.trim().take(16).replace(' ','T')) }.getOrNull() }
     /** The day the calendar starts from: the call log's real start, else the stored time ("2026-11-04 10:00 (수)"). */
     val callDay:java.time.LocalDate? get()=listOfNotNull(callLog?.startTime,callTimeKst).firstNotNullOfOrNull { runCatching { java.time.LocalDate.parse(it.trim().take(10)) }.getOrNull() }
 }
@@ -98,7 +100,10 @@ internal data class ClaudeCallAnalysis(
     /** [guard]: why the number guard marked it tentative ([NumberGuard.REASONS]), empty when it did not. [corrected]: the
      * answer's "corrected" mark of this item as JSON text (rules v7), kept only. */
     data class Task(val op:String,val taskId:String?,val title:String,val due:String?,val quote:String,val company:String?=null,val owner:String="unknown",val quoteFuzzy:Boolean=false,val tentative:Boolean=false,
-                    val guard:List<String> =emptyList(),val corrected:String?=null)
+                    val guard:List<String> =emptyList(),val corrected:String?=null,
+                    /** v6.3: the agreed time "HH:MM" ([DueTime]). [timeDropped]: the answer gave one the quote does not say. */
+                    val dueTime:String?=null,val timeDropped:Boolean=false,val timeNone:Boolean=false,
+                    /** v6.5: ends the same day by itself ([NowJobs]). */ val now:Boolean=false)
     data class Counterpart(val personName:String?,val companyName:String?,val role:String?,val isStaff:Boolean)
     fun toJson():JSONObject=JSONObject().put("summary",summary).put("keyPoints",JSONArray(keyPoints))
         .put("counterpartName",counterpartName ?: JSONObject.NULL).put("counterpartCompany",counterpartCompany ?: JSONObject.NULL)
@@ -106,8 +111,8 @@ internal data class ClaudeCallAnalysis(
         .put("siteMemo",siteMemo ?: JSONObject.NULL).put("companyMemo",companyMemo ?: JSONObject.NULL).put("companyTrade",companyTrade ?: JSONObject.NULL)
         .put("business",business).apply { corrected?.let { put("corrected",rawJson(it)) } }
         .put("promises",JSONArray().apply { promises.forEach { put(JSONObject().put("text",it.text).put("due",it.due ?: JSONObject.NULL).put("owner",it.owner).put("quote",it.quote).put("quoteFuzzy",it.quoteFuzzy)) } })
-        .put("tasks",JSONArray().apply { tasks.forEach { put(JSONObject().put("op",it.op).put("taskId",it.taskId ?: JSONObject.NULL).put("title",it.title).put("due",it.due ?: JSONObject.NULL).put("quote",it.quote).put("company",it.company ?: JSONObject.NULL).put("owner",it.owner).put("certainty",if(it.tentative) "tentative" else "sure").put("quoteFuzzy",it.quoteFuzzy)
-            .apply { if(it.guard.isNotEmpty()) put("guard",JSONArray(it.guard));it.corrected?.let { c -> put("corrected",rawJson(c)) } }) } })
+        .put("tasks",JSONArray().apply { tasks.forEach { put(JSONObject().put("op",it.op).put("taskId",it.taskId ?: JSONObject.NULL).put("title",it.title).put("due",it.due ?: JSONObject.NULL).put("dueTime",it.dueTime ?: if(it.timeNone) DueTime.NONE else JSONObject.NULL).put("quote",it.quote).put("company",it.company ?: JSONObject.NULL).put("owner",it.owner).put("certainty",if(it.tentative) "tentative" else "sure").put("quoteFuzzy",it.quoteFuzzy)
+            .apply { if(it.timeDropped) put("timeDropped",true);if(it.now) put("nature","now");if(it.guard.isNotEmpty()) put("guard",JSONArray(it.guard));it.corrected?.let { c -> put("corrected",rawJson(c)) } }) } })
     companion object {
         /** A value of any JSON type as JSON text ("corrected" is kept whatever shape rules v7 gives it); null when absent. */
         internal fun rawText(o:JSONObject,k:String):String? { if(!o.has(k) || o.isNull(k)) return null
@@ -129,7 +134,8 @@ internal data class ClaudeCallAnalysis(
                 o.optJSONArray("promises").objects().map { Promise(it.optString("text").trim(),it.str("due"),it.optString("owner","unknown").lowercase(),it.optString("quote").trim(),it.optBoolean("quoteFuzzy",false)) },
                 o.optJSONArray("tasks").objects().map { Task(it.optString("op").lowercase(),it.str("taskId"),it.optString("title").trim(),it.str("due"),it.optString("quote").trim(),it.str("company"),it.optString("owner","unknown").lowercase(),it.optBoolean("quoteFuzzy",false),
                     it.optString("certainty").trim().lowercase()=="tentative",
-                    it.optJSONArray("guard")?.let { g -> (0 until g.length()).map { i -> g.optString(i) }.filter { r -> r in NumberGuard.REASONS } }.orEmpty(),rawText(it,"corrected")) },
+                    it.optJSONArray("guard")?.let { g -> (0 until g.length()).map { i -> g.optString(i) }.filter { r -> r in NumberGuard.REASONS } }.orEmpty(),rawText(it,"corrected"),
+                    DueTime.clean(it.str("dueTime")),it.optBoolean("timeDropped",false),DueTime.isNone(it.str("dueTime")),it.optString("nature").trim().lowercase()=="now") },
                 counterpart,o.str("siteMemo"),o.str("companyMemo"),o.str("companyTrade"),o.optBoolean("business",true),rawText(o,"corrected"))
         }
     }
@@ -140,6 +146,8 @@ internal class ClaudeCallAnalyzer {
     companion object {
         /** A quote shorter than this many letters and digits proves nothing ("네네"). */
         const val MIN_QUOTE=8
+        /** v6.3: letters before a quote that are read with it for a time ("밤 9시" quoted from "9시"). */
+        const val BEFORE_QUOTE=8
         /** At most this many check items from one record. */
         const val MAX_TASKS=5
         /** A copied quote that is not letter for letter in the text still counts when this share of its 3-letter pieces is. */
@@ -160,10 +168,11 @@ internal class ClaudeCallAnalyzer {
             "counterpart" to obj("personName" to nullable("string"),"companyName" to nullable("string"),"role" to nullable("string"),"isStaff" to JSONObject().put("type","boolean")),
             "business" to JSONObject().put("type","boolean").put("description","업무와 관련 있으면 true, 개인적인 통화나 문자면 false"),
             "speakerNotes" to nullable("string").put("description","누가 말했는지 판단한 근거 한두 문장, 화면에 쓰지 않음"),
-            "tasks" to array(obj("op" to enum("create","update","done_suggested"),"taskId" to nullable("string"),"title" to str(),"due" to date(),
+            "tasks" to array(obj("op" to enum("create","update","done_suggested"),"taskId" to nullable("string"),"title" to str(),"due" to date(),"dueTime" to nullable("string").put("description","HH:MM(24시간) 또는 null, 정했던 시각을 없애거나 새 시각을 쓸 수 없을 때 none"),
                 "quote" to str("자막이나 texts 원문 그대로, 8글자 이상"),"company" to nullable("string"),
                 "owner" to enum("me","them","unknown").put("description","일을 하는 쪽: 사용자 me, 상대 them, 애매하면 unknown"),
-                "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative")),
+                "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative"),
+                "nature" to enum("now","later").put("description","통화 뒤 그날 안에 전달, 이동, 전화로 끝나는 일이면 now, 그 밖이나 애매하면 later")),
                 "체크할 일, 한 기록에 최대 5개"),
             "corrected" to array(obj("heard" to str("자막에 들린 표기"),"written" to str("[이름 목록]의 표기로 고쳐 쓴 것")),
                 "자막 오인을 고친 이름, 호칭, 업체명(숫자, 날짜, 규격은 고치지 않음), 없으면 빈 배열"))
@@ -177,8 +186,9 @@ internal class ClaudeCallAnalyzer {
          * 9 (v3.7, DESIGN_V7 3.3): mail is gone (rules 15, 17 to 19 and the business description speak of calls and texts only);
          * the result keys are 8's, so an 8 request is answered by the same rules.
          * 10 (v4.2 r23-7): rule 12, [최근 끝낸 체크할 일] lists what was finished in the last 3 days only; the same job finished
-         * longer ago and promised again (weekly, monthly) is a new item. The result keys are 9's. */
-        const val PROMPT_VERSION=10
+         * longer ago and promised again (weekly, monthly) is a new item. The result keys are 9's.
+         * 11 (v6.2): the rules and the result format are 10's; the ledger's memos moved to the morning tidy (memoMs, memoSrc). */
+        const val PROMPT_VERSION=13
         const val FORMAT=3
         /** Site words the speech recogniser tends to mishear (design C5 [용어]). */
         val TERMS=listOf("타설","양생","레미콘","슬럼프","거푸집","동바리","배근","D10","D13","D16","D19","D22","D25","샵드로잉","기성","내역서","견적서","도면",
@@ -231,7 +241,7 @@ internal class ClaudeCallAnalyzer {
         const val QUOTE_HEAD=40
         /** Open tasks as sent: owner, person and quote only when known (a missing key = not known); the quote's numbers masked before it is cut. */
         private fun tasksJson(list:List<ClaudeCallRequest.OpenTask>,max:Int)=JSONArray().apply { list.take(max).forEach { t ->
-            put(JSONObject().put("taskId",t.id).put("title",clip(t.title,80)).put("due",t.due).put("status",t.status).put("company",t.company ?: JSONObject.NULL).apply {
+            put(JSONObject().put("taskId",t.id).put("title",clip(t.title,80)).put("due",t.due).put("dueTime",t.dueTime ?: JSONObject.NULL).put("status",t.status).put("company",t.company ?: JSONObject.NULL).apply {
                 t.asked?.let { put("askedOn",it) }
                 t.owner?.trim()?.lowercase()?.takeIf { it in setOf("me","them","unknown") }?.let { put("owner",it) }
                 CallRecordStore.noNumber(t.person)?.let { put("person",clip(it,20)) }
@@ -352,6 +362,22 @@ internal class ClaudeCallAnalyzer {
         fun seen(n:String?)=n?.trim()?.takeIf { it.isNotEmpty() }?.takeIf { x -> listOf(NameKey.canon(x),NameKey.canonCompany(x)).any { k -> k.isNotEmpty() && (k in listed || heard.contains(k)) } }
         fun memo(t:String?,max:Int)=t?.trim()?.takeIf { it.isNotEmpty() }?.take(max)
         fun owner(o:String)=if(o in setOf("me","them")) o else "unknown"
+        val callAt=r.callAt
+        /** v6.3: the call says [time] where [quote] was said. A quote copied letter for letter must say it itself, and still with the few
+         * letters before it ("밤 " left out of the quote); one that was not may carry an invented hour, so a line near it must say it
+         * (not any line of the call). An hour the recogniser was unsure of is no time. */
+        fun timeOf(time:String,quote:String,exact:Boolean):Boolean {
+            val inLines=NumberGuard.locate(quote,callLines)
+            val (lines,at,times)=if(inLines!=null) Triple(callLines,inLines,r.segmentTimes) else Triple(textLines,NumberGuard.locate(quote,textLines) ?: return false,null)
+            val spoken=times?.takeIf { it.size==lines.size }
+            if(!DueTime.said(time,quote)) return false
+            val said=if(exact) {
+                val all=listOf(r.transcript,r.recentTexts).firstOrNull { quote.trim() in it }
+                if(all!=null) { val p=all.indexOf(quote.trim());if(!DueTime.said(time,all.substring(maxOf(0,p-BEFORE_QUOTE),p).substringAfterLast('\n')+quote.trim())) return false }
+                at.toList()
+            } else NumberGuard.window(at,lines.size,spoken).filter { DueTime.said(time,lines[it]) }
+            return said.isNotEmpty() && said.none { DueTime.unsure(time,spoken?.uncertain?.get(it).orEmpty()) }
+        }
         val cp=a.counterpart?.let { ClaudeCallAnalysis.Counterpart(seen(it.personName),seen(it.companyName),it.role?.trim()?.takeIf { x -> x.isNotEmpty() }?.take(20),it.isStaff) }
             ?.let { if(it.personName==null) it.copy(role=null) else it }?.let { if(it.isStaff) it.copy(companyName=null) else it }?.takeIf { it.personName!=null || it.companyName!=null }
         return a.copy(
@@ -364,7 +390,14 @@ internal class ClaudeCallAnalyzer {
                     // done_suggested changes neither title nor date: nothing to guard.
                     val v=if(t.op=="done_suggested") NumberGuard.Verdict(emptyList(),due)
                         else NumberGuard.check(t.title,due,t.quote,callLines,textLines,r.segmentTimes,callDay,lowQuote=found==PROOF_LOW)
-                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
+                    // v6.3: a time is kept only when the call says it ([timeOf]); one that was given and is not kept is counted, and
+                    // in an update it takes the old one away too: the time was changed, to what is not sure.
+                    val given=t.dueTime?.takeIf { t.op!="done_suggested" }
+                    val time=given?.takeIf { (due==null || v.due!=null) && (t.due==null || due!=null) }
+                        ?.takeIf { timeOf(it,t.quote,found==PROOF_EXACT) }
+                        ?.takeUnless { DueTime.past(it,v.due ?: if(t.op=="update") r.openTasks.firstOrNull { o -> o.id==t.taskId }?.due else null,callAt) }
+                    // A new date that cannot be (before the call) moved the item all the same: its old time is as wrong as its old date.
+                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),now=NowJobs.sure(t.copy(due=due,tentative=t.tentative || v.reasons.isNotEmpty()),t.dueTime!=null || t.timeNone,callDay),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
                         tentative=t.tentative || v.reasons.isNotEmpty(),guard=v.reasons)
                 } }.take(MAX_TASKS))
     }

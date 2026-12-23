@@ -51,6 +51,10 @@ T_INBOX = "분석이 멈췄어요"
 T_ROUTINE = "루틴이 일을 안 해요"
 T_LIMIT = "루틴이 한도에 걸렸어요"
 T_PROMPT = "루틴 지시문 버전이 달라요"
+T_MEMO = "새벽 정리가 메모를 못 쓰고 있어요"
+# v6.3: the hourly run writes the memos itself once they are 36 hours old (hourly.md step 4); this is two days of that. Read
+# from memoAgeH, not from memoFallback, which is true only in a run that had something to write.
+MEMO_AGE_H = 36 + 48
 T_UPDATE = "업데이트 실패"
 T_TOKEN = "우편함 토큰이 곧 만료돼요"
 T_DISCOVERY = "녹음 가져오기가 멈췄어요"
@@ -153,6 +157,9 @@ REPORT_DUE_MIN = 5 * 60 + 30
 KAKAO_DUE_MIN = 9 * 60
 REPORT_DIR = "report"
 REPORT_PROMPT_VERSION = 7
+# v6.3: hourly.md answers the requests of the two versions before its own as its own (the app is updated some time after the
+# routines are): the same line here, so that a run that still says promptMismatch for them opens nothing.
+HANDOVER_VERSIONS = 2
 
 # v3.6 (DESIGN_V6 3.3): the heartbeat's power block (numbers and codes only).
 T_BATTERY_HEAVY = "폰 배터리를 많이 써요"
@@ -553,6 +560,17 @@ def v31_rules(now_ms, phone, last_run, version, version_ms, history, add):
     v31_phone_rules(now_ms, phone, history, add)
 
 
+def hand_over(last_run):
+    """True when every request version the run read is the routine's own or one of the [HANDOVER_VERSIONS] before it. A newer one
+    (the routine's text is behind the app), an older one or a report that does not say: False."""
+    def whole(v):
+        return int(v) if not isinstance(v, bool) and str(v).strip().isdecimal() else None
+    own, seen = whole(last_run.get("promptVersion")), last_run.get("requestVersions")
+    if own is None or not isinstance(seen, list) or not seen:
+        return False
+    return all(v is not None and own - HANDOVER_VERSIONS <= v <= own for v in map(whole, seen))
+
+
 def routine_old(last_run, version, version_ms):
     """The (나) sentence for one self-report, as a list of zero or one body."""
     out = []
@@ -861,9 +879,14 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
         if last_run.get("limitHit"):
             add(T_LIMIT, f"마지막 루틴 실행이 사용 한도 오류로 끝났어요. 모델: {last_run.get('model', '?')}, "
                 f"실패 {last_run.get('failed', '?')}건.\n\n추정 원인: 구독 사용 한도예요. 한도가 풀리면 다음 실행에서 이어져요.")
-        if last_run.get("promptMismatch"):
+        if last_run.get("promptMismatch") and not hand_over(last_run):
             add(T_PROMPT, "루틴이 자기 지시문과 다른 버전의 요청을 받았어요 (promptMismatch).\n\n"
                 "해야 할 일: 앱 저장소 docs/routines 의 최신 지시문을 이 저장소의 routines/ 로 복사해 주세요.")
+
+        memo_age = num(last_run.get("memoAgeH"))
+        if memo_age is not None and memo_age >= MEMO_AGE_H:
+            add(T_MEMO, f"장부의 메모가 {memo_age:.0f}시간 전 것이에요. 매시간 분석이 대신 쓴 지 이틀이 넘었어요 (기준 {MEMO_AGE_H}시간).\n\n"
+                "추정 원인: 새벽 정리가 돌지 않았거나, 끝까지 못 갔거나, 장부를 올리지 못했어요.")
 
     token_expiry_ms = ms(phone, "tokenExpiresMs") if phone else 0
     if token_expiry_ms:

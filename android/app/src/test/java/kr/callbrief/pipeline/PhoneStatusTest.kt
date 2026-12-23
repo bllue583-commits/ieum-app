@@ -25,6 +25,20 @@ class PhoneStatusTest {
         assertTrue(PhoneStatus.selfCheck(org.json.JSONObject()).isNull("day"))
         assertEquals(0L,PhoneStatus.build(input().copy(privacy=PhoneStatus.privacy(s))).getJSONObject("privacy").getLong("keptByName"))
     }
+    /** v6.2 (the test of the removed golden block before): text goes at any depth, in objects and in arrays. */
+    @Test fun countsKeepNumbersOnlyAtAnyDepth() {
+        val deep=org.json.JSONObject().put("n",1).put("label","몰래 넣은 글").put("list",org.json.JSONArray().put(2).put("글").put(org.json.JSONObject().put("ok",true).put("name","김 부장")))
+        val o=PhoneStatus.counts(org.json.JSONObject().put("base",org.json.JSONObject().put("rate",12.5).put("inner",deep)).put("title","글").put("bad",Double.NaN.toString()))
+        assertEquals("""{"base":{"rate":12.5,"inner":{"n":1,"list":[2,{"ok":true}]}}}""",o.toString())
+        val g=org.json.JSONObject().put("number",4).put("note","글자").put("more",org.json.JSONObject().put("date",1).put("note","글자"))
+        val guard=PhoneStatus.build(input().copy(v33=PhoneStatus.V33(g))).getJSONObject("guard")
+        assertEquals(4,guard.getInt("number"));assertFalse(guard.toString().contains("글자"))
+    }
+    @Test fun oldPartsGoneIsYesOrNoAndNullWhenNotLookedAt() {
+        assertTrue(PhoneStatus.build(input()).isNull("oldPartsGone"))
+        assertFalse(PhoneStatus.build(input().copy(v37=PhoneStatus.V37(oldPartsGone=false))).getBoolean("oldPartsGone"))
+        assertTrue(PhoneStatus.build(input().copy(v37=PhoneStatus.V37(oldPartsGone=true))).getBoolean("oldPartsGone"))
+    }
     @Test fun nothingWaitingGivesNullAge() { assertTrue(PhoneStatus.build(input()).isNull("oldestQueuedMs")) }
     @Test fun errorsAreCodesOnly() {
         val o=PhoneStatus.build(input(inbox="INBOX_HTTP_401",update="STATUS_FAILURE: 김 부장님 010-1234-5678 통화 내용 ".repeat(5)))
