@@ -156,10 +156,13 @@ internal object CallUpdate {
     private fun storedErrorText(c:Context)=runCatching { settings(c).snapshot().optString(PipelineSettingsKeys.LAST_UPDATE_ERROR) }.getOrDefault("")
     private fun errorCode(text:String)=text.trim().substringBefore(' ').substringBefore(':')
 
+    /** Names a person can read: 6.5 and 6.5.1. For showing only; which version is newer is always the build number. */
+    private val NAMED=Regex("""\d+\.\d+(\.\d+)?""")
+    private val NAMED_V=Regex("""v\d+\.\d+(\.\d+)?""")
     /** "앱 버전 v2.0 (빌드 1050)", plus the downloaded next version: the name from docs/VERSION, the build number to tell builds apart. */
     fun versionLine(name:String,code:Int,next:Info?):String {
-        fun label(n:String,c:Int)=if(Regex("""\d+\.\d+""").matches(n)) "v$n (빌드 $c)" else "v$c"
-        val nextName=next?.let { if(it.versionName.startsWith("v") && Regex("""v\d+\.\d+""").matches(it.versionName)) "${it.versionName} (빌드 ${it.versionCode})" else "v${it.versionCode}" }
+        fun label(n:String,c:Int)=if(NAMED.matches(n)) "v$n (빌드 $c)" else "v$c"
+        val nextName=next?.let { if(NAMED_V.matches(it.versionName)) "${it.versionName} (빌드 ${it.versionCode})" else "v${it.versionCode}" }
         return "앱 버전 "+label(name,code)+(nextName?.let { ", 새 버전 $it 준비됨" } ?: "")
     }
     data class Info(val versionCode:Int,val versionName:String,val apk:String,val sha256:String,val notes:String,val size:Long=0)
@@ -223,7 +226,7 @@ internal object CallUpdate {
         return Info(code,p.getString(A_NAME,"") ?: "","",p.getString(A_SHA,"") ?: "",p.getString(A_NOTES,"") ?: "",p.getLong(A_SIZE,0))
     }
     /** "v2.5" from docs/VERSION, or "v1061" for an old-style name. */
-    fun shownName(i:Info)=if(Regex("""v\d+\.\d+""").matches(i.versionName)) i.versionName else "v${i.versionCode}"
+    fun shownName(i:Info)=if(NAMED_V.matches(i.versionName)) i.versionName else "v${i.versionCode}"
     /** "약 7MB": the APK size rounded up, about 7 MB while the size is still unknown. */
     fun sizeWords(bytes:Long)="약 "+(if(bytes>0) ((bytes+999_999)/1_000_000).coerceAtLeast(1) else 7)+"MB"
     fun sha256(f:File)=f.inputStream().use { i -> val d=MessageDigest.getInstance("SHA-256");val b=ByteArray(1 shl 16)
