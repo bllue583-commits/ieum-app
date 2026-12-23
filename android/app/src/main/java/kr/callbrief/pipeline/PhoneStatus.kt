@@ -262,7 +262,7 @@ internal object PhoneStatus {
     }
     private val DAY=Regex("""\d{4}-\d{2}-\d{2}""")
     private fun dayOrNull(v:String?)=v?.takeIf { DAY.matches(it) } ?: JSONObject.NULL
-    /** {day, yesterdayCalls, inReport, pending, atMs, source}: numbers, the report day and a letters-only source code. */
+    /** {day, yesterdayCalls, inReport, pending, failed, atMs, source, toldPending (v6.6)}: numbers, a yes or no, the report day and a letters-only source code. */
     internal fun coverageJson(c:JSONObject):JSONObject = counts(c).put("day",dayOrNull(c.optString("day")))
         .put("source",c.optString("source").filter { it.isLetter() && it.code<128 }.take(16))
     private fun recentJson(a:org.json.JSONArray)=org.json.JSONArray().apply { for(k in 0 until a.length()) a.optJSONObject(k)?.let { e -> put(counts(e).put("day",dayOrNull(e.optString("day")))) } }

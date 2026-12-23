@@ -69,6 +69,8 @@ class R17TwoTest:ProtectedTextHostTestBase() {
         assertEquals("rec2 and rec5",2,c.pending);assertEquals("1.5 + 2 minutes",4,c.pendingMin);assertEquals(1,c.untranscribed)
         assertEquals("not yet analysed when the report was made",0,store(kst(23,0)).use { it.dayCoverage(day,kst(12,0)) }.analyzed)
         assertEquals(1,store(kst(23,0)).use { it.dayCoverage(day,kst(13,0)) }.analyzed)
+        // v6.6: what the phone's own report lists is the analysed part of that same base: no personal call, number or text.
+        assertEquals(listOf(done),store(kst(23,0)).use { it.analyzedCalls(day) }.map { it.recordId });assertTrue(store(kst(23,0)).use { it.analyzedCalls(day.minusDays(1)) }.isEmpty())
         // The tidy state carries it for the night's "어제", and when each record was summed up.
         val state=store(kst(23,0)).use { it.tidyState(true,kst(23,0)) }
         assertEquals(2,state.getJSONObject("pending").getInt("yesterdayCalls"));assertEquals(4,state.getJSONObject("pending").getInt("yesterdayMin"))

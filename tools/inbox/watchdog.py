@@ -137,6 +137,12 @@ SLOT_DUE_MS = 40 * MINUTE
 # A status commit from shortly before the slot (a clock a little fast) up to an hour after it is that slot's.
 SLOT_EARLY_MS = 5 * MINUTE
 SLOT_WINDOW_MS = 60 * MINUTE
+# v6.6: the watch outside Claude (.github/workflows/inbox-watch.yml, on the app repository's main) runs five times a day; GitHub
+# switches schedules off after 60 quiet days, so its last scheduled run is looked at from here.
+T_WATCH_STOPPED = "Claude 밖 감시가 멈췄어요"
+WATCH_REPO = "bllue583-commits/ieum-app"
+WATCH_FILE = "inbox-watch.yml"
+WATCH_SILENT_MS = 26 * HOUR
 SLOTS_MISSED = 2
 SLOT_LOOKBACK_MS = 30 * HOUR
 # v3.7 (DESIGN_V7 3.2 M1): 03:34 and 04:34 too, so night transcripts are analysed before the 05:05 tidy.
@@ -268,6 +274,33 @@ def missed_slots(now_ms, crons, commit_ms):
     def kept(s):
         return any(s - SLOT_EARLY_MS <= t < s + SLOT_WINDOW_MS for t in commit_ms)
     return [] if any(kept(s) for s in due) else due
+
+
+def iso_ms(text):
+    """Epoch ms of GitHub's "2026-12-23T00:10:00Z", or None."""
+    try:
+        return int(datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def watch_last_ms(gh):
+    """When the outside watch last ran on its schedule (ms); before its first run, since when it could have (the workflow's own
+    age). None when that cannot be read: not on main yet, or this environment may not read the app repository's Actions."""
+    def get(path):
+        code, out = gh(["-X", "GET", f"repos/{WATCH_REPO}/actions/workflows/{path}"])
+        try:
+            o = json.loads(out) if code == 0 else None
+        except ValueError:
+            return None
+        return o if isinstance(o, dict) else None
+
+    runs = (get(f"{WATCH_FILE}/runs?event=schedule&per_page=1") or {}).get("workflow_runs")
+    if not isinstance(runs, list):
+        return None
+    if runs:
+        return iso_ms(runs[0].get("created_at")) if isinstance(runs[0], dict) else None
+    return iso_ms((get(WATCH_FILE) or {}).get("created_at"))
 
 
 def kst(ms_value):
@@ -721,17 +754,23 @@ def prune_words(phone):
 
 
 def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None, version_ms=None, history=None, tidy_run=None,
-             status_commits=None, report_exists=None):
+             status_commits=None, report_exists=None, watch_ms=None):
     """phone / last_run: dict or None (file missing); last_run is the hourly routine's self-report (v3.4), tidy_run the tidy's.
     inbox_oldest_ms: epoch ms of the oldest waiting request or None.
     version: app/version.json (dict or None), version_ms: when it last changed (commit time). history: earlier heartbeats
     (dicts) of about the last two days, for the rules that need a value to hold for a while. status_commits: times (ms) of
     the commits that changed the hourly self-report in about the last day, or None to skip the missed-slot rule.
-    report_exists: whether report/<today KST>.json is in the checkout (v3.5), or None to skip the missing-report rule."""
+    report_exists: whether report/<today KST>.json is in the checkout (v3.5), or None to skip the missing-report rule.
+    watch_ms: when the watch outside Claude last ran (v6.6, watch_last_ms), or None to skip that rule."""
     out = []
 
     def add(title, body):
         out.append({"title": title, "body": body})
+
+    if watch_ms is not None and now_ms - watch_ms > WATCH_SILENT_MS:
+        add(T_WATCH_STOPPED, f"앱 저장소의 감시(inbox-watch)가 {hours(now_ms - watch_ms)} 동안 예약대로 돌지 않았어요 (기준 26시간).\n\n"
+            "추정 원인: 공개 저장소에 60일 동안 활동이 없어 GitHub가 예약을 껐거나(Actions 화면에서 다시 켬), main의 워크플로 파일이 지워졌어요. "
+            "이 감시가 없으면 분석 작업이 통째로 멈췄을 때 알려 줄 곳이 없어요.")
 
     if phone is None:
         add(T_PHONE, "status/phone.json이 없어요.\n\n추정 원인: 앱이 아직 한 번도 상태를 보내지 못했거나 우편함 토큰이 막혔어요.")
@@ -1044,12 +1083,17 @@ def main(argv=None, gh=gh_api):
     files = inbox_files(a.root)
     times = [t for t in (commit_time_ms(a.root, f"inbox/{f}") for f in files) if t]
     hourly, tidy = status_reports(a.root)
+    # Only when issues are opened: a look without --apply stays off the network, as before.
+    watch = watch_last_ms(gh) if a.apply else None
+    if a.apply:
+        print("watchdog: outside watch " + ("not readable" if watch is None else f"{hours(a.now_ms - watch)} ago"))
     commits = commit_times_ms(a.root, [STATUS_FILES["hourly"], OLD_STATUS], a.now_ms - SLOT_LOOKBACK_MS - HOUR)
     problems = evaluate(a.now_ms, read_json(os.path.join(a.root, "status/phone.json")), hourly,
                         min(times) if times else None, len(files),
                         version=read_json(os.path.join(a.root, "app/version.json")), version_ms=last_commit_ms(a.root, "app/version.json"),
                         history=phone_history(a.root, a.now_ms), tidy_run=tidy, status_commits=commits,
-                        report_exists=os.path.isfile(os.path.join(a.root, REPORT_DIR, kst_date(a.now_ms) + ".json")))
+                        report_exists=os.path.isfile(os.path.join(a.root, REPORT_DIR, kst_date(a.now_ms) + ".json")),
+                        watch_ms=watch)
     result = problems
     summary = None
     if a.apply:
