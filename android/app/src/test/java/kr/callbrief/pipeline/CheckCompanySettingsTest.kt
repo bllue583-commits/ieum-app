@@ -238,6 +238,20 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
         } finally { go.countDown();SettingsScreen.firstPassHook=null }
     }
 
+    /** v6.3: the page is drawn again while a slider still waits for its quiet time: it keeps the hour it was moved to. */
+    @Test fun aSliderMovedBeforeThePageIsDrawnAgainKeepsItsHour() {
+        PreviewSeed.ensure(app)
+        val key=PipelineSettingsKeys.EVENING_HOUR
+        val a=launchMain(Screen.SETTINGS)
+        fun bar()=tag(a,"hour_bar_$key") as? SeekBar
+        settle("the page is drawn") { bar()!=null }
+        val moved=bar()!!
+        a.tab(Screen.SETTINGS) // the whole page is read again
+        moved.progress=22;shadowOf(moved).onSeekBarChangeListener.onProgressChanged(moved,22,true)
+        settle("the hour is saved") { SecureSettings(app).snapshot().optInt(key,19)==22 }
+        settle("the slider drawn again shows it") { bar().let { it!=null && it!==moved && it.progress==22 } }
+    }
+
     @Test fun anEmptyRecordingIsNoFailureAndALightGoesToItsGroup() {
         CallRecordStore(app).use { it.counts() } // the tables exist
         val now=System.currentTimeMillis()

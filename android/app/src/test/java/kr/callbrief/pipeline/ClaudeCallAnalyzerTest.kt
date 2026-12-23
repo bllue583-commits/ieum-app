@@ -31,7 +31,7 @@ class ClaudeCallAnalyzerTest {
         assertEquals(setOf("summary","keyPoints","counterpartName","counterpartCompany","counterpart","business","speakerNotes","tasks","corrected"),
             (0 until schema.getJSONArray("required").length()).map { schema.getJSONArray("required").getString(it) }.toSet())
         val item=schema.getJSONObject("properties").getJSONObject("tasks").getJSONObject("items").getJSONObject("properties")
-        assertEquals(setOf("op","taskId","title","due","quote","company","owner","certainty"),item.keys().asSequence().toSet())
+        assertEquals(setOf("op","taskId","title","due","dueTime","quote","company","owner","certainty"),item.keys().asSequence().toSet())
         assertFalse(schema.toString().contains("maxItems"))
     }
 
@@ -88,7 +88,7 @@ class ClaudeCallAnalyzerTest {
 
     @Test fun rulesV4CarryTheNewWordingWithTheKeptExceptions() {
         val sys=RoutineDocTest.rules()
-        assertEquals(11,ClaudeCallAnalyzer.PROMPT_VERSION)
+        assertEquals(12,ClaudeCallAnalyzer.PROMPT_VERSION)
         listOf("speakerNotes","줄바꿈은 말이 끊긴 자리일 뿐 화자가 바뀐 표시가 아닙니다","(숫자 확인 필요)","\"다음 주 초\"는 다음 주 월요일","\"내일모레\"는 이틀 뒤",
             "호칭(과장, 소장, 님)은 이름에 붙이지 말고 role","[이 번호를 쓰는 사람들]","[통화 방향]",
             "certainty \"sure\"","<transcript>","<texts>").forEach { assertTrue(it,sys.contains(it)) }

@@ -18,6 +18,7 @@ import kr.callbrief.pipeline.CallRecordStore
 import kr.callbrief.pipeline.CallUi
 import kr.callbrief.pipeline.ContactCard
 import kr.callbrief.pipeline.ContactCards
+import kr.callbrief.pipeline.DueTime
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
@@ -148,11 +149,12 @@ internal class CallCardView(context:Context):LinearLayout(context) {
             /** v3.5 r15-0 (user 11/6: no deadline words, no "지났어요"): where an item stands, from what came after it. A later
              * text, mail or call that left its note on the item says it ("11/5 메일: 끝난 것으로 보여요" -> "메일에서 끝난 것으로
              * 보여요"); an item the analysis thinks finished asks "끝났는지 확인"; otherwise the day it was asked for ("오늘 요청",
-             * "어제 요청", "3일 전 요청"). */
+             * "어제 요청", "3일 전 요청"), or the agreed time when there is one. */
             fun statusWords(t:ContactCard.Task,now:Long=System.currentTimeMillis()):String {
                 if(t.status=="needs_confirmation") return "끝났는지 확인"
                 noteWords(t.aiNote)?.takeIf { t.checkReason==null }?.let { return it }
-                return requestedWords(t.requestedMs,now)
+                // v6.3: an agreed time today or later says more than the day it was asked for ("오늘 14:00").
+                return DueTime.words(t.dueMs?.let { CallRecordStore.kstDay(it).toString() },t.dueTime,CallRecordStore.kstDay(now)) ?: requestedWords(t.requestedMs,now)
             }
             /** "11/5 메일: 끝난 것으로 보여요" -> "메일에서 끝난 것으로 보여요"; the part after a comma (the changed words) is left out. */
             internal fun noteWords(note:String?):String? {

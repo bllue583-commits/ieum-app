@@ -96,7 +96,9 @@ internal object PhoneStatus {
         /** v6.0: what is hidden ([AutoHide.heartbeat]), put into `autoClose`. */
         val autoHide:JSONObject?=null,
         /** v6.2: `oldPartsGone` ([OldParts.gone]), yes or no; null: not looked at. */
-        val oldPartsGone:Boolean?=null)
+        val oldPartsGone:Boolean?=null,
+        /** v6.3: `dueTime` ([DueTime.heartbeat]). */
+        val dueTime:JSONObject?=null)
     /** v3.5: heartbeat `kakao{on,linked,sent,failed,lastSentMs,error}` and `report{day,source}`; numbers, dates and codes only. */
     data class V35(val kakaoLinked:Boolean=false,val kakaoSent:Long=0,val kakaoFailed:Long=0,val kakaoLastSentMs:Long?=null,
         val kakaoError:String?=null,val reportDay:String?=null,val reportSource:String?=null,
@@ -249,6 +251,7 @@ internal object PhoneStatus {
         v.autoHide?.let { h -> h.keys().forEach { closing?.put(it,h.get(it)) } }
         o.put("autoClose",closing ?: JSONObject.NULL)
         o.put("oldPartsGone",v.oldPartsGone ?: JSONObject.NULL)
+        o.put("dueTime",v.dueTime?.let(::counts) ?: JSONObject.NULL)
     }
     private val DAY=Regex("""\d{4}-\d{2}-\d{2}""")
     private fun dayOrNull(v:String?)=v?.takeIf { DAY.matches(it) } ?: JSONObject.NULL
@@ -497,7 +500,7 @@ internal object PhoneStatus {
             if(matchChanged) st.put(PipelineSettingsKeys.CALLLOG_MATCH_DAY,matchDay.toString())
             if(covChanged) st.put(PipelineSettingsKeys.REPORT_COVERAGE_DAYS,covDays.toString()) } }
         val starts=jsonOf(s,PipelineSettingsKeys.TRACE_TEXT_START)
-        var latency:JSONObject?=null;var trace:org.json.JSONArray?=null;var window:JSONObject?=null
+        var latency:JSONObject?=null;var trace:org.json.JSONArray?=null;var window:JSONObject?=null;var timed:Int?=null
         runCatching { kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app)).let { db ->
             val byId=db.stageRowsById(now-LATENCY_DAYS*Telemetry.DAY_MS) { id -> starts?.optLong(id,0)?.takeIf { it>0 } }
             val rows=byId.values.toList()
@@ -505,10 +508,12 @@ internal object PhoneStatus {
             // v5.4 D1: the first upload of calls sent again (textToUpload above stays, one version beside it).
             runCatching { val f=FirstUpload.latency(byId.toList(),FirstUpload.firsts(s),now);for(k in f.keys()) latency?.put(k,f.get(k)) }
             trace=Telemetry.trace(rows)
+            timed=runCatching { db.timedOpen() }.getOrNull()
             db.transcriptionWindow(now-14*Telemetry.DAY_MS)?.let { (c,f,p) -> window=Telemetry.window14(c,f,p) }
         } }.onFailure { Log.w(TAG,"stages not read: ${it.javaClass.simpleName}") }
         return V37(latency,window,coverage,Telemetry.coverageRecent(covDays),UseStats.heartbeat(UseStats.stored(s),now),
-            jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY),runCatching { AutoHide.heartbeat(s) }.getOrNull(),runCatching { OldParts.gone(app,s) }.getOrNull())
+            jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY),runCatching { AutoHide.heartbeat(s) }.getOrNull(),runCatching { OldParts.gone(app,s) }.getOrNull(),
+            timed?.let { DueTime.heartbeat(s.opt(DueTime.KEY),it) })
     }
     /** The v3.4 keys r14-3 writes (read by name; absent until written). */
     internal fun v34(s:JSONObject):V34 = V34(s.optString(PipelineSettingsKeys.UPDATE_ERROR_CODE).takeIf { it.isNotBlank() },
