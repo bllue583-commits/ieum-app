@@ -1359,12 +1359,19 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                            /** Of [pending]: recordings with no text yet (queued or running, no call record): the evening's "충전하면 n개". */ val untranscribed:Int=0,
                            /** v4.0 r21-1: of [calls], recordings whose text could not be made (every try of them FAILED, none waiting or
                             * done, no call record): "글자로 못 바꾼 통화 n건" of the morning report. Neither analysed nor [pending]. */ val failed:Int=0)
+    /** The call records of [day] in that base, newest first: calls only, no personal number, not found personal. */
+    private fun workCalls(day:LocalDate):List<CallRecord> =
+        rows("""SELECT c.*,p.name AS linked_person,(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key) AS personal_number FROM call_records c
+            LEFT JOIN call_links l ON l.record_id=c.record_id LEFT JOIN people p ON p.id=l.person_id
+            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND COALESCE(c.started_ms,c.created_ms)<CAST(? AS INTEGER)
+            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' ORDER BY COALESCE(c.started_ms,c.created_ms) DESC""",startOf(day),startOf(day.plusDays(1)))
+            .filter { it["personal_number"]==null }.map(::map).filter { it.analysis?.business!=false }
+    /** v6.6: the calls [dayCoverage] counts as analysed, newest first: what the phone's own morning report can say of yesterday
+     * (not [day]: that one holds texts too and does not leave out personal numbers). */
+    fun analyzedCalls(day:LocalDate):List<CallRecord> =workCalls(day).filter { it.state==ANALYZED }
     fun dayCoverage(day:LocalDate,analyzedBy:Long?=null):DayCoverage {
         val from=startOf(day);val to=startOf(day.plusDays(1))
-        val recs=rows("""SELECT c.*,NULL AS linked_person,(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key) AS personal_number FROM call_records c
-            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND COALESCE(c.started_ms,c.created_ms)<CAST(? AS INTEGER)
-            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%'""",from,to)
-            .filter { it["personal_number"]==null }.map(::map).filter { it.analysis?.business!=false }
+        val recs=workCalls(day)
         var calls=recs.size
         val analyzed=recs.count { it.state==ANALYZED && (analyzedBy==null || (it.analyzedMs ?: Long.MAX_VALUE)<=analyzedBy) }
         val waiting=recs.filter { it.state==TRANSCRIBED || it.state==WAITING_CONSENT }
