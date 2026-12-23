@@ -47,12 +47,12 @@ internal object CheckRows {
             if(person!=null) meta.addView(CallUi.piece(a,if(asked.isNotEmpty()) "$person," else person,
                 when { personId!=null -> "task_who_person";open!=null -> "task_who_link";else -> "task_who_name" },
                 if(openWho!=null) CallUi.ACCENT else CallUi.SUBTLE,if(openWho!=null) CallUi.Weight.MEDIUM else CallUi.Weight.REGULAR).apply {
-                if(openWho!=null) { isClickable=true;isFocusable=true;background=CallUi.ripple(a,null,8);minHeight=CallUi.dp(a,40);gravity=Gravity.CENTER_VERTICAL
+                if(openWho!=null) { isClickable=true;isFocusable=true;background=CallUi.ripple(a,null,8);minHeight=CallUi.dp(a,CallUi.LINK_DP);gravity=Gravity.CENTER_VERTICAL
                     contentDescription=if(personId!=null) "$person 보기" else "$person 통화 보기";CallUi.onTap(this,action=openWho) }
             })
             if(asked.isNotEmpty()) meta.addView(CallUi.piece(a,asked,"task_who"))
-            // The name's 40dp of touch reaches over the title's last line and the room under it, so the line itself sits close.
-            outer.addView(meta,LinearLayout.LayoutParams(-1,-2).apply { topMargin=if(link) -CallUi.dp(a,6) else CallUi.dp(a,3);bottomMargin=if(link) -CallUi.dp(a,6) else 0 })
+            val spare=if(link) CallUi.touchSpare(a) else 0
+            outer.addView(meta,LinearLayout.LayoutParams(-1,-2).apply { topMargin=CallUi.dp(a,3)-spare;bottomMargin=-spare })
         }
         // 3. The AI's note.
         CallUi.aiNoteRow(a,item.aiNote)?.let { outer.addView(it) }

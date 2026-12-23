@@ -352,6 +352,10 @@ internal object CallUi {
     class FlowRow(a:Context,gapDp:Int=4):android.view.ViewGroup(a) {
         private val gap=dp(a,gapDp)
         private fun shown()=(0 until childCount).map(::getChildAt).filter { it.visibility!=View.GONE }
+        /** A piece's height without the room a link adds for the finger: lines follow each other by their words. */
+        private fun words(v:View)=(v as? TextView)?.layout?.let { it.height+v.compoundPaddingTop+v.compoundPaddingBottom } ?: v.measuredHeight
+        /** How far the tallest link reaches over its words: kept free above the first line and under the last ([touchSpare]). */
+        private fun over()=shown().maxOfOrNull { (it.measuredHeight-words(it)).coerceAtLeast(0)/2 } ?: 0
         /** The pieces of each line at a width of [w]. */
         private fun lines(w:Int):List<List<View>> {
             val out=ArrayList<ArrayList<View>>();var x=0
@@ -366,17 +370,22 @@ internal object CallUi {
             shown().forEach { it.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.AT_MOST),free) }
             val rows=lines(w)
             val wide=rows.maxOfOrNull { r -> r.sumOf { it.measuredWidth }+gap*(r.size-1) } ?: 0
-            setMeasuredDimension(if(MeasureSpec.getMode(widthSpec)==MeasureSpec.EXACTLY) w else wide,rows.sumOf { r -> r.maxOf { it.measuredHeight } })
+            setMeasuredDimension(if(MeasureSpec.getMode(widthSpec)==MeasureSpec.EXACTLY) w else wide,rows.sumOf { r -> r.maxOf(::words) }+2*over())
         }
         override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
-            var y=0
+            var y=over()
             lines(width).forEach { row ->
-                val h=row.maxOf { it.measuredHeight };var x=0
+                val h=row.maxOf(::words);var x=0
                 row.forEach { v -> val top=y+(h-v.measuredHeight)/2;v.layout(x,top,x+v.measuredWidth,top+v.measuredHeight);x+=v.measuredWidth+gap }
                 y+=h
             }
         }
     }
+    /** The height of a link's touch in a META line. */
+    const val LINK_DP=40
+    /** What [LINK_DP] leaves over a link's own words, above and below (less with large letters). A row takes it back from its margins,
+     * so its META line sits as close to the title with a link as without one. */
+    fun touchSpare(a:Context)=(dp(a,LINK_DP)-piece(a,"가","").apply { measure(0,0) }.measuredHeight).coerceAtLeast(0)/2
     /** v7.0: one piece of a row's META line (16sp, no padding). */
     fun piece(a:Context,value:String,tag:String,color:Int=SUBTLE,weight:Weight=Weight.REGULAR)=meta(a,value,color).apply { this.tag=tag;typeface=font(a,weight);setPadding(0,0,0,0) }
     /** "확인 필요" as the first piece of a META line, in amber ([more]: other words follow). */
@@ -419,6 +428,8 @@ internal object CallUi {
     /** Text link button ("전체 보기 ›"), 48dp tall; blue since v7.0 (blue words are the ones that can be pressed). */
     fun linkButton(a:Context,label:String,action:()->Unit)=Button(a).apply {
         base(a,label,null,action);setTextColor(ACCENT);textSize=META;background=ripple(a,null,12);minHeight=dp(a,48);minimumHeight=dp(a,48);setPadding(dp(a,10),0,dp(a,8),0)
+        // A button is at least 88dp wide by itself and centres its words: the link then stood 4dp short of the page's right edge.
+        minWidth=0;minimumWidth=dp(a,48)
     }
     /** A round button with only an icon (44dp by default): dial, back, more. Always has a spoken [description]. */
     fun iconButton(a:Context,kind:String,description:String,sizeDp:Int=44,iconDp:Int=22,tint:Int=INK,fill:Int?=CHIP,action:()->Unit)=ImageView(a).apply {
@@ -806,7 +817,7 @@ internal object CallUi {
                 col.addView(l,LayoutParams(-2,-2))
                 val big=android.text.SpannableString(number+unit).apply {
                     if(unit.isNotEmpty()) { setSpan(android.text.style.RelativeSizeSpan(19f/NUMBER),number.length,length,0);setSpan(android.text.style.ForegroundColorSpan(SUBTLE),number.length,length,0) } }
-                col.addView(text(a,"",NUMBER,true,color).apply { text=big;letterSpacing=-0.02f;fontFeatureSettings="tnum";setPadding(0,0,0,0);includeFontPadding=false;maxLines=1 },LayoutParams(-2,-2))
+                col.addView(text(a,"",NUMBER,true,color).apply { text=big;letterSpacing=-0.02f;setPadding(0,0,0,0);includeFontPadding=false;maxLines=1 },LayoutParams(-2,-2))
                 labels+=l;cols+=col;addView(col,LayoutParams(0,-2,1f))
             }
         }
@@ -876,7 +887,7 @@ internal object CallUi {
         head.addView(text(a,label,BODY).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
         head.addView(text(a,"${n}개",BODY,true).apply { setPadding(0,0,0,0);fontFeatureSettings="tnum" })
         addView(head)
-        addView(StackBar(a,listOf(n to SUBTLE,(max-n).coerceAtLeast(0) to CHIP),split=false),LinearLayout.LayoutParams(-1,dp(a,10)).apply { topMargin=dp(a,8) })
+        addView(StackBar(a,listOf(n to FAINT,(max-n).coerceAtLeast(0) to CHIP),split=false),LinearLayout.LayoutParams(-1,dp(a,10)).apply { topMargin=dp(a,8) })
     }
     /** A traffic light for a status line: the [label] as a grey aside on top, then the [value] in SemiBold with a round dot
      * in front of it (green when [good], amber otherwise). The same shape at every width, so the lights of one sheet line up. */
@@ -884,7 +895,7 @@ internal object CallUi {
         orientation=LinearLayout.VERTICAL;setPadding(0,dp(a,8),0,dp(a,8))
         // A light that names a place on the screen goes there when it is pressed (the screen does the scrolling).
         if(onPress!=null) { isClickable=true;isFocusable=true;background=ripple(a,null,12);onTap(this,action=onPress) }
-        val color=if(good) OK else AMBER
+        val color=if(good) OK else AMBER_RAIL
         contentDescription="$label, $value, "+(if(good) "정상" else "확인이 필요해요")
         val indent=dp(a,10+10)
         addView(caption(a,label,SUBTLE).apply { setPadding(indent,0,0,0) })

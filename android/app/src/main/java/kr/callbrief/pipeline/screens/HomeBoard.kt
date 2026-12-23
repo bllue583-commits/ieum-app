@@ -113,7 +113,7 @@ internal object HomeBoard {
             text=android.text.SpannableString(n).apply {
                 setSpan(android.text.style.RelativeSizeSpan(CallUi.META/DAYS),digits,length,0)
                 setSpan(android.text.style.ForegroundColorSpan(if(long) CallUi.AMBER else CallUi.INK),0,digits,0) }
-            setPadding(0,0,0,0);tag="board_days";fontFeatureSettings="tnum";gravity=Gravity.END },LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,12) })
+            setPadding(0,0,0,0);tag="board_days";gravity=Gravity.END },LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,12) })
         contentDescription=listOf(main,if(unsure) CallUi.UNSURE else "",sub,n).filter { it.isNotEmpty() }.joinToString(", ")
     }
     /** 전화할 곳 and 답을 기다리는 중: who first ("가나건설 박하늘 과장"), then what and when. */
