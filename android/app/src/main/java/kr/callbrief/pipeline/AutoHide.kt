@@ -31,7 +31,7 @@ internal object AutoHide {
     private val ID=Regex("[A-Za-z0-9_:.\\-]{1,80}")
     /** The items gone past the date by so many days are not "important" in the report any more while guard60 is in force ([demotes]). */
     const val DEMOTE_DAYS=8
-    val NAMES=listOf("r1","r1b","r2","r3","guard60","now")
+    private val NAMES=AutoClose.RULE_NAMES
     private val WAYS=mapOf(AutoClose.UPD to "upd",AutoClose.NEAR to "near",AutoClose.TALK2 to "talk2",AutoClose.TALK1 to "talk1")
 
     // ---- the switch ---------------------------------------------------------------------------------------------------
@@ -57,10 +57,10 @@ internal object AutoHide {
         val l=wanted(s).filter { stage(it)<STOPPED };if(l.isEmpty()) return AutoClose.Rules.NONE
         return AutoClose.Rules("r1" in l,if("r2" in l) (if(stage("r2")==LONGER) maxOf(quietDays(s),R2_LONG) else quietDays(s)) else null,
             if("r3" in l) (if(stage("r3")==LONGER) maxOf(pastDays(s),R3_LONG) else pastDays(s)) else null,
-            confirm="r1b" in l,old="guard60" in l,now="now" in l)
+            confirm=AutoClose.PLANNED.confirm.takeIf { "r1b" in l },guard=AutoClose.PLANNED.guard.takeIf { "guard60" in l },now="now" in l)
     }
     /** v6.8: an item [DEMOTE_DAYS] past its date is no longer "important" (the phone's report, the tidy's state). Only with guard60. */
-    fun demotes(context:Context):Boolean=runCatching { rules(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()).old }.getOrDefault(false)
+    fun demotes(context:Context):Boolean=runCatching { rules(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()).guard!=null }.getOrDefault(false)
     /** From the heartbeat's read of app/config.json, after [AutoClose.apply]. A rule that is no longer in force (or the switch)
      * lets its items go at once; a longer number of days works from the next night. */
     fun apply(context:Context,settings:kr.callbrief.SecureSettings,text:String?) {
@@ -79,7 +79,7 @@ internal object AutoHide {
         // [had], not [ids]: with the switch already off [ids] may be empty, and the cards of what comes back would stay as they are.
         if(left.size!=had.size) put(context,left,stored(s.opt(KEY)) ?: JSONObject(),had)
     }
-    private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { when(it) { "r1" -> r.said;"r1b" -> r.confirm;"r2" -> r.quiet!=null;"r3" -> r.past!=null;"guard60" -> r.old;"now" -> r.now;else -> false } }
+    private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { when(it) { "r1" -> r.said;"r1b" -> r.confirm!=null;"r2" -> r.quiet!=null;"r3" -> r.past!=null;"guard60" -> r.guard!=null;"now" -> r.now;else -> false } }
 
     // ---- the set ------------------------------------------------------------------------------------------------------
     @Volatile private var held:Pair<Context,Map<String,String>>?=null

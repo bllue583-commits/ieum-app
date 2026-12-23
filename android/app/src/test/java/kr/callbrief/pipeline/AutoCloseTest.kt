@@ -26,7 +26,7 @@ class AutoCloseTest {
     private fun run(events:List<AutoClose.Event>,vararg items:AutoClose.Item,at:Long=now)=AutoClose.replay(events,items.toList(),emptyList(),at)
     private fun JSONObject.r(rule:String):JSONObject=rule.split('.').fold(this) { o,k -> o.getJSONObject(k) }
     private fun JSONObject.are(vararg want:Pair<String,Int>) { val w=want.toMap()
-        for(k in listOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade")) assertEquals("$k in $this",w[k] ?: if(k=="talk1") w["talk2"] ?: 0 else 0,getInt(k)) }
+        for(k in listOf("seen","upd","near","done","talk2","talk1","quiet","young","guarded","noKey","tidyMade")) assertEquals("$k in $this",w[k] ?: if(k=="talk1") w["talk2"] ?: 0 else 0,getInt(k)) }
 
     @Test fun aCallThatSaysDoneClosesAndAnyLaterMentionCountsOnce() {
         val made=ev(at(0),op("create","i"));val done=ev(at(5),op("done_suggested","i"),text="철근 반입 끝났다")
@@ -78,7 +78,7 @@ class AutoCloseTest {
     @Test fun anAmountALaterCallBringsDoesNotTakeTheComingBackOut() {
         val list=listOf(ev(at(0),op("create","i")),ev(at(5),op("done_suggested","i")),ev(at(8),op("update","i","철근 30톤 반입")))
         val r=run(list,item(title="철근 30톤 반입",quote="30톤 들어와요"));r.r("r1").are("seen" to 1,"upd" to 1);assertEquals("held from now on",0,r.getJSONObject("now").getInt("r2d21"))
-        run(listOf(ev(at(0),op("create","i","철근 30톤 반입")),ev(at(5),op("done_suggested","i")),ev(at(8),op("update","i"))),item()).r("r1").are("held" to 1)
+        run(listOf(ev(at(0),op("create","i","철근 30톤 반입")),ev(at(5),op("done_suggested","i")),ev(at(8),op("update","i"))),item()).r("r1").are("guarded" to 1)
         val now=ev(at(0),AutoClose.Op("create","i","철근 반입","",true,now=true));run(listOf(now,ev(at(3),op("update","i","철근 30톤 반입"))),item(title="철근 30톤 반입")).r("skipNow").are("seen" to 1,"upd" to 1)
     }
     @Test fun anItemChangedAgainAndThenFinishedCameBack() {
@@ -123,7 +123,7 @@ class AutoCloseTest {
     }
     @Test fun anItemOfNoOneIsHeld() {
         val made=AutoClose.Event(at(0),at(0)+60_000,emptySet(),listOf(op("create","i")),"",false);val i=AutoClose.Item("i","철근 반입","","","open",null,null)
-        run(listOf(made),i).apply { r("r2.d14").are("held" to 1);assertEquals(0,getJSONObject("now").getInt("r2d21")) }
+        run(listOf(made),i).apply { r("r2.d14").are("noKey" to 1);assertEquals(0,getJSONObject("now").getInt("r2d21")) }
         assertTrue(AutoClose.quiet(listOf(made),listOf(i),emptyList(),now,AutoClose.Rules(true,14,3)).isEmpty())
     }
     @Test fun aTradeThatIsAlsoANameStaysInTheTitleAndWordsThatBeginAlikeAreOne() {
@@ -202,12 +202,45 @@ class AutoCloseTest {
         val now=run(list,item(status="merged"),item("x",status="done"),item("y",status="wrong"),item("z",status="needs_confirmation",due="2026-10-01"),item("w")).getJSONObject("now")
         assertEquals(listOf(2,1,1,1),listOf("open","confirm","noDue","past").map { now.getInt(it) })
     }
+    /** v6.7 (design v6.6~v7.0 6-2): every open item once, by the first rule that holds or by why none does. */
+    @Test fun thePlanCountsEveryOpenItemOnce() {
+        fun two(e:List<AutoClose.Event>,vararg i:AutoClose.Item)=run(e,*i).r("plan").let { p -> listOf("talk1","talk2").map { k -> p.r(k).let { o -> o.keys().asSequence().filter { it!="left" && o.getInt(it)>0 }.associateWith { o.getInt(it) }.also { m -> assertEquals(i.count { it.status!="done" },m.values.sum())
+            assertEquals(m.filterKeys { it !in AutoClose.RULE_NAMES }.values.sum(),o.getInt("left")) } } } }
+        fun one(e:List<AutoClose.Event>,i:AutoClose.Item=item())=two(e,i).let { (x,y) -> assertEquals(x,y);x.keys.single() }
+        fun made(d:Int,due:String="",title:String="철근 반입",now:Boolean=false)=ev(at(d),AutoClose.Op("create","i",title,due,true,now))
+        val d=80 // today
+        assertEquals("r2",one(listOf(made(d-15))));assertEquals("young",one(listOf(made(d-13))))
+        assertEquals("r1",one(listOf(made(d-2),ev(at(d-1),op("done_suggested","i")))))
+        val confirm=item(status="needs_confirmation");assertEquals("r1b",one(listOf(made(d-4)),confirm));assertEquals("young",one(listOf(made(d-2)),confirm))
+        fun due(back:Long)=CallRecordStore.kstDay(now).minusDays(back).toString()
+        for((back,want) in listOf(1L to "r1b",0L to "young",-3L to "young")) assertEquals(want,one(listOf(made(d-10,due(back))),item(status="needs_confirmation",due=due(back))))
+        assertEquals("r3",one(listOf(made(d-20,due(9))),item(due=due(9))));assertEquals("young",one(listOf(made(d-20,due(6))),item(due=due(6))))
+        assertEquals("guarded",one(listOf(made(d-59,title="철근 30톤 반입")),item(title="철근 30톤 반입")));assertEquals("guard60",one(listOf(made(d-61,title="철근 30톤 반입")),item(title="철근 30톤 반입")))
+        assertEquals("a date less than sixty days ago","guarded",one(listOf(made(d-70,due(50),"철근 30톤 반입")),item(title="철근 30톤 반입",due=due(50))))
+        assertEquals("now",one(listOf(made(d-1,now=true))));assertEquals("said again","young",one(listOf(made(d-2,now=true),ev(at(d-1),op("update","i")))))
+        assertEquals("lost",one(emptyList()));assertEquals("user",one(listOf(made(d-30)),AutoClose.Item("i","철근 반입","","","open",null,"a",ours=false)))
+        assertEquals("noKey",one(listOf(AutoClose.Event(at(1),at(1)+1,emptySet(),listOf(op("create","i")),"",false)),AutoClose.Item("i","철근 반입","","","open",null,null)))
+        // One word said again: kept by the clock in use, gone by the slower one; two words keep it by both.
+        assertEquals(listOf(mapOf("wound" to 1),mapOf("r2" to 1)),two(listOf(made(d-30),ev(at(d-5),text="철근이 온다")),item()))
+        assertEquals("young",one(listOf(made(d-30),ev(at(d-5),text="철근 반입이 늦는다"))))
+        two(listOf(made(d-30)),item(),item("x",status="done"),item("y"))
+    }
+    @Test fun whatTheSlowerClockClosesIsCountedApart() {
+        val made=ev(at(0),op("create","i"));val word=ev(at(10),text="철근이 온다")
+        run(listOf(made,ev(at(20),op("update","i"))),item()).r("clock").apply { r("both").are("seen" to 1,"upd" to 1);r("two").are() }
+        run(listOf(made,word,ev(at(20),op("update","i"))),item()).r("clock").apply { r("both").are();r("two").are("seen" to 1,"upd" to 1) }
+    }
+    /** What v6.8 turns on: none of the new rules holds unless it is asked for. */
+    @Test fun theNewRulesHoldOnlyWhenAskedFor() {
+        val e=listOf(ev(at(0),AutoClose.Op("create","i","철근 30톤 반입","",true,true)));val i=listOf(item(title="철근 30톤 반입",status="needs_confirmation"))
+        assertTrue(AutoClose.quiet(e,i,emptyList(),now,AutoClose.Rules(true,14,3)).isEmpty());assertEquals(mapOf("i" to "guard60"),AutoClose.quiet(e,i,emptyList(),now,AutoClose.PLANNED))
+    }
     @Test fun moneyAmountsAndSafetyAreHeldBackFromTheQuietRules() {
         for(t in listOf("철근 30톤 반입","기성 청구","안전 점검표 보내기","도급 계약서 받기","3,500만원 송금","삼백만 원 보내기","돈 보내기","레미콘 24루베","펌프카 2대")) assertTrue(t,AutoClose.guarded(t))
         for(t in listOf("3층 타설 일정 확인","11/5 철근 반입","도면 보내기","2공구 회의","5월 3일 오전 9시 미팅","3개월 뒤 연락","돈까스집 예약")) assertFalse(t,AutoClose.guarded(t))
         val list=listOf(ev(at(0),op("create","i")),ev(at(30),op("done_suggested","i")),ev(at(33)))
         val r=run(list,item(quote="삼십 톤, 30톤 들어와요"))
-        r.r("r2.d14").are("held" to 1);r.r("r1").are("held" to 1)
+        r.r("r2.d14").are("guarded" to 1);r.r("r1").are("guarded" to 1)
         assertEquals("never hidden, so not in now either",0,r.getJSONObject("now").getInt("r1"))
     }
     @Test fun nowSaysWhatEachRuleWouldCloseToday() {
@@ -307,10 +340,10 @@ class AutoCloseTest {
         r.getJSONObject("r1").put("name","김민수").put("seen","셋")
         val h=AutoClose.heartbeat(r.toString())!!
         assertFalse(h.toString(),Regex("[가-힣]").containsMatchIn(h.toString()));assertTrue(h.isNull("err"));assertEquals("2026-12-24",h.getString("day"))
-        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now","skipNow"),h.keys().asSequence().toSet())
-        assertEquals(setOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade","cos"),h.r("r3.d14").keys().asSequence().toSet())
-        assertEquals("SLOW",AutoClose.heartbeat("""{"v":4,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
-        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":3,"day":"2026-12-24","ms":12,"items":3}"""))
+        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now","skipNow","clock","plan","mentionMs"),h.keys().asSequence().toSet())
+        assertEquals(setOf("seen","upd","near","done","talk2","talk1","quiet","young","guarded","noKey","tidyMade","cos"),h.r("r3.d14").keys().asSequence().toSet())
+        assertEquals("SLOW",AutoClose.heartbeat("""{"v":5,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
+        assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":4,"day":"2026-12-24","ms":12,"items":3}"""))
         assertNull(AutoClose.heartbeat(null));assertNull(AutoClose.heartbeat("x"))
     }
     @Test fun aStopEndsTheReplay() {

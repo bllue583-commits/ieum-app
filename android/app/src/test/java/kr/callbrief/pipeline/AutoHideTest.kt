@@ -75,6 +75,16 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         switch("""{"tasks":{"autoClose":"count"}}""")
         assertEquals("off: all back at the next read",listOf(id),shown());assertFalse(store { it.tidyState(true,now) }.has("quiet"));assertArrayEquals(before,sealed.readBytes())
     }
+    /** v6.7: how long a call takes to look through what the plan hides, measured without hiding or writing anything. */
+    @Test fun theLookOfACallIsTimedOverThePlannedItems() {
+        fun look(inCall:Boolean=false):JSONObject? { var t=0L;return store { AutoClose.mentionMs(it,now,{ inCall },{ t++ }) } }
+        val id=call("가나건재","인사만 나눔",task("create","창호 도면 송부")).single().itemId;assertNull("nothing to look through",look())
+        now+=20*day;val before=StatusLights.dbFile(context).readBytes();val m=look()!!
+        assertEquals(1,m.getInt("n"));assertTrue(m.toString(),m.getLong("p50")>0 && m.getLong("max")>=m.getLong("p50"));assertNull(look(inCall=true))
+        assertEquals(listOf(id),shown());assertArrayEquals(before,StatusLights.dbFile(context).readBytes())
+        fun plan()=store { AutoClose.count(it,now,{ false },{ 0L }) }!!.getJSONObject("plan").getJSONObject("talk1")
+        assertEquals(1,plan().getInt("r2"));sql { it.execute("UPDATE workflow_items SET revision=revision+1 WHERE id=?",id) };plan().let { assertEquals("changed by the user",1,it.getInt("user"));assertEquals(1,it.getInt("left")) }
+    }
     @Test fun aHiddenItemIsNotSentWithTheNextCallAndAnUpdateBringsItBack() {
         on();val id=quietItem()
         val t=CallTranscript("rec9",1,"9".repeat(64),now,60_000,"010-5555-6666","자막",emptyList(),"m","b".repeat(64),true)
@@ -174,7 +184,7 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     /** The names of v6.8 are taken, one unknown name still leaves the whole list as it was. */
     @Test fun theSixNames() {
         switch("""{"tasks":{"autoClose":"on","rules":["r1","r1b","r2","r3","guard60","now"]}}""")
-        AutoHide.rules(settings.snapshot()).let { r -> assertTrue(r.said && r.confirm && r.old && r.now);assertEquals(14,r.quiet);assertEquals(7,r.past) }
+        AutoHide.rules(settings.snapshot()).let { r -> assertTrue(r.said && r.now);assertEquals(3,r.confirm);assertEquals(60,r.guard);assertEquals(14,r.quiet);assertEquals(7,r.past) }
         switch("""{"tasks":{"rules":["r1","r7"]}}""");assertEquals(14,AutoHide.rules(settings.snapshot()).quiet)
     }
     /** Hidden, met by a call of the same company that says nothing of it (once), a new item of that company, then brought back. */
@@ -231,6 +241,34 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         fun tag(due:String,demote:Boolean)=kr.callbrief.pipeline.report.ReportFetch.tag(OpenItem("i","견적 회신",due,"open",1,"",null,null,now),today,false,demote)
         assertEquals("important",tag("2026-12-16",true));assertEquals("request",tag("2026-12-15",true));assertEquals("important",tag("2026-12-15",false));assertEquals("important",tag("2026-12-23",true))
         switch("""{"tasks":{"autoClose":"on","rules":["guard60"]}}""");assertTrue(AutoHide.demotes(context));assertTrue(store { it.tidyState(true,now) }.getBoolean("demotePast"))
+    }
+    private fun only(rule:String)=switch("""{"tasks":{"autoClose":"on","rules":["$rule"]}}""")
+    private fun hidden()=AutoHide.ids(context)
+    /** "끝났는지 확인", three days from the last word on it, and never while its date is ahead. */
+    @Test fun lookedDoneAndThreeDaysUnheardOf() {
+        only("r1b");val id=call("가나건재","인사",task("create","창호 도면 송부")).single().itemId
+        now+=4*day;night();assertTrue("still open",hidden().isEmpty())
+        sql { it.execute("UPDATE workflow_items SET status='needs_confirmation',due_text='2026-12-30' WHERE id=?",id) }
+        now+=day;night();assertTrue("its date is ahead",hidden().isEmpty())
+        sql { it.execute("UPDATE workflow_items SET due_text='' WHERE id=?",id) };now+=day;night();assertEquals(mapOf(id to "r1b"),hidden())
+        now+=day;call("가나건재","창호 치수를 다시 재기로 함");now+=2*day;night();assertTrue("spoken of two days ago",hidden().isEmpty())
+        now+=day;night();assertEquals(mapOf(id to "r1b"),hidden())
+    }
+    /** An item with a guarded word: no other rule takes it, this one after 60 days. */
+    @Test fun aGuardedItemGoesAfterSixtyDays() {
+        val id=call("가나건재","인사",task("create","견적서 회신")).single().itemId
+        on();now+=59*day;night();assertTrue(hidden().isEmpty())
+        only("guard60");now+=day/2;night();assertTrue("59 days",hidden().isEmpty())
+        now+=day;night();assertEquals(mapOf(id to "guard60"),hidden())
+    }
+    /** A job marked "now" goes the next night; brought back by another caller through its title alone, it is not hidden again. */
+    @Test fun aNowJobGoesTheNextNightAndOnceSpokenOfStays() {
+        only("now");val id=call("가나건재","인사",task("create","현장으로 이동").put("nature","now"),task("create","벽지 고르기")).first().itemId
+        now+=day;night();assertEquals(mapOf(id to "now"),hidden())
+        now+=day;val t=CallTranscript("rec9",1,"9".repeat(64),now,60_000,"010-9999-1111","자막",emptyList(),"m","b".repeat(64),true)
+        val a=JSONObject().put("summary","인사").put("keyPoints",JSONArray()).put("tasks",JSONArray().put(task("create","현장으로 이동")))
+        store { db -> db.insert(t);db.applyAnalysis(CallRecordStore.recordId(t),ClaudeCallAnalysis.parse(a)) }
+        assertTrue(hidden().isEmpty());repeat(3) { now+=day;night();assertTrue(hidden().isEmpty()) }
     }
     @Test fun theHeartbeatHasNoWords() {
         on();quietItem()

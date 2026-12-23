@@ -148,8 +148,7 @@ class ConfigCheckTest(unittest.TestCase):
         src = open(os.path.join(main, "AutoClose.kt"), encoding="utf-8").read()
         for name, want in (("QUIET", cc.QUIET_DAYS), ("PAST", cc.PAST_DAYS)):
             self.assertEqual(tuple(int(x) for x in re.search(r"val %s=listOf\(([0-9,]+)\)" % name, src).group(1).split(",")), want)
-        hide = open(os.path.join(main, "AutoHide.kt"), encoding="utf-8").read()
-        self.assertEqual(tuple(re.findall(r'"(\w+)"', re.search(r"val NAMES=listOf\(([^)]+)\)", hide).group(1))), cc.HIDE_RULES)
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', re.search(r"val RULE_NAMES=listOf\(([^)]+)\)", src).group(1))), cc.HIDE_RULES)
         self.assertEqual(1, len(cc.dropped({}, {"tasks": {"autoClose": "off"}})))
         self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
 
