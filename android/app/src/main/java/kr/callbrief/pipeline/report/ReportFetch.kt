@@ -209,24 +209,25 @@ object ReportFetch {
     /** The open to-dos as the home screen ranks them ("먼저 볼 체크할 일" first: asked today or to check, then the newest). */
     fun phoneReport(app:Context,day:LocalDate):JSONObject {
         val open=runCatching { kr.callbrief.IeumApplication.store(app).openItems() }.getOrDefault(emptyList())
-        return phoneReport(day,open)
+        return phoneReport(day,open,kr.callbrief.pipeline.AutoHide.demotes(app))
     }
-    internal fun phoneReport(day:LocalDate,open:List<OpenItem>):JSONObject {
+    internal fun phoneReport(day:LocalDate,open:List<OpenItem>,demote:Boolean=false):JSONObject {
         val first=kr.callbrief.pipeline.HomeScreen.firstLook(open,day)
         val ranked=(first+TaskActions.ordered(open).filter { it !in first }).take(KakaoReport.TODAY_MAX)
         val today=JSONArray()
         ranked.forEach { i -> val confirm=i.status=="needs_confirmation" || i.tentative
             today.put(JSONObject().put("id",i.id).put("what",i.title).put("who",i.company ?: i.counterpart ?: "")
-            .put("since",since(i.createdMs,day)).put("status",if(confirm) "확인 필요" else "").put("check",false).put("tag",tag(i,day,confirm))) }
+            .put("since",since(i.createdMs,day)).put("status",if(confirm) "확인 필요" else "").put("check",false).put("tag",tag(i,day,confirm,demote))) }
         return JSONObject().put("day",day.toString()).put("generatedMs",clock())
             .put("head",JSONObject().put("calls",0).put("newChecks",0).put("todayChecks",open.size).put("issues",0))
             .put("yesterday",JSONArray()).put("today",today).put("inProgress",JSONArray()).put("check",JSONArray())
     }
     /** r18: the phone's own tag (it has no record to read): important when the due day is today or past, confirm for a to-do
-     * to check, else request (the tidy's other tags need the calls). */
-    internal fun tag(i:OpenItem,day:LocalDate,confirm:Boolean):String {
+     * to check, else request (the tidy's other tags need the calls). [demote] (v6.8, [kr.callbrief.pipeline.AutoHide.demotes]): not important
+     * any more from the 8th day past the date on. */
+    internal fun tag(i:OpenItem,day:LocalDate,confirm:Boolean,demote:Boolean=false):String {
         val due=runCatching { LocalDate.parse(i.due.take(10)) }.getOrNull()
-        return when { due!=null && !due.isAfter(day) -> "important";confirm -> KakaoReport.TAG_CHECK;else -> KakaoReport.TAG_DEFAULT }
+        return when { due!=null && !due.isAfter(day) && !(demote && !due.plusDays(kr.callbrief.pipeline.AutoHide.DEMOTE_DAYS.toLong()).isAfter(day)) -> "important";confirm -> KakaoReport.TAG_CHECK;else -> KakaoReport.TAG_DEFAULT }
     }
     /** "오늘 요청", "어제 요청", "3일 전 요청" (the report's own words for when it was asked, 1절). */
     internal fun since(createdMs:Long,day:LocalDate):String {

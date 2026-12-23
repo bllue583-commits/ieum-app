@@ -264,8 +264,8 @@ internal object AutoClose {
     fun companyKey(id:String)="c:$id"
 
     /** v6.0: the rules in force: a call said done; quiet for so many days; past the date by so many days. */
-    class Rules(val said:Boolean,val quiet:Int?,val past:Int?) {
-        val none:Boolean get()=!said && quiet==null && past==null
+    class Rules(val said:Boolean,val quiet:Int?,val past:Int?,val confirm:Boolean=false,val old:Boolean=false,val now:Boolean=false) {
+        val none:Boolean get()=!said && quiet==null && past==null && !confirm && !old && !now
         companion object { val NONE=Rules(false,null,null) }
     }
     /** v6.0: the open items a rule holds for now, each with its rule (the first of r1, r2, r3). The other way in to the same

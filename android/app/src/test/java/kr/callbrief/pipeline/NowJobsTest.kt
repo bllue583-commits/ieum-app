@@ -62,8 +62,9 @@ class NowJobsTest:ProtectedTextHostTestBase() {
     }
     @Test fun aLaterOneIsNotMarked() { val (a,open)=applied(task("현장으로 이동",nature="later"));assertEquals(1,open.size);assertFalse(a.single().now) }
     @Test fun offMarksNothing() { mode("off");val (a,open)=applied(task("현장으로 이동"));assertEquals(1,open.size);assertFalse(a.single().now) }
-    @Test fun onLeavesItOutAndSaysWhy() {
-        mode("on");val (a,open)=applied(task("현장으로 이동"));assertTrue(open.isEmpty())
-        assertFalse(a.single().applied);assertEquals(NowJobs.REASON,a.single().reason);assertTrue(a.single().now)
+    /** v6.8: no "on" any more; one stored by an earlier build counts, and the item is made. */
+    @Test fun anOldOnMakesTheItemAndMarksIt() {
+        mode("on");assertFalse(SecureSettings(context).snapshot().has(NowJobs.SWITCH));SecureSettings(context).update { it.put(NowJobs.SWITCH,"on") }
+        val (a,open)=applied(task("현장으로 이동"));assertEquals(1,open.size);assertTrue(a.single().applied);assertTrue(a.single().now)
     }
 }

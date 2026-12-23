@@ -157,6 +157,81 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         settings.update { it.put(AutoHide.KEY,"""{"day":"2026-12-24","ids":{"x') OR 1=1 --":"r1","$id":"r9"}}""") }
         assertTrue(AutoHide.heartbeat(settings.snapshot()).getJSONObject("hidden").getInt("r1")==0)
     }
+    // ---- v6.8 (design v6.6-v7.0 6절) ------------------------------------------------------------------------------------
+    private fun hide(rule:String)=AutoHide.heartbeat(settings.snapshot()).getJSONObject("hide").getJSONObject(rule)
+    /** It goes out switched off: with every rule listed but "count" (or nothing at all) nothing is worked out, hidden, stored or said. */
+    @Test fun switchedOffEverythingIsAsBefore() {
+        val id=call("가나건재","인사",task("create","창호 도면 송부",due="2026-11-02")).single().itemId;now+=80*day
+        val sealed=StatusLights.dbFile(context);val before=sealed.readBytes()
+        for(config in listOf("{}","""{"tasks":{"autoClose":"count","rules":["r1","r1b","r2","r3","guard60","now"],"quietDays":14,"pastDays":7}}""")) {
+            switch(config);night();assertEquals(listOf(id),shown())
+            val s=settings.snapshot();assertFalse(s.has(AutoHide.KEY));assertFalse(s.has(AutoHide.STATS));assertFalse(AutoHide.demotes(context))
+            store { val t=it.tidyState(true,now);assertFalse(t.has("quiet"));assertFalse(t.has("demotePast"));assertEquals(1,t.getJSONArray("tasks").length()) }
+            assertEquals("important",kr.callbrief.pipeline.report.ReportFetch.phoneReport(context,CallRecordStore.kstDay(now)).getJSONArray("today").getJSONObject(0).getString("tag"))
+        }
+        assertArrayEquals(before,sealed.readBytes())
+    }
+    /** The names of v6.8 are taken, one unknown name still leaves the whole list as it was. */
+    @Test fun theSixNames() {
+        switch("""{"tasks":{"autoClose":"on","rules":["r1","r1b","r2","r3","guard60","now"]}}""")
+        AutoHide.rules(settings.snapshot()).let { r -> assertTrue(r.said && r.confirm && r.old && r.now);assertEquals(14,r.quiet);assertEquals(7,r.past) }
+        switch("""{"tasks":{"rules":["r1","r7"]}}""");assertEquals(14,AutoHide.rules(settings.snapshot()).quiet)
+    }
+    /** Hidden, met by a call of the same company that says nothing of it (once), a new item of that company, then brought back. */
+    @Test fun eachRuleIsCountedOnItsOwn() {
+        on();quietItem();hide("r2").let { assertEquals(1,it.getInt("hid"));assertEquals(0,it.getInt("seen"));assertEquals(now,it.getLong("sinceMs")) }
+        now+=day;call("다라설비","인사",task("create","벽지 고르기"));assertEquals("another company",0,hide("r2").getInt("seen"))
+        assertEquals(0,AutoHide.heartbeat(settings.snapshot()).getInt("dupAfterHide"))
+        repeat(2) { now+=day;call("가나건재","인사만 나눔") };assertEquals("met once",1,hide("r2").getInt("seen"))
+        call("가나건재","인사",task("create","타일 색상 회신"))
+        assertEquals(1,AutoHide.heartbeat(settings.snapshot()).getInt("dupAfterHide"));assertEquals(1,AutoHide.ids(context).size)
+        night();assertEquals("kept through the next night",1,hide("r2").getInt("hid"))
+        now+=day;call("가나건재","인사",task("create","창호 도면 송부"))
+        hide("r2").let { assertEquals(1,it.getInt("near"));assertEquals(1,it.getInt("seen"));assertEquals(1,it.getInt("hid")) }
+        assertTrue(AutoHide.ids(context).isEmpty())
+    }
+    @Test fun aNewItemLongAfterTheHidingIsNoDuplicate() {
+        on();quietItem();now+=15*day;call("가나건재","인사",task("create","타일 색상 회신"))
+        assertEquals(0,AutoHide.heartbeat(settings.snapshot()).getInt("dupAfterHide"));assertEquals(1,hide("r2").getInt("seen"))
+    }
+    /** Asked for again, "끝났는지 확인" is over: the rule for those does not hide it again three days on. A call from before does not. */
+    @Test fun askedForAgainItIsOpenAgain() {
+        on();val id=quietItem()
+        fun status()=store { it.openItems() }.singleOrNull()?.status
+        sql { p -> p.execute("UPDATE workflow_items SET status='needs_confirmation' WHERE id=?",id) }
+        val late=now;now=start-day;call("가나건재","인사",task("create","창호 도면 송부"));now=late;assertEquals("needs_confirmation",status())
+        now+=20*day;night();assertTrue(shown().isEmpty())
+        now+=day;call("가나건재","인사",task("create","창호 도면 송부"));assertEquals("open",status());assertEquals(listOf(id),shown())
+    }
+    private fun numbers(rule:String,hid:Int,seen:Int,upd:Int,near:Int=0,since:Long=now-14*day,stage:Int=0)=settings.update { it.put(AutoHide.STATS,
+        JSONObject().put("on",JSONArray(listOf("r1","r2"))).put("by",JSONObject().put(rule,JSONObject().put("sinceMs",since).put("hid",hid).put("seen",seen).put("upd",upd).put("near",near).put("stage",stage))).toString()) }
+    private fun judged()=AutoHide.judge(settings.snapshot(),now)?.let { n -> settings.snapshot().put(AutoHide.STATS,n.toString()) }?.let(AutoHide::rules)
+    /** 14 days, more than 50 hidden, more than 15% of the ones met came back by a change or a like item: longer days, then off. */
+    @Test fun theStop() {
+        on()
+        numbers("r2",51,40,3,3);assertNull("exactly 15%",judged());numbers("r2",50,40,9);assertNull("50 hidden",judged())
+        numbers("r2",51,40,9,since=now-14*day+1);assertNull("the first 14 days",judged());numbers("r2",51,0,0);assertNull(judged())
+        numbers("r2",51,40,4,3);assertEquals(21,judged()!!.quiet)
+        numbers("r2",51,40,7,stage=AutoHide.LONGER);judged()!!.let { assertNull(it.quiet);assertTrue("the other rule goes on",it.said) }
+        numbers("r1",51,40,7);judged()!!.let { assertFalse("no days to lengthen",it.said);assertEquals(14,it.quiet) }
+        switch("""{"tasks":{"quietDays":21}}""");numbers("r2",51,40,7);assertNull("on 21 days already",judged()!!.quiet)
+    }
+    /** The night applies it: items quiet for less than the longer days show again, and a rule switched off and on starts anew. */
+    @Test fun theNightStopsAndSwitchingOnAgainStartsAnew() {
+        on();val id=call("가나건재","인사",task("create","창호 도면 송부")).single().itemId;now+=15*day;night();assertEquals(setOf(id),AutoHide.ids(context).keys)
+        now+=day;numbers("r2",51,40,7);night();assertEquals("16 days, 21 now",listOf(id),shown());assertEquals(1,hide("r2").getInt("stage"));assertEquals(0,hide("r2").getInt("hid"))
+        numbers("r2",51,40,7,stage=AutoHide.LONGER);now+=day;night();assertEquals(2,hide("r2").getInt("stage"));assertEquals("the numbers that stopped it stay",51,hide("r2").getInt("hid"))
+        now+=30*day;night();assertEquals(listOf(id),shown())
+        switch("""{"tasks":{"rules":["r1"]}}""");assertEquals(2,hide("r2").getInt("stage"));on();assertFalse(AutoHide.heartbeat(settings.snapshot()).getJSONObject("hide").has("r2"))
+        night();now+=day;night();assertEquals(mapOf(id to "r2"),AutoHide.ids(context))
+    }
+    /** Only with guard60: from the 8th day past its date an item is no longer "important". */
+    @Test fun longPastItsDateIsNotImportant() {
+        val today=java.time.LocalDate.parse("2026-12-23")
+        fun tag(due:String,demote:Boolean)=kr.callbrief.pipeline.report.ReportFetch.tag(OpenItem("i","견적 회신",due,"open",1,"",null,null,now),today,false,demote)
+        assertEquals("important",tag("2026-12-16",true));assertEquals("request",tag("2026-12-15",true));assertEquals("important",tag("2026-12-15",false));assertEquals("important",tag("2026-12-23",true))
+        switch("""{"tasks":{"autoClose":"on","rules":["guard60"]}}""");assertTrue(AutoHide.demotes(context));assertTrue(store { it.tidyState(true,now) }.getBoolean("demotePast"))
+    }
     @Test fun theHeartbeatHasNoWords() {
         on();quietItem()
         val h=PhoneStatus.build(PhoneStatus.Input(now,"6.0",1L,0,null,0L,0L,"READY","","",1,v37=PhoneStatus.V37(autoHide=AutoHide.heartbeat(settings.snapshot())))).getJSONObject("autoClose")

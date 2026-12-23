@@ -8,17 +8,30 @@ import org.json.JSONObject
  * lists. Their rows are not touched: [ids] is worked out once a night from the analyses ([CallRecordStore.autoCloseQuiet]) and
  * kept in settings, and every list leaves those ids out when it reads. A call that mentions one takes it out of the set at
  * once ([heard]). Off, or a set that cannot be read, means every item shows. Switches: `tasks.autoClose` "on" and
- * `tasks.rules`, `tasks.quietDays`, `tasks.pastDays` of app/config.json; both are needed, and it goes out off. */
+ * `tasks.rules`, `tasks.quietDays`, `tasks.pastDays` of app/config.json; both are needed, and it goes out off.
+ * v6.8 (design v6.6-v7.0 6절): six rules, counted each on its own ([STATS]), and a rule whose items come back too often gets
+ * longer days, then stops ([judge]). Hiding is no success and coming back no proof of harm: the stop is an alarm. */
 internal object AutoHide {
-    /** Settings: {day, atMs, err, ids{item id: rule}}, a JSON text. */
+    /** Settings: {day, atMs, err, ids{item id: rule}, since{item id: when it was hidden}, met{item id: true: a call it could have been
+     * told in came since}}, a JSON text. */
     const val KEY="autoCloseHidden"
-    /** Settings: {upd, near, talk2, talk1}: hidden items a call brought back, since the first time. */
-    const val BACK="autoCloseBack"
+    /** v6.8. Settings: {on[]: the rules switched on, dup, by{rule: {sinceMs, hid, seen, upd, near, talk2, talk1, stage}}}. hid: hidden so
+     * far; seen: a call with the same counterpart or company came after that; then the ways they came back; dup: new items of the
+     * same counterpart or company within [DUP_DAYS] of a hiding. A rule switched on again starts from nothing. */
+    const val STATS="autoCloseStats"
+    const val DUP_DAYS=14
+    /** The stop: not in the first days, not before so many were hidden, then when upd and near pass this share (%) of seen. */
+    const val STOP_DAYS=14;const val STOP_HID=50;const val STOP_PCT=15
+    /** stage: [LONGER] days (r2 21, r3 14), then [STOPPED]; a rule without days, or on those days already, stops at once. */
+    const val LONGER=1;const val STOPPED=2
+    private const val R2_LONG=21;private const val R3_LONG=14
     /** Settings: {rules[], quietDays, pastDays}, the parts app/config.json gave. */
     const val RULES="tasksRules"
     private const val TAG="ieum.autohide"
     private val ID=Regex("[A-Za-z0-9_:.\\-]{1,80}")
-    private val NAMES=listOf("r1","r2","r3")
+    /** The items gone past the date by so many days are not "important" in the report any more while guard60 is in force ([demotes]). */
+    const val DEMOTE_DAYS=8
+    val NAMES=listOf("r1","r1b","r2","r3","guard60","now")
     private val WAYS=mapOf(AutoClose.UPD to "upd",AutoClose.NEAR to "near",AutoClose.TALK2 to "talk2",AutoClose.TALK1 to "talk1")
 
     // ---- the switch ---------------------------------------------------------------------------------------------------
@@ -32,14 +45,22 @@ internal object AutoHide {
         return out.takeIf { it.length()>0 }
     }
     private fun stored(v:Any?):JSONObject?=when(v) { is JSONObject -> v;is String -> runCatching { JSONObject(v) }.getOrNull();else -> null }
-    /** The rules in force: none unless the switch is "on" and the list names them. */
+    private fun names(a:org.json.JSONArray?)=a?.let { (0 until it.length()).map { i -> it.optString(i) } }.orEmpty().filter { it in NAMES }
+    /** The rules app/config.json switches on: none unless the switch is "on" and the list names them. */
+    private fun wanted(s:JSONObject?):List<String> = if(AutoClose.mode(s)!=AutoClose.ON) emptyList() else names(stored(s?.opt(RULES))?.optJSONArray("rules"))
+    private fun quietDays(s:JSONObject?)=stored(s?.opt(RULES))?.optInt("quietDays",14)?.takeIf { it in AutoClose.QUIET } ?: 14
+    private fun pastDays(s:JSONObject?)=stored(s?.opt(RULES))?.optInt("pastDays",7)?.takeIf { it in AutoClose.PAST } ?: 7
+    private fun by(stats:JSONObject?,rule:String)=stats?.optJSONObject("by")?.optJSONObject(rule)
+    /** The rules in force: the ones switched on, as far as their own numbers have not stopped them. */
     fun rules(s:JSONObject?):AutoClose.Rules {
-        if(AutoClose.mode(s)!=AutoClose.ON) return AutoClose.Rules.NONE
-        val o=stored(s?.opt(RULES)) ?: return AutoClose.Rules.NONE
-        val l=o.optJSONArray("rules")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
-        return AutoClose.Rules("r1" in l,if("r2" in l) o.optInt("quietDays",21).takeIf { it in AutoClose.QUIET } ?: 21 else null,
-            if("r3" in l) o.optInt("pastDays",7).takeIf { it in AutoClose.PAST } ?: 7 else null)
+        val stats=stored(s?.opt(STATS));fun stage(r:String)=by(stats,r)?.optInt("stage") ?: 0
+        val l=wanted(s).filter { stage(it)<STOPPED };if(l.isEmpty()) return AutoClose.Rules.NONE
+        return AutoClose.Rules("r1" in l,if("r2" in l) (if(stage("r2")==LONGER) maxOf(quietDays(s),R2_LONG) else quietDays(s)) else null,
+            if("r3" in l) (if(stage("r3")==LONGER) maxOf(pastDays(s),R3_LONG) else pastDays(s)) else null,
+            confirm="r1b" in l,old="guard60" in l,now="now" in l)
     }
+    /** v6.8: an item [DEMOTE_DAYS] past its date is no longer "important" (the phone's report, the tidy's state). Only with guard60. */
+    fun demotes(context:Context):Boolean=runCatching { rules(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()).old }.getOrDefault(false)
     /** From the heartbeat's read of app/config.json, after [AutoClose.apply]. A rule that is no longer in force (or the switch)
      * lets its items go at once; a longer number of days works from the next night. */
     fun apply(context:Context,settings:kr.callbrief.SecureSettings,text:String?) {
@@ -48,12 +69,17 @@ internal object AutoHide {
             val now=stored(settings.snapshot().opt(RULES)) ?: JSONObject();val next=JSONObject(now.toString());want.keys().forEach { next.put(it,want.get(it)) }
             if(next.toString()!=now.toString()) settings.update { it.put(RULES,next.toString()) }
         }
+        // A rule switched on (again) counts from here; one switched off keeps its numbers to be read.
+        val on=wanted(settings.snapshot())
+        if(on!=names(stored(settings.snapshot().opt(STATS))?.optJSONArray("on"))) settings.update { x ->
+            val n=stored(x.opt(STATS)) ?: JSONObject();val new=on-names(n.optJSONArray("on")).toSet()
+            n.put("on",org.json.JSONArray(on)).optJSONObject("by")?.let { b -> new.forEach { b.remove(it) } };x.put(STATS,n.toString()) }
         val s=settings.snapshot();val had=idsOf(s.opt(KEY));if(had.isEmpty()) return
         val left=allowed(had,rules(s))
         // [had], not [ids]: with the switch already off [ids] may be empty, and the cards of what comes back would stay as they are.
         if(left.size!=had.size) put(context,left,stored(s.opt(KEY)) ?: JSONObject(),had)
     }
-    private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { it=="r1" && r.said || it=="r2" && r.quiet!=null || it=="r3" && r.past!=null }
+    private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { when(it) { "r1" -> r.said;"r1b" -> r.confirm;"r2" -> r.quiet!=null;"r3" -> r.past!=null;"guard60" -> r.old;"now" -> r.now;else -> false } }
 
     // ---- the set ------------------------------------------------------------------------------------------------------
     @Volatile private var held:Pair<Context,Map<String,String>>?=null
@@ -75,6 +101,7 @@ internal object AutoHide {
         val app=context.applicationContext ?: context
         synchronized(lock) {
             val next=JSONObject(old.toString()).put("ids",JSONObject().apply { ids.forEach { (k,v) -> put(k,v) } })
+            for(k in listOf("since","met")) next.optJSONObject(k)?.let { o -> o.keys().asSequence().toList().filter { it !in ids }.forEach(o::remove) }
             kr.callbrief.SecureSettings(app).update { it.put(KEY,next.toString());also(it) }
             held=app to ids
         }
@@ -85,30 +112,67 @@ internal object AutoHide {
      * or fails leaves the set as it was and says so ([heartbeat] err). */
     fun nightly(context:Context,db:CallRecordStore,now:Long,inCall:()->Boolean={ OpenUpdate.inCall(context) },clock:()->Long=android.os.SystemClock::elapsedRealtime) { runCatching {
         val s=kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()
-        val rules=rules(s);val old=stored(s.opt(KEY)) ?: JSONObject();val day=Telemetry.day(now)
-        if(rules.none || old.optString("day")==day) return
+        val old=stored(s.opt(KEY)) ?: JSONObject();val day=Telemetry.day(now)
+        if(rules(s).none || old.optString("day")==day) return
+        judge(s,now)?.let { stats -> kr.callbrief.SecureSettings(context.applicationContext ?: context).update { it.put(STATS,stats.toString()) };s.put(STATS,stats.toString()) }
+        val rules=rules(s)
         val began=clock()
         val got=try { db.autoCloseQuiet(now,rules) { if(clock()-began>AutoClose.MAX_MS) throw AutoClose.Stopped(AutoClose.SLOW);if(inCall()) throw AutoClose.Stopped(AutoClose.IN_CALL) } }
             catch(e:AutoClose.Stopped) { if(e.code==AutoClose.IN_CALL) return;null } catch(e:Exception) { null }
-        val head=JSONObject().put("day",day).put("atMs",now).apply { if(got==null) put("err",AutoClose.FAILED) }
-        put(context,got ?: ids(context),head)
+        val head=JSONObject().put("day",day).put("atMs",now).apply { if(got==null) put("err",AutoClose.FAILED);for(k in listOf("since","met")) old.optJSONObject(k)?.let { put(k,it) } }
+        val before=ids(context);val fresh=got.orEmpty()-before.keys
+        if(fresh.isNotEmpty()) (head.optJSONObject("since") ?: JSONObject().also { head.put("since",it) }).let { o -> fresh.keys.forEach { o.put(it,now) } }
+        put(context,got ?: allowed(before,rules),head,idsOf(old)) { x -> if(fresh.isNotEmpty()) stats(x) { n -> fresh.values.forEach { r -> n(r).let { if(!it.has("sinceMs")) it.put("sinceMs",now);add(it,"hid") } } } }
     }.onFailure { Log.w(TAG,"not worked out: ${it.javaClass.simpleName}") } }
-    /** A call mentioned hidden items ([how]: [AutoClose.mention]): they show again now. */
-    fun heard(context:Context,how:Map<String,Int>) { runCatching {
-        val now=ids(context);val back=how.filterKeys { it in now };if(back.isEmpty()) return
+    private fun add(o:JSONObject,k:String) { o.put(k,o.optLong(k,0)+1) }
+    /** Changes the stored numbers; [edit] gets each rule's by its name. */
+    private fun stats(s:JSONObject,edit:JSONObject.((String)->JSONObject)->Unit) {
+        val n=stored(s.opt(STATS)) ?: JSONObject();val by=n.optJSONObject("by") ?: JSONObject().also { n.put("by",it) }
+        n.edit { r -> by.optJSONObject(r) ?: JSONObject().also { by.put(r,it) } };s.put(STATS,n.toString())
+    }
+    /** The stop, before each night's look: the numbers with the next stage of every rule that passed it, null when none did. The
+     * longer days start their own count; a stopped rule keeps the numbers that stopped it. Pure. */
+    internal fun judge(s:JSONObject,now:Long):JSONObject? {
+        val n=stored(s.opt(STATS))?.let { JSONObject(it.toString()) } ?: return null;var moved=false
+        for(r in wanted(s)) { val b=by(n,r) ?: continue;val stage=b.optInt("stage");val seen=b.optLong("seen")
+            if(stage>=STOPPED || !b.has("sinceMs") || now-b.optLong("sinceMs")<STOP_DAYS*AutoClose.DAY || b.optLong("hid")<=STOP_HID) continue
+            if((b.optLong("upd")+b.optLong("near"))*100<=seen*STOP_PCT) continue
+            moved=true
+            if(stage==0 && (r=="r2" && quietDays(s)<R2_LONG || r=="r3" && pastDays(s)<R3_LONG)) n.getJSONObject("by").put(r,JSONObject().put("sinceMs",b.optLong("sinceMs")).put("stage",LONGER))
+            else b.put("stage",STOPPED)
+        }
+        return n.takeIf { moved }
+    }
+    /** What a call just applied says of the hidden items. [how]: the ones it mentions ([AutoClose.mention]); [met]: the ones it could
+     * have been told in; [made]: for every new item, the hidden ones of the same counterpart or company. */
+    class Said(val how:Map<String,Int>,val met:Set<String>,val made:List<Set<String>>) { companion object { val NOTHING=Said(emptyMap(),emptySet(),emptyList()) } }
+    /** The mentioned ones show again now; the rest is counted. */
+    fun heard(context:Context,said:Said,at:Long) { runCatching {
+        val now=ids(context);val back=said.how.filterKeys { it in now }
         val old=stored(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot().opt(KEY)) ?: JSONObject()
-        put(context,now-back.keys,old) { s -> val n=stored(s.opt(BACK)) ?: JSONObject()
-            back.values.forEach { k -> WAYS[k]?.let { n.put(it,n.optLong(it,0)+1) } };s.put(BACK,n.toString()) }
+        val known=old.optJSONObject("met") ?: JSONObject();val since=old.optJSONObject("since") ?: JSONObject()
+        val met=(said.met+back.keys).filter { it in now && !known.has(it) }
+        val dup=said.made.count { l -> l.any { it in now && at-since.optLong(it,0)<=DUP_DAYS*AutoClose.DAY } }
+        if(back.isEmpty() && met.isEmpty() && dup==0) return
+        met.forEach { known.put(it,true) };old.put("met",known)
+        put(context,now-back.keys,old,now) { s -> stats(s) { n ->
+            met.forEach { add(n(now.getValue(it)),"seen") }
+            back.forEach { (id,k) -> WAYS[k]?.let { add(n(now.getValue(id)),it) } }
+            if(dup>0) put("dup",optLong("dup")+dup) } }
     }.onFailure { Log.w(TAG,"not brought back: ${it.javaClass.simpleName}") } }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------
-    /** Added to `autoClose`: mode, hidden{r1,r2,r3} now, back{upd,near,talk2,talk1} so far
-     * (talk1 with talk2 in it, as in the count), at (when the set was worked out), hideErr. */
+    /** Added to `autoClose`: mode, hidden{each rule} now, back{upd,near,talk2,talk1} so far (talk1 with talk2 in it, as in the
+     * count), at (when the set was worked out), hideErr; v6.8: hide{rule: hid, seen, upd, near, talk2, talk1, stage, sinceMs}
+     * for the rules that have numbers, dupAfterHide. */
     fun heartbeat(s:JSONObject):JSONObject {
-        val o=stored(s.opt(KEY));val ids=allowed(idsOf(o),rules(s)).values;val b=stored(s.opt(BACK))
+        val o=stored(s.opt(KEY));val ids=allowed(idsOf(o),rules(s)).values;val n=stored(s.opt(STATS))
+        fun num(r:String,k:String)=(by(n,r)?.opt(k) as? Number)?.toLong() ?: 0L
+        fun ways(sum:(String)->Long)=JSONObject().apply { WAYS.values.forEach { put(it,sum(it)) };put("talk1",sum("talk1")+sum("talk2")) }
         return JSONObject().put("mode",AutoClose.mode(s)).put("hidden",JSONObject().apply { NAMES.forEach { r -> put(r,ids.count { it==r }) } })
-            .put("back",JSONObject().apply { fun n(k:String)=(b?.opt(k) as? Number)?.toLong() ?: 0L
-                WAYS.values.forEach { put(it,n(it)) };put("talk1",n("talk1")+n("talk2")) })
+            .put("back",ways { k -> NAMES.sumOf { num(it,k) } })
+            .put("hide",JSONObject().apply { NAMES.filter { by(n,it)!=null }.forEach { r -> put(r,ways { num(r,it) }.apply { for(k in listOf("hid","seen","stage","sinceMs")) put(k,num(r,k)) }) } })
+            .put("dupAfterHide",(n?.opt("dup") as? Number)?.toLong() ?: 0L)
             .put("at",(o?.opt("atMs") as? Number)?.toLong() ?: JSONObject.NULL).put("hideErr",o?.optString("err")?.takeIf { it==AutoClose.FAILED } ?: JSONObject.NULL)
     }
 }

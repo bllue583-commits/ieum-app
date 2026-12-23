@@ -78,7 +78,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     data class Applied(val op:String,val itemId:String,val title:String,val due:String?,val applied:Boolean,val note:String?=null,val duplicate:Boolean=false,
         /** Why it was not applied, when the store knows: "older" = a call earlier than the last one that changed the item (C5). */
         val reason:String?=null,
-        /** v6.5: a job that ends the same day ([NowJobs]); with [reason] [NowJobs.REASON] it was left out. */ val now:Boolean=false)
+        /** v6.5: a job that ends the same day ([NowJobs]). */ val now:Boolean=false)
     companion object {
         val KST:ZoneId=ZoneId.of("Asia/Seoul")
         const val TRANSCRIBED="TRANSCRIBED";const val ANALYZED="ANALYZED";const val FAILED="FAILED"
@@ -895,7 +895,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val out=applyInTransaction(id,a,streak)
         flushMergeCandidates();flushCounts(PipelineSettingsKeys.GUARD_STATS,guarded);flushCounts(DueTime.KEY,timed)
         // v6.0: hidden items this call mentions show again now; only the night hides.
-        if(AutoHide.ids(cardContext).isNotEmpty()) AutoHide.heard(cardContext,revived.associateWith { AutoClose.NEAR }+runCatching { hiddenMentions(id) }.getOrDefault(emptyMap()))
+        if(AutoHide.ids(cardContext).isNotEmpty()) {
+            val said=runCatching { hiddenMentions(id) }.getOrDefault(AutoHide.Said.NOTHING)
+            AutoHide.heard(cardContext,AutoHide.Said(revived.associateWith { AutoClose.NEAR }+said.how,said.met,said.made),clock())
+        }
         ContactCards.touch(this) { cardKeys+cardKeysOfRecord(id) }
         return out
     }
@@ -944,7 +947,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val hidden=AutoHide.ids(cardContext).keys
         // v6.5: read only when the analysis marked one; settings that cannot be read leave everything as before.
         val nowMode=if(a.tasks.none { it.now }) NowJobs.OFF else runCatching { NowJobs.mode(kr.callbrief.SecureSettings(cardContext).snapshot()) }.getOrDefault(NowJobs.OFF)
-        val skipNow=nowMode==NowJobs.ON;val markNow=nowMode!=NowJobs.OFF
+        val markNow=nowMode!=NowJobs.OFF
         val applied=a.tasks.mapIndexed { index,t ->
             when(t.op) {
                 "create" -> {
@@ -962,10 +965,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     // The same job on another day while the first is still ahead is a second one (a job that moved comes as an update).
                     val dup=if(twin!=null && found!!.first in twins.map { it.str("id") } && secondDay(t,twin,callMs)) null else found
                     // v6.0: the same company's hidden item is that job again: it shows again, with the new date if there is one
-                    // (v6.1: not from a call before the last one that spoke of it).
+                    // (v6.1: not from a call before the last one that spoke of it; v6.8: asked for again, it is no longer "끝났는지 확인",
+                    // or the rule for those would hide it again in three days).
                     if(dup!=null && dup.first in hidden) { revived+=dup.first;noted=true
                         val newer=(rows("SELECT COALESCE(last_call_ms,created_ms) AS m FROM workflow_items WHERE id=?",dup.first).single().long("m") ?: 0)<callMs
-                        port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER))${if(newer) ",$NEW_DUE" else ""} WHERE id=?",callMs,*(if(newer) newDue(t) else emptyArray<Any?>()),dup.first) }
+                        port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER))${if(newer) ",$NEW_DUE,status=CASE WHEN status='needs_confirmation' THEN 'open' ELSE status END" else ""} WHERE id=?",callMs,*(if(newer) newDue(t) else emptyArray<Any?>()),dup.first) }
                     // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update. Not
                     // for a title that is only near (it may be another job), another company's item, or one that is closed or the user's
                     // own; nor for a time without a date when two are open (which one it is for is not known).
@@ -982,7 +986,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
                     else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) }
-                    else if(t.now && skipNow) Applied("create","",t.title,t.due,false,reason=NowJobs.REASON,now=true) else {
+                    else {
                         val item="wf_item_"+UUID.randomUUID().toString().replace("-","")
                         val itemCompany=taskCompany(t.company) ?: companyId
                         val memo=itemCompany?.let { confusableMemo(t.title,it,callMs) }
@@ -1429,6 +1433,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                 // v3.9 r20-2 (DESIGN_V7 6): the items the user marked [틀렸어요] in the last 14 days, with their titles like tasks
                 // (tidy.md v10: left out of the report and not made again). Only when there are some, so an old state reads the same.
                 if(quiet.length()>0) put("quiet",quiet)
+                // v6.8 (tidy.md): what is long past its date is no longer "important".
+                if(AutoHide.demotes(cardContext)) put("demotePast",true)
                 wrongItems(now-TaskFeedback.STATE_DAYS*86_400_000L).takeIf { it.isNotEmpty() }?.let { put("wrong",JSONArray(it)) }
                 // r12-4: people on one number the migration did not merge by itself, [id, id] pairs (ledger ids where known).
                 personCandidates().takeIf { it.length()>0 }?.let { put("personCandidates",it) } }
@@ -2109,18 +2115,30 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     }
     /** v6.0: hidden items the call just applied brought back as a duplicate, waiting for [AutoHide.heard]. */
     private val revived=mutableSetOf<String>()
-    /** v6.0: the hidden items call [recordId] mentions, and how ([AutoClose.Judge], as the nightly look does). */
-    private fun hiddenMentions(recordId:String):Map<String,Int> {
-        val e=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL",recordId).singleOrNull()?.let { closeEvent(it) { n -> findCompany(n)?.let(AutoClose::companyKey) } } ?: return emptyMap()
-        val judge=AutoClose.Judge(AutoClose.cuts(knownNames()));val out=HashMap<String,Int>()
-        for(id in AutoHide.ids(cardContext).keys) {
-            val i=rows("SELECT i.title,tc.company_id AS cid FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.id=?",id).firstOrNull() ?: continue
-            val by=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=(SELECT record_id FROM call_task_bindings WHERE item_id=?)",id).firstOrNull()
+    /** v6.0: the hidden items call [recordId] mentions, and how ([AutoClose.Judge], as the nightly look does); v6.8: also the ones it
+     * could have been told in and, for its new items, the hidden ones of the same company (of the same counterpart when a company
+     * is not known). An item's making call is read only when the call is about the same people: most are not. */
+    private fun hiddenMentions(recordId:String):AutoHide.Said {
+        val e=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL",recordId).singleOrNull()?.let { closeEvent(it) { n -> findCompany(n)?.let(AutoClose::companyKey) } } ?: return AutoHide.Said.NOTHING
+        val judge=AutoClose.Judge(AutoClose.cuts(knownNames()));val how=HashMap<String,Int>();val met=HashSet<String>()
+        /** The counterpart (number, person) and the company of an item. */
+        class Whose(val people:Set<String>,val company:String?) { fun like(o:Whose)=if(company!=null && o.company!=null) company==o.company else people.any { it in o.people } }
+        fun whose(r:Map<String,Any?>)=closeKeys(r).let { k -> Whose(k.filterNot { it.startsWith("c:") }.toSet(),r.str("cid")?.let(AutoClose::companyKey) ?: k.firstOrNull { it.startsWith("c:") }) }
+        fun items(ids:Collection<String>)=ids.chunked(400).flatMap { part -> rows("""SELECT i.id,i.title,tc.company_id AS cid,b.record_id,c.counterpart_key,l.person_id,l.company_id FROM workflow_items i
+            LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN call_task_bindings b ON b.item_id=i.id LEFT JOIN call_records c ON c.record_id=b.record_id
+            LEFT JOIN call_links l ON l.record_id=c.record_id WHERE i.id IN (${marks(part.size)})""",*part.toTypedArray()) }
+        val hidden=items(AutoHide.ids(cardContext).keys)
+        for(i in hidden) {
+            val id=i.str("id")!!;val keys=closeKeys(i)+listOfNotNull(i.str("cid")?.let(AutoClose::companyKey))
+            if(e.ops.none { it.itemId==id } && e.keys.none { it in keys } && e.about.none { it in keys }) continue
+            met+=id
+            val by=i.str("record_id")?.let { rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=?",it).firstOrNull() }
             val titles=listOfNotNull(i.str("title"),by?.let { closeEvent(it) }?.ops?.firstOrNull { it.op=="create" && it.itemId==id }?.title).distinct()
-            val kind=judge.kind(e,id,by?.let(::closeKeys).orEmpty()+listOfNotNull(i.str("cid")?.let(AutoClose::companyKey)),titles)
-            if(AutoClose.mention(kind)) out[id]=kind
+            val kind=judge.kind(e,id,keys,titles)
+            if(AutoClose.mention(kind)) how[id]=kind
         }
-        return out
+        val made=items(e.ops.filter { it.op=="create" && it.applied && it.itemId.isNotEmpty() }.map { it.itemId }).map(::whose)
+        return AutoHide.Said(how,met,made.map { m -> hidden.filter { whose(it).like(m) }.mapNotNull { it.str("id") }.toSet() })
     }
     private fun closeKeys(r:Map<String,Any?>)=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
     private fun closeEvent(r:Map<String,Any?>,company:(String)->String?={ null })=r.str("analysis_json")?.let { AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,closeKeys(r),it,company) }

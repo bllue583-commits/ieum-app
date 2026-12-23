@@ -280,7 +280,7 @@ class AutoCloseTest {
     @Test fun theRulesComeOnlyFromAllowedValues() {
         fun s(mode:String?,rules:String?)=JSONObject().apply { mode?.let { put(AutoClose.SWITCH,it) };AutoHide.of("""{"tasks":${rules ?: "{}"}}""")?.let { put(AutoHide.RULES,it.toString()) } }
         val r=AutoHide.rules(s("on","""{"rules":["r1","r3"],"quietDays":14,"pastDays":3}"""));assertTrue(r.said);assertNull(r.quiet);assertEquals(3,r.past)
-        assertEquals(21,AutoHide.rules(s("on","""{"rules":["r2"]}""")).quiet);assertEquals(7,AutoHide.rules(s("on","""{"rules":["r3"],"pastDays":5}""")).past)
+        assertEquals(14,AutoHide.rules(s("on","""{"rules":["r2"]}""")).quiet);assertEquals(7,AutoHide.rules(s("on","""{"rules":["r3"],"pastDays":5}""")).past)
         for(m in listOf("off","count",null)) assertTrue(AutoHide.rules(s(m,"""{"rules":["r1"]}""")).none)
         assertTrue(AutoHide.rules(s("on",null)).none);assertTrue(AutoHide.rules(s("on","""{"rules":["r9"]}""")).none);assertNull(AutoHide.of("x"));assertNull(AutoHide.of("""{"tasks":{"rules":"r1"}}"""))
     }
