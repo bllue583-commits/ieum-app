@@ -77,7 +77,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** [duplicate]: a create left out because the same item exists (counted in DUPLICATE_SKIPPED, not stored). */
     data class Applied(val op:String,val itemId:String,val title:String,val due:String?,val applied:Boolean,val note:String?=null,val duplicate:Boolean=false,
         /** Why it was not applied, when the store knows: "older" = a call earlier than the last one that changed the item (C5). */
-        val reason:String?=null)
+        val reason:String?=null,
+        /** v6.5: a job that ends the same day ([NowJobs]); with [reason] [NowJobs.REASON] it was left out. */ val now:Boolean=false)
     companion object {
         val KST:ZoneId=ZoneId.of("Asia/Seoul")
         const val TRANSCRIBED="TRANSCRIBED";const val ANALYZED="ANALYZED";const val FAILED="FAILED"
@@ -555,7 +556,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     private fun map(r:Map<String,Any?>):CallRecord {
         val json=r.str("analysis_json")?.let { JSONObject(it) }
         val applied=json?.optJSONArray("applied")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map {
-            Applied(it.getString("op"),it.getString("itemId"),it.getString("title"),it.optString("due").ifEmpty { null },it.getBoolean("applied"),it.optString("note").ifEmpty { null },reason=it.optString("reason").ifEmpty { null }) } }.orEmpty()
+            Applied(it.getString("op"),it.getString("itemId"),it.getString("title"),it.optString("due").ifEmpty { null },it.getBoolean("applied"),it.optString("note").ifEmpty { null },reason=it.optString("reason").ifEmpty { null },now=it.optBoolean("now",false)) } }.orEmpty()
         return CallRecord(r.str("record_id")!!,r.str("recording_id")!!,r.long("started_ms"),r.long("duration_ms") ?: 0,r.str("counterpart"),r.str("counterpart_key"),
             r.str("transcript").orEmpty(),r.str("state")!!,r.str("summary"),json?.optJSONObject("analysis")?.let { ClaudeCallAnalysis.parse(it) },applied,
             r.str("error"),r.long("created_ms")!!,r.long("analyzed_ms"),r.str("linked_person"))
@@ -941,6 +942,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         // v3.3 (DESIGN_V4 3.1-3): items made now that a confusable number sets apart from one asked for shortly before.
         val confused=mutableMapOf<Int,String>()
         val hidden=AutoHide.ids(cardContext).keys
+        // v6.5: read only when the analysis marked one; settings that cannot be read leave everything as before.
+        val nowMode=if(a.tasks.none { it.now }) NowJobs.OFF else runCatching { NowJobs.mode(kr.callbrief.SecureSettings(cardContext).snapshot()) }.getOrDefault(NowJobs.OFF)
+        val skipNow=nowMode==NowJobs.ON;val markNow=nowMode!=NowJobs.OFF
         val applied=a.tasks.mapIndexed { index,t ->
             when(t.op) {
                 "create" -> {
@@ -977,7 +981,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         noted=true
                     }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
-                    else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) } else {
+                    else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) }
+                    else if(t.now && skipNow) Applied("create","",t.title,t.due,false,reason=NowJobs.REASON,now=true) else {
                         val item="wf_item_"+UUID.randomUUID().toString().replace("-","")
                         val itemCompany=taskCompany(t.company) ?: companyId
                         val memo=itemCompany?.let { confusableMemo(t.title,it,callMs) }
@@ -986,7 +991,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         port.execute("INSERT INTO workflow_items(id,recording_id,case_id,kind,title,edition,due_text,status,revision,source_key,evidence_quote,created_ms,tentative,last_call_ms,ai_note,due_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",item,recording,case,"TODO",t.title.take(240),"",t.due.orEmpty(),"open",1,null,t.quote,callMs,if(t.tentative || memo!=null) 1 else 0,callMs,memo,t.dueTime)
                         port.execute("INSERT INTO call_task_bindings VALUES(?,?,?,?)",item,id,1,now)
                         itemCompany?.let { port.execute("INSERT OR REPLACE INTO task_companies VALUES(?,?)",item,it) }
-                        Applied("create",item,t.title,t.due,true)
+                        Applied("create",item,t.title,t.due,true,now=t.now && markNow)
                     }
                 }
                 else -> {
@@ -1031,7 +1036,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(t.dueTime!=null || t.timeDropped) timed["given"]=(timed["given"] ?: 0)+1
             if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1 }
         val json=JSONObject().put("analysis",kept.toJson()).put("applied",JSONArray().apply { applied.forEach {
-            put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) } }) } })
+            put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) };if(it.now) put("now",true) }) } })
         port.execute("UPDATE call_records SET state='ANALYZED',summary=?,analysis_json=?,error=NULL,analyzed_ms=? WHERE record_id=?",a.summary,json.toString(),now,id)
         if(applied.any { it.applied } || noted) port.execute("UPDATE board_state SET revision=revision+1 WHERE owner_key=?",GeneralLocalStore.OWNER)
         applied

@@ -533,3 +533,9 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - 하트비트 `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, afterHour, changedAfter, missed{inCall, late}}`(누계): `would` 알렸을(알린) 알림 수, `late` 정한 때보다 10분 넘게 늦은 수, `capped` 하루 5번을 넘어 뺀 수, `inexact` 정확한 알람이 거절된 수, `blocked` 알림이 꺼져 있어 못 보인(`count`에서는 못 보였을) 수, `fired` 알람이 직접 깨운 수, `short` 20분 이하로 남아 처음 알아 넘긴 수, `afterHour` 약속 시각이 지난 뒤에야 처음 안 약속(매시간 분석이라 당일 약속에서 생긴다), `changedAfter` 알린 뒤 약속 시각 전에 바뀌거나 취소되거나 끝난 수, `missed` 미리 알고도 못 알린 약속(`inCall` 통화가 끝나지 않아, `late` 폰이 깨어나지 않아).
 - 켤 조건: `count`로 `would` 10 이상, `late`가 그 20% 이하, `capped` 0, `missed`의 둘을 더한 값이 `would`+`missed`의 10% 이하, `blocked` 0(0이 아니면 알림 권한과 통로부터 본다). `short`+`afterHour`가 `would`보다 많으면 알려 줄 수 있는 약속이 적다는 뜻이니 켜는 것보다 분석을 앞당기는 것을 먼저 본다. 넘으면 켜지 않고 v6.3의 시각 규칙을 본다.
 - 켜기 전까지 고칠 것: 묶은 알림에서 약속 하나가 바뀌면 남은 약속을 다시 알리기.
+
+## 바로 도는 일 세기 (v6.5, 세기만 하는 채 나감)
+- 분석이 새 할 일에 `nature` "now"(통화 뒤 그날 안에 저절로 끝나는 일)를 붙이면 폰이 한 번 더 본다(`NowJobs.sure`): 시각이 있거나, 날짜가 통화 날 뒤거나, 돈·수량·안전·계약 말이나 회신을 기다리는 말이 있으면 "now"로 치지 않는다.
+- 원격 설정 `tasks.skipNow`: `off`, `count`(기본: 지금처럼 만들고 `applied`에 `now:true`만 남긴다), `on`(만들지 않고 `reason:"now"`로 남긴다). 끄기는 명시적으로.
+- 하트비트 `autoClose.skipNow`: 만든 다음 날 0시부터 14일을 `r1`~`r3`과 같은 방법으로 센다. `made` 표시하고 만든 수, `left` 만들지 않은 수(최근 90일). 하루 한 번 세기(`tasks.autoClose`가 `count`나 `on`)에 함께 나온다.
+- 켤 조건: `seen` 30 이상, 되살아남(`upd`+`near`+`talk2`) ÷ `seen`의 윌슨 95% 상한이 20% 이하. 14일을 지켜봐야 해 설치 뒤 2~3주는 켤 수 없다.

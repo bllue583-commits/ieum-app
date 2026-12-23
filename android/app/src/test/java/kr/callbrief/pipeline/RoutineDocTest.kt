@@ -95,6 +95,8 @@ class RoutineDocTest {
         val corrected=JSONObject(block(text,"SCHEMA","json")).getJSONObject("properties").getJSONObject("corrected")
         assertEquals(listOf("heard","written"),corrected.getJSONObject("items").getJSONObject("properties").keys().asSequence().toList())
         assertTrue(corrected.getString("description").contains("숫자, 날짜, 규격은 고치지 않음"))
+        // v6.5 (v13): jobs that end the same day are marked, never left out by the routine.
+        listOf("바로 보내 드릴게요","dueTime이 있는 일, op가 update나 done_suggested인 것은 무조건 \"later\"","nature가 \"now\"여도 그 일을 빼지 말고").forEach { assertTrue(it,rules.contains(it)) }
         // The routine never logs a transcript.
         assertTrue(text.contains("\"loggedTranscript\":false"));assertTrue(text.contains("`loggedTranscript`: 자막이나 문자 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`"))
         // v8 (DESIGN_V4 4.3-1, 4.3-2, 4.3-7): the failure path, 20 items a run, its own self-report with repoOk and pushed, the
@@ -109,8 +111,8 @@ class RoutineDocTest {
         assertFalse(block(text,"SCHEMA","json").contains("메일"))
         assertTrue(prompt.contains("처리 N건 (통화 a, 문자 b, 처음 정리 d)"));assertTrue(prompt.contains("\"kinds\":{\"call\":0,\"sms\":0,\"selftest\":0}"))
         assertFalse(prompt.contains("\"mail\":0"));assertTrue(prompt.contains("\"종류\"가 메일인 요청은 문자와 같은 규칙으로 처리해 sms로 센다"))
-        // Hand-over versions, in rule 4 and in the self-report: the two just before (v6.3: versions 11 and 12 go out close together).
-        val handOver="${DOC_VERSION-2}과 ${DOC_VERSION-1}은"
+        // Hand-over versions, in rule 4 and in the self-report: the two just before (v6.2, v6.3 and v6.5 go out close together).
+        val handOver="${DOC_VERSION-2}과 ${DOC_VERSION-1}는"
         assertTrue(prompt.contains("\"promptVersion\": $handOver 폰이 업데이트되기 전의 과도기 요청"));assertTrue(prompt.contains("(과도기 버전 $handOver 제외)"))
         // v6.3 (v12): the agreed time, only when said, and an update that changes the time alone.
         listOf("\"오전 중\", \"퇴근 전\", \"점심때\", \"두세 시쯤\", \"1~2시\"","07:00~16:59 안의 시각","5시와 6시는 새벽인지 저녁인지 알 수 없으니 null","null이 아니라 \"none\"입니다","op \"done_suggested\"로 제안하고 quote에 취소한 말","dueTime을 쓰는 일의 quote에는 그 시각을 말한 부분","시각만 바뀌면 due는 null로 두고 dueTime만",
@@ -252,14 +254,14 @@ class RoutineDocTest {
         fun rules()=block(hourly().readText(),"SYSTEM","text")
         /** The version docs/routines/hourly.md is at (v7: DESIGN_V4 3.2-3, r13-2; v8: DESIGN_V4 4.3, r14-3, same rules and format;
          * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago;
-         * v11: v6.2, the memos to the morning tidy, 36-hour fallback; v12: v6.3, tasks[].dueTime). */
-        const val DOC_VERSION=12
+         * v11: v6.2, the memos to the morning tidy, 36-hour fallback; v12: v6.3, tasks[].dueTime; v13: v6.5, tasks[].nature). */
+        const val DOC_VERSION=13
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
          * v16: v6.3, the agreed time of today's items). */
         const val TIDY_VERSION=16
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
-        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f")
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "60db3b4036f7 2981b3650a0b")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

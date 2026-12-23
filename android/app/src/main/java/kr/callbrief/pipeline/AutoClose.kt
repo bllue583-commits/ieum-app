@@ -29,6 +29,8 @@ internal object AutoClose {
     const val WINDOW=14*DAY
     /** Only closings this recent count: the full analyses are kept as long ([CallRecordStore.ANALYSIS_KEEP_DAYS]). */
     const val SPAN=CallRecordStore.ANALYSIS_KEEP_DAYS*DAY
+    /** v6.5: the block of the items marked "now" ([NowJobs]), counted the same way: made and left out so far too. */
+    const val SKIP="skipNow"
     val QUIET=listOf(14,21)
     val PAST=listOf(3,7,14)
     /** The whole count may take this long; past it the night is given up ([SLOW]). */
@@ -52,7 +54,7 @@ internal object AutoClose {
 
     // ---- what is read -------------------------------------------------------------------------------------------------
     /** One line of an analysis' `applied`. */
-    class Op(val op:String,val itemId:String,val title:String,val due:String,val applied:Boolean)
+    class Op(val op:String,val itemId:String,val title:String,val due:String,val applied:Boolean,/** v6.5 ([NowJobs]). */ val now:Boolean=false)
     /** One analysed work call or text. [keys]: its counterpart, person and company; [text]: summary and key points, bare;
      * [cut]: older than 90 days, its due dates and key points are gone. [about]: the companies its tasks name, so that what a
      * member of staff says of one is heard; not in [keys], or an item would be heard with every company of the call that made it. */
@@ -73,7 +75,7 @@ internal object AutoClose {
         val points=a.optJSONArray("keyPoints")
         val text=buildString { append(a.optString("summary"));if(points!=null) for(i in 0 until points.length()) append(' ').append(points.optString(i)) }
         val ops=root.optJSONArray("applied")?.let { l -> (0 until l.length()).mapNotNull { l.optJSONObject(it) }.map {
-            Op(it.optString("op"),it.optString("itemId"),it.optString("title"),it.optString("due"),it.optBoolean("applied",false)) } }.orEmpty()
+            Op(it.optString("op"),it.optString("itemId"),it.optString("title"),it.optString("due"),it.optBoolean("applied",false),it.optBoolean("now",false)) } }.orEmpty()
         val about=a.optJSONArray("tasks")?.let { l -> (0 until l.length()).mapNotNull { l.optJSONObject(it) }.mapNotNull { t -> (t.opt("company") as? String)?.takeIf { it.isNotBlank() }?.let(company) }.toSet() }.orEmpty()
         return Event(callMs,analyzedMs,keys,ops,NameKey.bare(text),points==null,about)
     }
@@ -206,9 +208,9 @@ internal object AutoClose {
     /** The counts, without day and ms: each rule's first closing of every item over the past, and what came after it. Pure. */
     fun replay(all:List<Event>,items:List<Item>,names:Collection<String>,now:Long,check:()->Unit={}):JSONObject {
         val tracks=tracks(all,items,names,now,check)
-        fun count(said:Boolean,anchor:(Step)->Long={ it.lastMs },rule:(Step)->Long?):JSONObject { val c=Count()
+        fun tally(said:Boolean,close:(Track)->Close?):JSONObject { val c=Count()
             for(t in tracks) {
-                val x=firstClose(t,now,anchor,rule) ?: continue
+                val x=close(t) ?: continue
                 if(x.at<now-SPAN) continue
                 val end=x.at+WINDOW;val gone=t.item.doneMs
                 if(t.item.status=="done" && (gone==null || gone<end)) continue
@@ -226,10 +228,16 @@ internal object AutoClose {
                 if(kind!=NONE) c.back[kind]++
             }
             return c.json() }
+        fun count(said:Boolean,anchor:(Step)->Long={ it.lastMs },rule:(Step)->Long?)=tally(said) { firstClose(it,now,anchor,rule) }
+        // v6.5: an item marked "now" as if it had not been made, looked at from the next day on: what the same day brings is the job itself.
+        val fresh=all.filter { it.callMs>=now-SPAN }.flatMap { it.ops }.filter { it.now }
+        val skip=tally(false) { t -> if(t.birth.ops.none { it.now && it.itemId==t.item.id }) null
+            else dayAfter(CallRecordStore.kstDay(t.birth.callMs).toString())?.takeIf { it<=now }?.let { Close(it,it-1) } }
+            .put("made",fresh.count { it.applied }).put("left",fresh.count { !it.applied })
         val open=items.filter { it.status !in CLOSED };val today=java.time.Instant.ofEpochMilli(now).atZone(CallRecordStore.KST).toLocalDate().toString()
         val live=tracks.filter { it.item.status !in CLOSED }
         return JSONObject().put("v",VERSION).put("items",tracks.count { !it.tidy }).put("r1",count(true,{ it.doneMs ?: it.lastMs },::r1))
-            .put("r2",JSONObject().apply { for(n in QUIET) put("d$n",count(false) { r2(it,n) }) }).put("r3",JSONObject().apply { for(m in PAST) put("d$m",count(false) { r3(it,m) }) })
+            .put("r2",JSONObject().apply { for(n in QUIET) put("d$n",count(false) { r2(it,n) }) }).put("r3",JSONObject().apply { for(m in PAST) put("d$m",count(false) { r3(it,m) }) }).put(SKIP,skip)
             .put("now",JSONObject().put("open",open.size).put("confirm",open.count { it.status=="needs_confirmation" }).put("noDue",open.count { it.due.isEmpty() })
                 .put("past",open.count { dayAfter(it.due)!=null && it.due<today }).put("r1",live.count { !it.held && quietNow(it,now,::r1) })
                 .put("r2d21",live.count { !it.held && quietNow(it,now) { s -> r2(s,21) } }).put("r3d7",live.count { !it.held && quietNow(it,now) { s -> r3(s,7) } }))
@@ -299,6 +307,6 @@ internal object AutoClose {
         val out=JSONObject().put("day",o.optString("day").takeIf { DAY_TEXT.matches(it) } ?: JSONObject.NULL)
             .put("err",o.optString("err").takeIf { it==SLOW || it==FAILED } ?: JSONObject.NULL)
         for(k in listOf("v","ms","items")) out.put(k,(o.opt(k) as? Number)?.toLong() ?: JSONObject.NULL)
-        return out.put("r1",nums(o.optJSONObject("r1"),COUNTS)).put("r2",days(o.optJSONObject("r2"),QUIET)).put("r3",days(o.optJSONObject("r3"),PAST)).put("now",nums(o.optJSONObject("now"),NOW))
+        return out.put("r1",nums(o.optJSONObject("r1"),COUNTS)).put("r2",days(o.optJSONObject("r2"),QUIET)).put("r3",days(o.optJSONObject("r3"),PAST)).put("now",nums(o.optJSONObject("now"),NOW)).put(SKIP,nums(o.optJSONObject(SKIP),COUNTS+listOf("made","left")))
     }
 }

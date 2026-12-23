@@ -49,6 +49,21 @@ class AutoCloseTest {
         run(listOf(made,done,ev(at(21),text="철근 반입")),item()).r("r2.d14").are("seen" to 1,"done" to 1)
         run(listOf(ev(at(0),op("create","i",due="2026-10-05")),done),item()).r("r3.d3").are("seen" to 1,"done" to 1)
     }
+    /** v6.5: an item marked "now" is looked at from the next day (KST) on, for 14 days. */
+    @Test fun aJobMarkedNowIsCountedFromTheNextDay() {
+        val now=AutoClose.Op("create","i","철근 반입","",true,now=true);val made=ev(at(0),now)
+        val midnight=CallRecordStore.kstDay(at(0)).plusDays(1).atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli()
+        run(listOf(made),item()).r("skipNow").apply { are("quiet" to 1);assertEquals(1,getInt("made"));assertEquals(0,getInt("left")) }
+        run(listOf(made,ev(midnight-1,op("update","i"),known=midnight+day)),item()).r("skipNow").are("quiet" to 1)
+        run(listOf(made,ev(midnight)),item()).r("skipNow").are("seen" to 1)
+        run(listOf(made,ev(midnight,op("update","i"))),item()).r("skipNow").are("seen" to 1,"upd" to 1)
+        run(listOf(made,ev(at(20),op("update","i"))),item()).r("skipNow").are("quiet" to 1)
+        run(listOf(made),item(status="done",done=at(1))).r("skipNow").are()
+        run(listOf(made),item(),at=at(10)).r("skipNow").are("young" to 1);run(listOf(made),item(),at=midnight-1).r("skipNow").are()
+        run(listOf(ev(at(0),op("create","i")),ev(at(3),op("update","i"))),item()).r("skipNow").apply { are();assertEquals(0,getInt("made")) }
+        // Left out ("on"): no item to follow, only the number.
+        run(listOf(ev(at(0),AutoClose.Op("create","","철근 반입","",false,now=true)))).r("skipNow").apply { are();assertEquals(1,getInt("left")) }
+    }
     /** Joined with another item after the closing: the same job came up again, also when no call of its own tells it. */
     @Test fun anItemMergedAfterTheClosingCameBackAsAnotherOne() {
         val list=listOf(ev(at(0),op("create","i")),ev(at(5),op("done_suggested","i")));val c=AutoClose.night(at(5))
@@ -270,7 +285,7 @@ class AutoCloseTest {
         r.getJSONObject("r1").put("name","김민수").put("seen","셋")
         val h=AutoClose.heartbeat(r.toString())!!
         assertFalse(h.toString(),Regex("[가-힣]").containsMatchIn(h.toString()));assertTrue(h.isNull("err"));assertEquals("2026-12-24",h.getString("day"))
-        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now"),h.keys().asSequence().toSet())
+        assertEquals(setOf("v","day","ms","items","err","r1","r2","r3","now","skipNow"),h.keys().asSequence().toSet())
         assertEquals(setOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade","cos"),h.r("r3.d14").keys().asSequence().toSet())
         assertEquals("SLOW",AutoClose.heartbeat("""{"v":3,"day":"2026-12-24","ms":5001,"err":"SLOW"}""")!!.getString("err"))
         assertNull("counted the old way: not sent",AutoClose.heartbeat("""{"v":2,"day":"2026-12-24","ms":12,"items":3}"""))
