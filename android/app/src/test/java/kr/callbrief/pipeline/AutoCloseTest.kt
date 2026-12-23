@@ -4,10 +4,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.ZoneId
 
 /** v5.9 (design v5.9 7절): the replay of the closing rules, pure. Made-up companies and jobs only. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35])
 class AutoCloseTest {
     private val day=AutoClose.DAY
     private val start=LocalDate.parse("2026-10-01").atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli()+10*3_600_000L
