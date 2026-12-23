@@ -21,7 +21,7 @@ import org.robolectric.annotation.SQLiteMode
 /** v6.0 (design v6.0 7절): items gone quiet are left out of every list, nothing is written for it, and a call that mentions one
  * brings it back. Made-up companies and jobs only. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[35],shadows=[ShadowTextKeys::class,ShadowTextAtomicFile::class])
+@Config(sdk=[35],shadows=[ShadowTextKeys::class,ShadowTextKeys.ExistingApprovedSettings::class,ShadowTextAtomicFile::class])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class AutoHideTest:ProtectedTextHostTestBase() {
     private lateinit var context:Context

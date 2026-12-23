@@ -519,12 +519,13 @@ class NativeAutomaticDiscoveryTest {
         val src=Source().apply{put(modified=now-300_000)};val t=Time()
         cutAt("AFTER_REF_JOURNAL_BEFORE_ATTACH",src,t)
         repeat(12) {
-            // Every sealed file is broken before the next try, and the try is cut off right after its own sealing.
+            // Every sealed file is broken before the next try, and the try is cut off right after its own sealing. One try only:
+            // a cycle makes two, and the second would find the file just sealed whole.
             vaultFiles().forEach { it.writeBytes(ByteArray(0)) }
             GeneralLocalStore(context,{c->val root=c.noBackupFilesDir.toPath().resolve("audio-vault-v2")
                 GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)},{now},
                 { p -> if(p=="AFTER_REF_JOURNAL_BEFORE_ATTACH") throw IllegalStateException("SYNTHETIC_STOP") })
-                .use{s->session(s,src,t).use{n->n.cycle(1,1);assertNotEquals(Status.STORED,n.engine.rows().single().status)}}
+                .use{s->session(s,src,t).use{n->assertNotEquals("NO_READY_JOB",n.engine.processNext());assertNotEquals(Status.STORED,n.engine.rows().single().status)}}
             t.elapsed+=10
         }
         assertEquals("the first file and two more",3,vaultFiles().size)
