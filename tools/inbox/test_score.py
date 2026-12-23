@@ -47,7 +47,7 @@ def beat(day, good=True, **over):
         "transcription": {"doneByLen48h": {"lt1m": 20, "m1to3": 20}, "window14": {"created": 300, "failed": 2 if good else 30}},
         "kakao": {"on": True, "sent": (day - dt.date(2026, 11, 1)).days if good else 3},
         "latency": {"p50Min": 2286, "p90Min": 7915, "day": {"p50Min": 90 if good else 2286, "p90Min": 600 if good else 7915}},
-        "report": {"day": day.isoformat(), "coverage": {"day": day.isoformat(), "yesterdayCalls": 20, "inReport": 19 if good else 0, "pending": 1,
+        "report": {"day": day.isoformat(), "coverage": {"day": day.isoformat(), "yesterdayCalls": 20, "inReport": 19 if good else 0, "pending": 1, "analyzed": 19,
                                                               "failed": 0, "source": "routine", "toldPending": good}},
         "callCard": {"day": int(day.strftime("%Y%m%d")), "fgsRefused": 0,
                      "today": {"calls": 10, "drawn": 10 if good else 0, "shown": 10, "locked": 0, "ignored": 0, "off": 0,
@@ -294,7 +294,8 @@ class MorningV6Test(unittest.TestCase):
     def test_silent(self):
         self.assertTrue(self.silent()["pass"])
         self.assertEqual("1일(기준 0일)", self.silent(inReport=0)["reason"])
-        self.assertTrue(self.silent(inReport=0, pending=19, failed=1)["pass"], "nothing was analysed: counts only is all there is")
+        self.assertTrue(self.silent(inReport=0, analyzed=0, pending=3)["pass"], "nothing was analysed, whatever the rest of the base is")
+        self.assertEqual("관측 13/14일", self.silent(analyzed=None)["reason"], "before v6.6")
         self.assertFalse(self.silent(source="none")["pass"], "analysed, KakaoTalk on, and nothing went")
         r = self.silent(day="2026-12-01")
         self.assertFalse(r["pass"])

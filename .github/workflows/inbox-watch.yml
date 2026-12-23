@@ -45,6 +45,8 @@ jobs:
           MORNING, DAY = "40 21 * * *", "10 0,4,8,12 * * *"
           SLOTS = {MORNING: [(21, 40)], DAY: [(h, 10) for h in (0, 4, 8, 12)]}  # UTC
           LATE_H = 3
+          # At 06:40 the last run is 04:34's. With 3 hours that one run missing (03:34's is 3 hours old) would already alarm.
+          LATE_MORNING_H = 4
           KST = dt.timezone(dt.timedelta(hours=9))
           PAUSE = float(os.environ.get("WATCH_PAUSE_S", "20"))
 
@@ -87,6 +89,7 @@ jobs:
           def look(now, schedule):
               """(what is wrong, whether all is well): all is well needs today's tidy too, a daytime check does not fail for it."""
               due = slot(now, schedule)
+              morning = (due.hour, due.minute) in SLOTS[MORNING]
               hourly, hs = report("hourly")
               tidy, ts = report("tidy")
               wrong = []
@@ -95,7 +98,7 @@ jobs:
               late = False
               if hourly is not None:
                   hours = max(0.0, (due.timestamp() - hourly["ended"]) / 3600)
-                  late = hours > LATE_H
+                  late = hours > (LATE_MORNING_H if morning else LATE_H)
                   print(f"hourly: last run {min(hours, 9999):.1f}h before the check, late={late}")
                   if late:
                       wrong.append(f"분석이 {int(hours)}시간째 없어요" if hourly["ended"] else "분석 기록에 시각이 없어요")
@@ -104,7 +107,7 @@ jobs:
                   ran = dt.datetime.fromtimestamp(tidy["ended"], KST).date() >= due.astimezone(KST).date()
                   written = ran and tidy["written"]
                   print(f"tidy: ran today={ran}, report written={written}")
-                  if (due.hour, due.minute) in SLOTS[MORNING] and not written:
+                  if morning and not written:
                       wrong.append("오늘 새벽 정리가 보고서를 쓰지 못했어요" if ran else "오늘 새벽 정리가 없어요")
               return wrong, not wrong and written
 

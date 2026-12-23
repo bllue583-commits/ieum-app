@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, tempfile, unittest
+import datetime, json, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 import watchdog as w
 
@@ -648,6 +648,21 @@ class V34RoutineTest(unittest.TestCase):
         self.assertNotIn(w.T_WATCH_STOPPED, titles(NOW - 26 * H))
         self.assertIn(w.T_WATCH_STOPPED, titles(NOW - 26 * H - 1))
 
+    def test_an_unread_watch_does_not_close_its_issue(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, "status/phone.json", phone())
+            for runs, closes in ((None, []), (["2026-01-01T00:00:00Z"], []), ([dt_iso(NOW - H)], [5])):
+                inner = self.watch_gh(runs, code=1 if runs is None else 0)
+
+                def gh(args):
+                    if args[:2] == ["-X", "GET"] and args[2].endswith("/issues"):
+                        return 0, json.dumps([{"number": 5, "title": w.T_WATCH_STOPPED}])
+                    return inner(args)
+                out = os.path.join(root, "plan.json")
+                self.assertEqual(0, w.main(["--root", root, "--now-ms", str(NOW), "--apply", "o/r", "--out", out], gh=gh))
+                with open(out, encoding="utf-8") as f:
+                    self.assertEqual(closes, json.load(f)["close"], runs)
+
     def test_cli_apply_in_a_repository(self):
         with tempfile.TemporaryDirectory() as root:
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
@@ -682,6 +697,10 @@ def kakao(linked=True, last=None, sent=0, failed=0, error=None, on=None):
     if on is not None:
         k["on"] = on
     return k
+
+
+def dt_iso(at_ms):
+    return datetime.datetime.fromtimestamp(at_ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class V35ReportTest(unittest.TestCase):
