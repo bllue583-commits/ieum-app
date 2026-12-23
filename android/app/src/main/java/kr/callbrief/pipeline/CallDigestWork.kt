@@ -370,18 +370,23 @@ internal object CallDigestNotifier {
     /** r15-4 (H2): the group of a [quiet] report (it never gets a summary, so it never alerts). */
     const val QUIET_GROUP="ieum.calls.quiet"
     fun tag(kind:String)="ieum.calls.$kind"
+    /** What [NotifLedger] counts a report of [kind] as. */
+    private fun ledgerKind(kind:String,quiet:Boolean):String?=when(kind) {
+        CallDigestSchedule.MORNING -> if(quiet) NotifLedger.MORNING_QUIET else NotifLedger.MORNING_LOUD
+        CallDigestSchedule.EVENING -> NotifLedger.EVENING;CallDigestWork.STATUS -> NotifLedger.STATUS;CallDigestWork.SELF_CHECK -> NotifLedger.SELF_CHECK;else -> null }
     /** [dayMs]: a moment of the day the evening report tells about (now when not given). [callId]: a notice about one call opens
      * that call's page.
      * [quiet] (r15-4 H2): a new report without sound or vibration (the KakaoTalk morning has told it already). */
     fun post(context:Context,kind:String,m:CallDigestText.Message,dayMs:Long?=null,callId:String?=null,quiet:Boolean=false):Boolean {
-        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
+        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { ledgerKind(kind,quiet)?.let { NotifLedger.off(context,it) };return false }
         val manager=context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CallDigestWork.CHANNEL,"이음 통화 정리",NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(CallDigestWork.STATUS_CHANNEL,"이음 상태",NotificationManager.IMPORTANCE_DEFAULT))
         val channel=if(kind==CallDigestWork.STATUS||kind==CallDigestWork.SELF_CHECK) CallDigestWork.STATUS_CHANNEL else CallDigestWork.CHANNEL
+        val slot=NotifLedger.slot(tag(kind),ID)
         // One Activity (design G1): the notification names the screen, and the evening report its day, so a tap the next morning
         // still opens that day's calls. Back from there goes home, then out of the app, however the app was opened.
-        val intent=MainActivity.intent(context,screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId)
+        val intent=MainActivity.intent(context,screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId).putExtra(NotifLedger.EXTRA_SLOT,slot)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending=PendingIntent.getActivity(context,(kind+(callId ?: "")).hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder=Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum)
@@ -394,6 +399,8 @@ internal object CallDigestNotifier {
         // Silent on every Android from 8: a lone member of a group that alerts only for its summary makes no sound and no
         // vibration (what setSilent does on 12 and up), and the channel stays the user's own.
         if(quiet) builder.setGroup(QUIET_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        NotifLedger.watch(context,builder,slot)
+        ledgerKind(kind,quiet)?.let { NotifLedger.posting(context,it,slot,channel,NotificationManager.IMPORTANCE_DEFAULT) }
         manager.notify(tag(kind),ID,builder.build())
         if(kind==CallDigestSchedule.EVENING||kind==CallDigestSchedule.MORNING) runCatching { SecureSettings(CallPipelineStartup.storage(context)).update { it.put(PipelineSettingsKeys.LAST_DIGEST_MS,System.currentTimeMillis()) } }
         return true

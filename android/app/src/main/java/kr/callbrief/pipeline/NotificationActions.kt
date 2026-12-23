@@ -33,6 +33,7 @@ internal object NotificationActions {
      * v6.7: the old report goes with the press and is not posted again; after a failure it stays for another try. Never throws. */
     fun handle(context:Context,intent:Intent):Boolean {
         if(intent.action==ACTION_MEMO) return CallFollowupNotice.handleMemo(context,intent)
+        if(intent.action==NotifLedger.ACTION_DISMISSED) { intent.getStringExtra(NotifLedger.EXTRA_SLOT)?.let { NotifLedger.dismissed(context,it) };return true }
         if(intent.action!=ACTION_DONE) return false
         val id=intent.getStringExtra(EXTRA_ITEM) ?: return false
         val revision=intent.getLongExtra(EXTRA_REVISION,-1L)

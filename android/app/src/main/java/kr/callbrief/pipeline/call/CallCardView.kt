@@ -44,7 +44,9 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                         * DESIGN_V8 6-3): the open check items in the card's order, at most [NOTICE_TASKS] ([noticeTasks], each
                         * with where it stands), how many more there are ([noticeMore]), the last call's line with its day
                         * ([lastCall]: "11/20 통화: …") and the person the notice opens ([personId]). */
-                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null) {
+                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null,
+                       /** v6.7: the first line is an item due more than [STALE_DAYS] days ago ([CardStats.STALE_FIRST]). */
+                       val staleFirst:Boolean=false) {
         /** There is a summary or a piece of work to keep in view during the call: without one the card goes at OFFHOOK
          * instead of folding into a strip (4.2-2). */
         val hasBody:Boolean get()=rank in RANK_DUE..RANK_ONGOING
@@ -97,6 +99,7 @@ internal class CallCardView(context:Context):LinearLayout(context) {
              * before work under way. */
             const val DUE_DAYS=7L
             const val SUMMARY_DAYS=14L
+            const val STALE_DAYS=8L
             const val DAY_MS=86_400_000L
             /** At most [STRIP_CHARS] letters, cut at a space and without the closing stop, so the strip stays two lines. */
             const val STRIP_CHARS=LINE_CHARS
@@ -225,7 +228,8 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 // The badge takes the room of about four letters.
                 return Content(name,first,rank,who,unsure,next?.let { cut(safe(CallUi.clean(it.title))!!,if(unsure(it)) ROW_CHARS-4 else ROW_CHARS) },next?.let(::unsure)==true,
                     (rest.size-1).coerceAtLeast(0),issue,companyName.takeIf { person!=null },tasks.firstOrNull()?.takeIf { leads(it,now) }?.let { safe(it.title) },
-                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId)
+                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId,
+                    staleFirst=usedTask?.dueMs?.let { ChronoUnit.DAYS.between(CallRecordStore.kstDay(it),CallRecordStore.kstDay(now))>STALE_DAYS }==true)
             }
             /** A number without a card (only when the user asked for those): what the phone's call log says of it, if anything. */
             fun unknown(logLine:String?)=Content(UNKNOWN,UNKNOWN,RANK_UNKNOWN,safe(logLine) ?: "통화기록에 없는 번호예요",unknown=true)

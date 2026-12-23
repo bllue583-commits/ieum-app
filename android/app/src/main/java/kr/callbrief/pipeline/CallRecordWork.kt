@@ -374,8 +374,10 @@ internal class CallRecordAnalysisRunner(
         // the morning tidy rests by its own rule. The next run tries again, so a change later in the night still goes up.
         val hash=tidyHash(state)
         if(hash==s.optString(TIDY_STATE_HASH)) return
-        store.replace(CallInbox.TIDY_STATE,state.toString())
-        save { it.put(PipelineSettingsKeys.TIDY_SENT_MS,now).put(TIDY_STATE_HASH,hash) }
+        val text=state.toString();store.replace(CallInbox.TIDY_STATE,text)
+        // v6.7: how much the morning tidy is given (the heartbeat's `tidy`).
+        val size=JSONObject().put("stateTasks",state.optJSONArray("tasks")?.length() ?: 0).put("stateBytes",text.toByteArray().size)
+        save { it.put(PipelineSettingsKeys.TIDY_SENT_MS,now).put(TIDY_STATE_HASH,hash).put(TIDY_STATE_SIZE,size.toString()) }
     }
     /** Adds [n] to the running count under [key] (the heartbeat's results and transcription counts). */
     private fun count(key:String,n:Long)=save { it.put(key,it.optLong(key,0)+n) }
@@ -504,6 +506,7 @@ internal fun mergeCandidates(s:JSONObject):JSONArray?=when(val v=s.opt(MERGE_CAN
 }?.takeIf { it.length()>0 }
 /** Settings key: SHA-256 of the last tidy state that went up, without its time stamp (round 6). */
 internal const val TIDY_STATE_HASH="tidyStateHash"
+internal const val TIDY_STATE_SIZE="tidyStateSize"
 /** v3.7 r17-2 (M2): the least time between two tidy states that went up with no result applied in between. */
 internal const val TIDY_GAP_MS=30*60_000L
 /** v3.7 r17-2 (M2): the night the tidy state may go up, 21:00 to 05:03 KST (the 05:05 tidy reads it); by minutes, not hours.

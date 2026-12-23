@@ -1034,7 +1034,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val kept=if(confused.isEmpty()) a else a.copy(tasks=a.tasks.mapIndexed { i,t -> if(i in confused) t.copy(tentative=true,guard=(t.guard+NumberGuard.CONFUSABLE).distinct()) else t })
         kept.tasks.forEach { t -> t.guard.forEach { r -> guarded[r]=(guarded[r] ?: 0)+1 }
             if(t.dueTime!=null || t.timeDropped) timed["given"]=(timed["given"] ?: 0)+1
-            if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1 }
+            if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1
+            t.dueTime?.let { time -> DueTime.arrival(t.due,time,callMs,now).forEach { k -> timed[k]=(timed[k] ?: 0)+1 } } }
         val json=JSONObject().put("analysis",kept.toJson()).put("applied",JSONArray().apply { applied.forEach {
             put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) };if(it.now) put("now",true) }) } })
         port.execute("UPDATE call_records SET state='ANALYZED',summary=?,analysis_json=?,error=NULL,analyzed_ms=? WHERE record_id=?",a.summary,json.toString(),now,id)
@@ -1785,6 +1786,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         settingsEdit { s ->
             val o=runCatching { JSONObject(s.optString(key,"{}")) }.getOrNull() ?: JSONObject()
             add.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) }
+            if(key==DueTime.KEY) DueTime.prune(o,kstDay(clock()))
             s.put(key,o.toString())
         }
     }

@@ -216,6 +216,8 @@ class TidyTest:ProtectedTextHostTestBase() {
         run(night);assertEquals(1,writes)
         val first=JSONObject(files.getValue(CallInbox.TIDY_STATE))
         assertEquals(night,first.getLong("generatedMs"));assertEquals(tidyHash(first),s.getString(TIDY_STATE_HASH))
+        val size=JSONObject(s.getString(TIDY_STATE_SIZE))
+        assertEquals(first.getJSONArray("tasks").length(),size.getInt("stateTasks"));assertEquals(files.getValue(CallInbox.TIDY_STATE).toByteArray().size,size.getInt("stateBytes"))
         // Next night nothing changed: only the time stamp would differ, so nothing goes up and the old state ages past a day.
         run(night+86_400_000L);assertEquals("same content, not sent again",1,writes)
         assertEquals(night,JSONObject(files.getValue(CallInbox.TIDY_STATE)).getLong("generatedMs"));assertEquals(night,s.getLong(PipelineSettingsKeys.TIDY_SENT_MS))

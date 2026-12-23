@@ -52,6 +52,14 @@ class R14TwoCardTextTest {
         // A doubtful number stays a check item however old its date.
         assertEquals("f",Content.ordered(listOf(task("e","날짜 없는 일"),task("f","숫자 확인",due=midnight(-9),check="unsure")),now).first().id)
     }
+    /** v6.7: counted, how often an item more than 8 days past its day is what the caller's card says first. */
+    @Test fun anItemLongPastDueOnTheFirstLineIsMarkedForTheCount() {
+        assertTrue(of(card(listOf(task("a","도면 받기",due=midnight(-9),check="unsure")))).staleFirst)
+        assertFalse(of(card(listOf(task("a","도면 받기",due=midnight(-8),check="unsure")))).staleFirst)
+        assertFalse("not first",of(card(listOf(task("a","도면 받기",due=midnight(-9)),task("b","견적서 보내기",due=midnight(1))))).staleFirst)
+        assertFalse("no day",of(card(listOf(task("a","도면 받기",check="unsure")))).staleFirst)
+    }
+
     @Test fun anItemDueWithinSevenDaysBeatsACheckAndTheSummary() {
         val c=of(card(listOf(task("a","도면 받기",check="unsure"),task("b","견적서 보내기",due=midnight(2)))))
         assertEquals("견적서 보내기, 어제 요청",c.first);assertEquals(Content.RANK_DUE,c.rank)

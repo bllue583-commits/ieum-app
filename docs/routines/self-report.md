@@ -13,7 +13,7 @@ v3.4(11/6, DESIGN_V4 4.3-1, 4.3-2)부터 자가 보고 문단과 워치독 단�
 - 처리할 것이 없었어도, 일부가 실패했어도 항상 새로 써서 push한다. `endedMs`가 이번 실행 시각이어야 워치독과 폰이 루틴이 살아 있음을 안다.
 - 한 줄 JSON이고 시각, 숫자, 모델 이름, 참/거짓, cron 문자열만 쓴다. 자막 원문, 이름, 전화번호, 회사 이름, 요약, 오류 메시지 본문은 쓰지 않는다.
 - 공통 키: `routine`, `startedMs`, `endedMs`, `processed`, `skipped`, `failed`, `batches`, `model`, `limitHit`, `ledgerRev`, `promptVersion`, `promptMismatch`, `loggedTranscript`(항상 false), `repoOk`, `pushed`.
-- 새벽 정리만(v3.5, 버전 7): `reportWritten` — 실행이 끝날 때 오늘(한국 시각) `report/YYYY-MM-DD.json`이 push되어 있으면 true, 쓰지 않았거나("정리할 것 없음") `tools/report_check.py` 검사를 통과하지 못했거나 push가 실패했으면 false. 워치독의 "아침 보고서가 안 만들어졌어요" 본문이 이 값으로 원인을 적는다.
+- 새벽 정리만(v3.5, 버전 7): `reportWritten` — 실행이 끝날 때 오늘(한국 시각) `report/YYYY-MM-DD.json`이 push되어 있으면 true, 쓰지 않았거나("정리할 것 없음") `tools/report_check.py` 검사를 통과하지 못했거나 push가 실패했으면 false. 워치독의 "아침 보고서가 안 만들어졌어요" 본문이 이 값으로 원인을 적는다. `staleToday`(v6.7, 버전 18): 오늘 보고서의 `today`에 든, 기한이 지난 지 오래된 할 일 수. `tools/report_check.py --state`가 적어 준 수를 그대로 쓰고, 보고서가 없으면 null.
 - 매시간 분석만(v6.2, 버전 11): `memoAgeH`(장부 메모가 몇 시간 전 것인지, 없으면 null), `memoFallback`(새벽 정리 대신 메모를 고쳤으면 true).
 - 매시간 분석만: `kinds`, `firstPassItems`, `formats`, `requestVersions`, `leftover`(처리 상한 20건, 03:34와 04:34 실행은 40건으로 다음 실행에 남긴 요청 파일 수), `cron`(예약 작업의 실제 cron, v3.7부터 `CRON_TZ=Asia/Seoul 34 3-4,7-22 * * *`, 둘로 나누면 `crons` 목록).
 - `repoOk`: 시작할 때 `git pull`이 됐는지. pull이 안 되면 이 파일도 못 쓰고 "확인 필요: 저장소 접근"으로 답하고 끝난다. `pushed`: 결과 커밋을 push했는지(결과 커밋이 없었으면 true).

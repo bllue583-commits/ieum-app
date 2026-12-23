@@ -357,6 +357,7 @@ internal object CallUpdate {
     /** v3.7: the session was committed by [BlockRetry] (the app is behind the settings): its result goes back to that loop. */
     internal const val EXTRA_RETRY="ieum.update.retry"
     private const val NOTIFY_TAG="ieum.update";private const val NOTIFY_ID=701
+    private val LEDGER_SLOT=NotifLedger.slot(NOTIFY_TAG,NOTIFY_ID)
     private fun settings(c:Context)=kr.callbrief.SecureSettings(CallPipelineStartup.storage(c))
     /** Settings switch "새 버전은 자동으로 설치" ([PipelineSettingsKeys.AUTO_INSTALL]): on unless turned off. */
     fun autoInstall(c:Context):Boolean=runCatching { settings(c).snapshot().optBoolean(PipelineSettingsKeys.AUTO_INSTALL,true) }.getOrDefault(true)
@@ -548,14 +549,15 @@ internal object CallUpdate {
     internal fun notifyConfirm(c:Context,confirm:Intent) {
         val m=channel(c) ?: return
         val open=PendingIntent.getActivity(c,2,confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        m.notify(NOTIFY_TAG,NOTIFY_ID,Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum)
+        NotifLedger.posting(c,NotifLedger.UPDATE,LEDGER_SLOT,CHANNEL,NotificationManager.IMPORTANCE_DEFAULT)
+        m.notify(NOTIFY_TAG,NOTIFY_ID,NotifLedger.watch(c,Notification.Builder(c,CHANNEL),LEDGER_SLOT).setSmallIcon(R.drawable.ic_stat_ieum)
             .setContentTitle("이음 새 버전이 준비됐어요").setContentText("눌러서 설치를 마쳐 주세요")
             .setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build())
     }
     /** The background install failed: the usual "새 버전" notification, so one tap still installs it. */
     internal fun notifyReadyAgain(c:Context) { ready(c)?.let { notifyReady(c,it) } }
     private fun channel(c:Context):NotificationManager? {
-        if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) { NotifLedger.off(c,NotifLedger.UPDATE);return null }
         val m=c.getSystemService(NotificationManager::class.java) ?: return null
         m.createNotificationChannel(NotificationChannel(CHANNEL,"이음 업데이트",NotificationManager.IMPORTANCE_DEFAULT))
         return m
@@ -610,9 +612,10 @@ internal object CallUpdate {
 
     private fun notifyReady(c:Context,info:Info) {
         val m=channel(c) ?: return
-        val open=PendingIntent.getActivity(c,1,Intent(c,MainActivity::class.java).putExtra("install_update",true).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        val open=PendingIntent.getActivity(c,1,Intent(c,MainActivity::class.java).putExtra("install_update",true).putExtra(NotifLedger.EXTRA_SLOT,LEDGER_SLOT).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        m.notify(NOTIFY_TAG,NOTIFY_ID,Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum)
+        NotifLedger.posting(c,NotifLedger.UPDATE,LEDGER_SLOT,CHANNEL,NotificationManager.IMPORTANCE_DEFAULT)
+        m.notify(NOTIFY_TAG,NOTIFY_ID,NotifLedger.watch(c,Notification.Builder(c,CHANNEL),LEDGER_SLOT).setSmallIcon(R.drawable.ic_stat_ieum)
             .setContentTitle("이음 새 버전이 준비됐어요").setContentText(info.notes.ifBlank { "눌러서 업데이트하세요" })
             .setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build())
     }
