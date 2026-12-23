@@ -75,6 +75,16 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         switch("""{"tasks":{"autoClose":"count"}}""")
         assertEquals("off: all back at the next read",listOf(id),shown());assertFalse(store { it.tidyState(true,now) }.has("quiet"));assertArrayEquals(before,sealed.readBytes())
     }
+    /** v6.7: how long a call takes to look through what the plan hides, measured without hiding or writing anything. */
+    @Test fun theLookOfACallIsTimedOverThePlannedItems() {
+        fun look(inCall:Boolean=false):JSONObject? { var t=0L;return store { AutoClose.mentionMs(it,now,{ inCall },{ t++ }) } }
+        val id=call("가나건재","인사만 나눔",task("create","창호 도면 송부")).single().itemId;assertNull("nothing to look through",look())
+        now+=20*day;val before=StatusLights.dbFile(context).readBytes();val m=look()!!
+        assertEquals(1,m.getInt("n"));assertTrue(m.toString(),m.getLong("p50")>0 && m.getLong("max")>=m.getLong("p50"));assertNull(look(inCall=true))
+        assertEquals(listOf(id),shown());assertArrayEquals(before,StatusLights.dbFile(context).readBytes())
+        fun plan()=store { AutoClose.count(it,now,{ false },{ 0L }) }!!.getJSONObject("plan").getJSONObject("talk1")
+        assertEquals(1,plan().getInt("r2"));sql { it.execute("UPDATE workflow_items SET revision=revision+1 WHERE id=?",id) };plan().let { assertEquals("changed by the user",1,it.getInt("user"));assertEquals(1,it.getInt("left")) }
+    }
     @Test fun aHiddenItemIsNotSentWithTheNextCallAndAnUpdateBringsItBack() {
         on();val id=quietItem()
         val t=CallTranscript("rec9",1,"9".repeat(64),now,60_000,"010-5555-6666","자막",emptyList(),"m","b".repeat(64),true)

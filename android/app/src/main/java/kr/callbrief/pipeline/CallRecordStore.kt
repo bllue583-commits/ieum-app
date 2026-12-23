@@ -2110,10 +2110,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** v6.0: hidden items the call just applied brought back as a duplicate, waiting for [AutoHide.heard]. */
     private val revived=mutableSetOf<String>()
     /** v6.0: the hidden items call [recordId] mentions, and how ([AutoClose.Judge], as the nightly look does). */
-    private fun hiddenMentions(recordId:String):Map<String,Int> {
+    private fun hiddenMentions(recordId:String,ids:Collection<String> =AutoHide.ids(cardContext).keys,check:()->Unit={}):Map<String,Int> {
         val e=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL",recordId).singleOrNull()?.let { closeEvent(it) { n -> findCompany(n)?.let(AutoClose::companyKey) } } ?: return emptyMap()
         val judge=AutoClose.Judge(AutoClose.cuts(knownNames()));val out=HashMap<String,Int>()
-        for(id in AutoHide.ids(cardContext).keys) {
+        for(id in ids) { check()
             val i=rows("SELECT i.title,tc.company_id AS cid FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.id=?",id).firstOrNull() ?: continue
             val by=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=(SELECT record_id FROM call_task_bindings WHERE item_id=?)",id).firstOrNull()
             val titles=listOfNotNull(i.str("title"),by?.let { closeEvent(it) }?.ops?.firstOrNull { it.op=="create" && it.itemId==id }?.title).distinct()
@@ -2121,6 +2121,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(AutoClose.mention(kind)) out[id]=kind
         }
         return out
+    }
+    /** v6.7: hands [time] one look of [hiddenMentions] for each of the last [calls] analysed calls, over what [rules] hide now. Reads only. */
+    fun autoCloseLooks(now:Long,rules:AutoClose.Rules,calls:Int,check:()->Unit,time:(()->Unit)->Unit) {
+        val ids=autoCloseQuiet(now,rules,check).keys;if(ids.isEmpty()) return
+        for(r in rows("SELECT record_id FROM call_records WHERE state='ANALYZED' AND analysis_json IS NOT NULL ORDER BY analyzed_ms DESC LIMIT ?",calls)) { check();time { hiddenMentions(r.str("record_id")!!,ids,check) } }
     }
     private fun closeKeys(r:Map<String,Any?>)=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
     private fun closeEvent(r:Map<String,Any?>,company:(String)->String?={ null })=r.str("analysis_json")?.let { AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,closeKeys(r),it,company) }
@@ -2136,15 +2141,17 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             .map { closeItem(it,if(it.str("bound")==null) it.long("created_ms") else null) }
         return AutoClose.quiet(events,items,knownNames(),now,rules,check)
     }
-    private fun closeItem(r:Map<String,Any?>,madeMs:Long?=null)=AutoClose.Item(r.str("id")!!,r.str("title").orEmpty(),r.str("evidence_quote").orEmpty(),r.str("due_text").orEmpty().trim(),r.str("status").orEmpty(),r.long("done_ms"),r.str("cid"),madeMs,r.long("last_call_ms"))
+    private fun closeItem(r:Map<String,Any?>,madeMs:Long?=null,ours:Boolean=true)=AutoClose.Item(r.str("id")!!,r.str("title").orEmpty(),r.str("evidence_quote").orEmpty(),r.str("due_text").orEmpty().trim(),r.str("status").orEmpty(),r.long("done_ms"),r.str("cid"),madeMs,r.long("last_call_ms"),ours)
     /** v5.9: [AutoClose.replay] over the analyses and check items kept here. Reads only, 200 analyses at a time, so the
      * store's lock is let go between pages; [check] may stop it. */
     fun autoCloseCount(now:Long,check:()->Unit):JSONObject {
         val events=closeEvents(check)
         val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,i.last_call_ms,tc.company_id AS cid,
-            CASE WHEN i.recording_id='tidy:followups' AND b.item_id IS NULL THEN i.created_ms END AS tidy_ms
+            CASE WHEN i.recording_id='tidy:followups' AND b.item_id IS NULL THEN i.created_ms END AS tidy_ms,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM workflow_item_history h WHERE h.item_id=i.id)
+                AND (i.revision=b.last_revision OR (b.item_id IS NULL AND i.recording_id='tidy:followups')) THEN 1 ELSE 0 END AS ours
             FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN call_task_bindings b ON b.item_id=i.id
-            WHERE i.kind='TODO'""").map { closeItem(it,it.long("tidy_ms")) }
+            WHERE i.kind='TODO'""").map { closeItem(it,it.long("tidy_ms"),it.long("ours")==1L) }
         return AutoClose.replay(events,items,knownNames(),now,check)
     }
     private fun closeEvents(check:()->Unit):List<AutoClose.Event> {

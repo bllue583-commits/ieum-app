@@ -75,7 +75,7 @@ class TidyTest:ProtectedTextHostTestBase() {
             assertFalse(r.toString(),r.has("err"));assertEquals(3,r.getInt("items"));assertEquals(3,r.getJSONObject("now").getInt("open"))
             // Thirty days on: the two items without a date are quiet, the contract is held back by its word.
             val later=AutoClose.count(db,now+30*86_400_000L,{ false },{ t++ })!!
-            assertEquals("$later",3,later.getJSONObject("r2").getJSONObject("d14").let { it.getInt("quiet")+it.getInt("young")+it.getInt("held") })
+            assertEquals("$later",3,later.getJSONObject("r2").getJSONObject("d14").let { it.getInt("quiet")+it.getInt("young")+it.getInt("guarded")+it.getInt("noKey") })
             assertFalse(Regex("[가-힣]").containsMatchIn(AutoClose.heartbeat(later.toString()).toString()))
             assertNull("a call stops it and nothing is kept",AutoClose.count(db,now,{ true },{ t }))
             var slow=0L;assertEquals("SLOW",AutoClose.count(db,now,{ false },{ slow+=3_000;slow })!!.getString("err"))
