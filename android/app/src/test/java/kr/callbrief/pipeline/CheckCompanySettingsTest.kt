@@ -64,13 +64,13 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
         assertTrue(views(mine).none { it.tag=="task_who_link" })
         mine.performClick();shadowOf(Looper.getMainLooper()).idle()
         assertEquals(Screen.TASKS,a.screen);assertNull(a.detail)
-        // G3 order in a call's row: badge, title, META, (note), [다 됐어요].
+        // v7.0 order in a call's row: title, META (with the company in it), (note), [다 됐어요].
         val row=tag(a,"task_${call.id}")
         assertTrue(row.isClickable)
         val order=views(row).map { it.tag }
         val at=listOf("task_title","task_meta","task_done").map { order.indexOf(it) }
         assertTrue(order.toString(),at.all { it>=0 } && at==at.sorted())
-        if(call.company!=null) assertTrue(order.indexOf("task_company")<order.indexOf("task_title"))
+        if(call.company!=null) assertTrue(order.indexOf("task_company")>order.indexOf("task_title"))
         val link=views(row).single { it.tag=="task_who_link" || it.tag=="task_who_person" } as TextView
         assertTrue(link.text.toString(),link.text.toString().startsWith(CallUi.who(call.counterpart!!)))
         assertTrue(views(row).filterIsInstance<TextView>().any { it.tag=="task_who" && it.text.toString().endsWith("요청") })

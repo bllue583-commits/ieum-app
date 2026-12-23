@@ -666,7 +666,7 @@ internal object CallCardOverlay {
         // v4.3 r24-1: the card's order. Folded: the title and the first line; open: the open items, then the last call. Big
         // text, not an inbox: an inbox cuts every line with an ellipsis (the user's rule: nothing cut off), big text wraps.
         val title=data.noticeTitle()
-        val big=Notification.BigTextStyle().setBigContentTitle(title).bigText(data.noticeBody().joinToString("\n"))
+        val big=Notification.BigTextStyle().setBigContentTitle(title).bigText(data.noticeBig())
         data.noticeSummary()?.let { big.setSummaryText(it) }
         val b=NotifLedger.watch(c,Notification.Builder(c,CHANNEL),LEDGER_SLOT).setSmallIcon(R.drawable.ic_stat_ieum).setColor(accent(c)).setOnlyAlertOnce(alertOnce)
             .setContentTitle(title).setContentText(data.noticeText())
@@ -695,14 +695,13 @@ internal object CallCardOverlay {
     @Volatile internal var sdk:()->Int={ Build.VERSION.SDK_INT }
     internal fun promotes(sdk:Int):Boolean = sdk>=PROMOTE_SDK
     /** v4.9 r30-1: the chip's words (6 letters at most: the chip shows fewer than 7 whole, facts only): the open check items
-     * ("할 일 3건"; from 10 without the space, "할일 12건", past 99 "할일 99+"), else today's call with
+     * (v7.0: "체크 3건", the word of the app's own tab; past 99 "체크 99+"), else today's call with
      * this number not sorted out yet ("오늘 통화"), else none (the icon alone). */
     internal fun chipText(data:CallCardView.Content):String? {
         val open=if(data.unknown) 0 else data.noticeTasks.size+data.noticeMore
         return when {
-            open>99 -> "할일 99+"
-            open>9 -> "할일 ${open}건"
-            open>0 -> "할 일 ${open}건"
+            open>99 -> "체크 99+"
+            open>0 -> "체크 ${open}건"
             else -> null
         }
     }

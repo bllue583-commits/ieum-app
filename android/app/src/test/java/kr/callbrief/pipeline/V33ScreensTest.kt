@@ -141,7 +141,7 @@ class V33ScreensTest:ProtectedTextHostTestBase() {
         val a=launchMain(Screen.CALLS,call.dayMs,call.recordId)
         settle { tag(a,"call_task_$item")!=null }
         val row=tag(a,"call_task_$item") as ViewGroup
-        assertEquals(CallUi.UNSURE,(views(row).first { it.tag=="task_unsure" } as TextView).text.toString())
+        assertEquals(CallUi.UNSURE,(views(row).first { it.tag=="task_unsure" } as TextView).text.toString().removeSuffix(","))
         assertNotNull("open: [다 됐어요] here too",views(row).firstOrNull { it.tag=="task_done" })
         val toggle=tag(a,"toggle_transcript") as TextView
         val shut=toggle.text.toString()

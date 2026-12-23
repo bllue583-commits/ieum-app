@@ -242,7 +242,7 @@ class CallCardOverlayTest:ProtectedTextHostTestBase() {
         // v4.3 r24-1: the card's order. The title "이름, 업체"; folded the first line; open the open items (three of four), then the last call.
         assertEquals("김민수 대표, 탄탄이엔씨",n.extras.getString(android.app.Notification.EXTRA_TITLE))
         assertEquals("견적서는 금요일까지 메일로 보내 드리기로 했어요",n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
-        val big=n.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString()
+        val big=n.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString().replace('\u00A0',' ')
         val d=CallCardView.Content.dayWords(now-day)
         assertEquals(listOf("네 번째 일, 오늘 요청","견적서 보내기, 어제 요청","철근 반입 날짜 다시 확인하기, 2일 전 요청","$d 통화: 견적서는 금요일까지 메일로 보내 드리기로 했어요"),big.lines())
         assertEquals("체크할 일 외 1개",n.extras.getCharSequence(android.app.Notification.EXTRA_SUMMARY_TEXT).toString())
@@ -432,7 +432,7 @@ class CallCardOverlayTest:ProtectedTextHostTestBase() {
         assertEquals("이음 통화 카드",off.extras.getString(android.app.Notification.EXTRA_TITLE))
         assertEquals("잠금을 풀면 카드가 보여요",off.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
         // The private notice itself says which item needs a check (first, as on the card).
-        assertTrue(notices.single().extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString().startsWith("철근 대금 50만원 입금 확인, 오늘 요청, 확인 필요"))
+        assertTrue(notices.single().extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString().replace('\u00A0',' ').startsWith("철근 대금 50만원 입금 확인, 오늘 요청, 확인 필요"))
     }
 
     /** v3.3 (DESIGN_V4 3.1-5): a number only the call log knows shows a thin card, not "noCard". */

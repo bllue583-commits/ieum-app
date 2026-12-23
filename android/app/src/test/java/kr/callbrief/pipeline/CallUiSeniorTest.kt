@@ -90,13 +90,14 @@ class CallUiSeniorTest:ProtectedTextHostTestBase() {
             org.robolectric.RuntimeEnvironment.setQualifiers(q)
             CallUi.applyTheme(org.robolectric.RuntimeEnvironment.getApplication())
             // Grey text on a white sheet (rows, captions, the tab words), and captions straight on the grey page.
-            listOf("INK" to CallUi.INK,"SUBTLE" to CallUi.SUBTLE,"MUTED" to CallUi.MUTED).forEach { (n,c) ->
+            listOf("INK" to CallUi.INK,"SUBTLE" to CallUi.SUBTLE,"MUTED" to CallUi.MUTED,"ACCENT" to CallUi.ACCENT,"AMBER" to CallUi.AMBER).forEach { (n,c) ->
                 assertTrue("$q $n on the sheet ${contrast(c,CallUi.CARD)}",contrast(c,CallUi.CARD)>=4.5) }
-            listOf("INK" to CallUi.INK,"PAGE_CAPTION" to CallUi.PAGE_CAPTION).forEach { (n,c) ->
+            // v7.0: rows lie on the page now, so the link blue and the amber words are read there too.
+            listOf("INK" to CallUi.INK,"PAGE_CAPTION" to CallUi.PAGE_CAPTION,"SUBTLE" to CallUi.SUBTLE,"ACCENT" to CallUi.ACCENT,"AMBER" to CallUi.AMBER).forEach { (n,c) ->
                 assertTrue("$q $n on the page ${contrast(c,CallUi.PAGE)}",contrast(c,CallUi.PAGE)>=4.5) }
         }
         org.robolectric.RuntimeEnvironment.setQualifiers("+notnight");CallUi.applyTheme(org.robolectric.RuntimeEnvironment.getApplication())
-        assertEquals(android.graphics.Color.parseColor("#6B7684"),CallUi.MUTED);assertEquals(android.graphics.Color.parseColor("#5F6B78"),CallUi.PAGE_CAPTION)
+        assertEquals(android.graphics.Color.parseColor("#566072"),CallUi.MUTED);assertEquals(android.graphics.Color.parseColor("#566072"),CallUi.PAGE_CAPTION)
         assertEquals("lines keep their light grey",android.graphics.Color.parseColor("#B0B8C1"),CallUi.FAINT)
     }
 
@@ -109,22 +110,20 @@ class CallUiSeniorTest:ProtectedTextHostTestBase() {
     }
 
     /** v3.3 (DESIGN_V4 3.3-2): 18sp is enforced. A 16sp text that is not the META line fails the size rule; [CallUi.meta] passes,
-     * and [CallUi.caption] is reading size now. The "확인 필요" badge is 18sp bold, dark on amber (4.5:1 and up). */
+     * and [CallUi.caption] is reading size now. v7.0: "확인 필요" is no badge but amber words at the head of the second line. */
     @Test fun aSixteenSpCaptionFailsTheSizeRule() {
         val a=Robolectric.buildActivity(MainActivity::class.java).get()
         assertFalse("16sp outside META",sizeOk(CallUi.text(a,"말소리를 찾지 못한 녹음",CallUi.CAPTION,color=CallUi.SUBTLE)))
         assertTrue(sizeOk(CallUi.meta(a,"김민수 님, 오늘 요청")));assertTrue(sizeOk(CallUi.caption(a,"선택 단계예요")))
         assertEquals(18f,sp(CallUi.caption(a,"선택 단계예요")),0.01f)
-        assertTrue(sizeOk(CallUi.pill(a,"진행 중",CallUi.ACCENT)));assertTrue(sizeOk(CallUi.chip(a,"탄탄이엔씨")))
-        val badge=CallUi.unsureBadge(a)
-        assertEquals(CallUi.UNSURE,badge.text.toString());assertEquals(18f,sp(badge),0.01f);assertEquals(CallUi.font(a,CallUi.Weight.SEMIBOLD),badge.typeface)
-        assertTrue(contrast(badge.currentTextColor,CallUi.AMBER_RAIL)>=4.5)
+        assertTrue(sizeOk(CallUi.pill(a,"진행 중",CallUi.ACCENT)))
         assertEquals("끝났는지 확인",CallUi.stateWords("needs_confirmation"));assertEquals("진행 중",CallUi.stateWords("in_progress"))
         // A check row's META line is the 16sp one; the rest of the row is reading size.
         val row=CallUi.taskRow(a,"견적서 보내기",System.currentTimeMillis(),"탄탄이엔씨","김민수",unsure=true)
         val small=views(row).filterIsInstance<TextView>().filter { sp(it)<18f }
         assertTrue(small.joinToString { "${it.text} ${sp(it)}" },small.all { it.getTag(kr.callbrief.R.id.ui_min_sp)!=null })
-        assertNotNull(row.findViewWithTag<View>("task_unsure"))
+        val unsure=row.findViewWithTag<TextView>("task_unsure")
+        assertEquals("확인 필요,",unsure.text.toString());assertEquals(CallUi.font(a,CallUi.Weight.SEMIBOLD),unsure.typeface);assertEquals(CallUi.AMBER,unsure.currentTextColor)
     }
 
     /** v3.3 (DESIGN_V4 3.3-3): a picture "at 1.3" is only one when the Activity is made after the change: a new Activity has

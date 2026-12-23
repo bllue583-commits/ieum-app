@@ -52,13 +52,13 @@ class UiRoundThreeTest:ProtectedTextHostTestBase() {
 
     @Test fun nightModeSwitchesEveryColourSet() {
         val light=Robolectric.buildActivity(MainActivity::class.java).get();CallUi.page(light)
-        assertFalse(CallUi.night);assertEquals(android.graphics.Color.parseColor("#F2F4F6"),CallUi.PAGE);assertEquals(android.graphics.Color.parseColor("#3268F0"),CallUi.ACCENT)
+        assertFalse(CallUi.night);assertEquals(android.graphics.Color.parseColor("#F4F6F9"),CallUi.PAGE);assertEquals(android.graphics.Color.parseColor("#2B5FE3"),CallUi.ACCENT)
         RuntimeEnvironment.setQualifiers("+night")
         val dark=Robolectric.buildActivity(MainActivity::class.java).get();CallUi.page(dark)
         assertTrue(CallUi.night)
         fun c(h:String)=android.graphics.Color.parseColor(h)
-        assertEquals(c("#111418"),CallUi.PAGE);assertEquals(c("#1A1F26"),CallUi.CARD);assertEquals(c("#2A3038"),CallUi.LINE);assertEquals(c("#F2F4F6"),CallUi.INK)
-        assertEquals(c("#A4ADB8"),CallUi.SUBTLE);assertEquals(c("#6B93FF"),CallUi.ACCENT);assertEquals(c("#8B95A1"),CallUi.MUTED)
+        assertEquals(c("#0E1116"),CallUi.PAGE);assertEquals(c("#1E2531"),CallUi.CARD);assertEquals(c("#2B323E"),CallUi.LINE);assertEquals(c("#F1F4F8"),CallUi.INK)
+        assertEquals(c("#A6B0BF"),CallUi.SUBTLE);assertEquals(c("#8FAEFF"),CallUi.ACCENT);assertEquals(c("#8B95A1"),CallUi.MUTED)
         RuntimeEnvironment.setQualifiers("+notnight")
     }
 

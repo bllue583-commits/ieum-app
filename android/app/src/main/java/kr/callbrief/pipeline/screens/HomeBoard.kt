@@ -11,19 +11,22 @@ import java.time.LocalDate
  * 05:30 ([kr.callbrief.pipeline.report.ReportFetch.REPORT_BODY]); an empty block is not drawn, no report draws nothing.
  * r25 review: a small "오늘 아침 보고 기준" over it; open by default only 전화할 곳, 답을 기다리는 중 and 이번 주 일정 (today and
  * tomorrow), three rows each (the rest of a block opens in place); 진행 중인 일, 확인 필요 and 어제와 달라진 것
- * wait behind one "아침 현황 더 보기" at the end. No new screen, no new tab. */
+ * wait behind one "아침 현황 더 보기" at the end. No new screen, no new tab.
+ * v7.0: straight on the page, no sheets; a hairline only between two rows, "n일째" large on the right, blue only for 오늘. */
 internal object HomeBoard {
     /** Rows shown before "외 n개 더 보기". */
     const val FIRST_ROWS=3
     /** 이번 주 일정: the days shown before the fold (today and tomorrow come first). */
     const val FIRST_DAYS=2
+    /** v7.0: the number of "n일째" (its unit is [CallUi.META]). */
+    const val DAYS=22f
     const val TAG_PREFIX="home_board_"
     const val BASIS="오늘 아침 보고 기준"
     const val MORE="아침 현황 더 보기"
 
     /** Adds the board's blocks to [body]; [opened] keeps the folds that were opened (it outlives one drawing). */
     fun add(a:MainActivity,body:LinearLayout,b:MorningBoard.Board,day:LocalDate,opened:MutableSet<String>) {
-        if(!b.isEmpty) body.addView(CallUi.meta(a,BASIS,CallUi.PAGE_CAPTION).apply { tag=TAG_PREFIX+"basis";setPadding(CallUi.dp(a,4),CallUi.dp(a,20),0,0) })
+        if(!b.isEmpty) body.addView(CallUi.meta(a,BASIS,CallUi.PAGE_CAPTION).apply { tag=TAG_PREFIX+"basis";setPadding(0,CallUi.dp(a,26),0,0) })
         block(a,body,"calls","전화할 곳",b.calls.map { p -> { person(a,p,null) } },opened)
         block(a,body,"waiting","답을 기다리는 중",b.waiting.map { p -> { person(a,p,p.days) } },opened)
         val near=b.week.filter { !it.date.isAfter(day.plusDays(1)) }.take(FIRST_DAYS)
@@ -33,10 +36,10 @@ internal object HomeBoard {
         val weekShown=near.isNotEmpty() || nearLine!=null
         if(weekShown) {
             body.addView(CallUi.section(a,"이번 주 일정").apply { tag=TAG_PREFIX+"week_head" })
-            val sheet=CallUi.card(a).apply { tag=TAG_PREFIX+"week" }
+            val sheet=CallUi.flat(a).apply { tag=TAG_PREFIX+"week" }
             nearLine?.let { sheet.addView(CallUi.text(a,it,CallUi.BODY,false,CallUi.SUBTLE).apply { tag=TAG_PREFIX+"weather"
                 if(near.isNotEmpty()) setPadding(0,0,0,CallUi.dp(a,14)) }) }
-            near.forEachIndexed { i,d -> sheet.addView(dayView(a,d,day,i==0,wx)) }
+            near.forEachIndexed { i,d -> if(i>0) sheet.addView(CallUi.divider(a));sheet.addView(dayView(a,d,day,wx)) }
             body.addView(sheet)
             if(wx!=null) source(a,body,wx,TAG_PREFIX+"week_source",near.any { Weather.hasCold(wx,it) })
         }
@@ -47,7 +50,7 @@ internal object HomeBoard {
             val box=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
             if(later.isNotEmpty()) {
                 box.addView(CallUi.section(a,if(!weekShown) "이번 주 일정" else "이번 주 일정, 그 뒤").apply { tag=TAG_PREFIX+"later_head" })
-                box.addView(CallUi.card(a).apply { tag=TAG_PREFIX+"later";later.forEachIndexed { i,d -> addView(dayView(a,d,day,i==0,wx)) } })
+                box.addView(CallUi.flat(a).apply { tag=TAG_PREFIX+"later";later.forEachIndexed { i,d -> if(i>0) addView(CallUi.divider(a));addView(dayView(a,d,day,wx)) } })
                 if(wx!=null && later.any { wx.day(it.date)!=null })
                     source(a,box,wx,TAG_PREFIX+"later_source",later.any { Weather.hasCold(wx,it) } && near.none { Weather.hasCold(wx,it) })
             }
@@ -58,14 +61,14 @@ internal object HomeBoard {
         })
     }
 
-    /** One block: the heading with its count, the first [FIRST_ROWS] rows in one sheet, the rest behind one quiet line. */
+    /** One block: the heading with its count, the first [FIRST_ROWS] rows, the rest behind one quiet line. */
     private fun block(a:MainActivity,body:LinearLayout,key:String,title:String,rows:List<()->View>,opened:MutableSet<String>) {
         if(rows.isEmpty()) return
         body.addView(CallUi.section(a,title,if(rows.size>1) "${rows.size}개" else null).apply { tag=TAG_PREFIX+key+"_head" })
-        val sheet=CallUi.list(a,rows.take(FIRST_ROWS).map { it() },inset=16).apply { tag=TAG_PREFIX+key }
+        val sheet=CallUi.flatList(a,rows.take(FIRST_ROWS).map { it() }).apply { tag=TAG_PREFIX+key }
         body.addView(sheet)
         val rest=rows.drop(FIRST_ROWS)
-        if(rest.isNotEmpty()) body.addView(fold(a,"외 ${rest.size}개 더 보기 ›",TAG_PREFIX+key+"_more",opened) { listOf(CallUi.list(a,rest.map { it() },inset=16)) })
+        if(rest.isNotEmpty()) body.addView(fold(a,"외 ${rest.size}개 더 보기 ›",TAG_PREFIX+key+"_more",opened) { listOf(CallUi.flatList(a,rest.map { it() })) })
     }
 
     /** A line that opens the rows below it in place, and closes them again. */
@@ -85,25 +88,32 @@ internal object HomeBoard {
                 if(open) opened+=tag else opened-=tag
                 b.text=if(open) "접기" else label
             }
-        },LinearLayout.LayoutParams(-2,-2).apply { marginStart=-CallUi.dp(a,6) })
+        },LinearLayout.LayoutParams(-2,-2).apply { marginStart=-CallUi.dp(a,10) })
         return box
     }
 
     private fun row(a:MainActivity)=LinearLayout(a).apply {
         orientation=LinearLayout.HORIZONTAL;gravity=Gravity.TOP
-        setPadding(CallUi.dp(a,16),CallUi.dp(a,14),CallUi.dp(a,16),CallUi.dp(a,14))
+        setPadding(CallUi.dp(a,12),CallUi.dp(a,12),CallUi.dp(a,12),CallUi.dp(a,12))
     }
-    /** The main words (with "확인 필요" when the tidy was not sure of a number or a name), the META line under them, and
-     * "n일째" on the right (with [warn], a wait: amber after [MorningBoard.LONG_WAIT_DAYS] days). */
+    /** The main words, the META line under them ("확인 필요" first, in amber, when the tidy was not sure of a number or a name), and
+     * "n일째" on the right, the number large (with [warn], a wait: amber after [MorningBoard.LONG_WAIT_DAYS] days). */
     private fun twoLines(a:MainActivity,main:String,sub:String,days:Int?,unsure:Boolean,warn:Boolean=false):View = row(a).apply {
         val left=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
         left.addView(CallUi.text(a,main,CallUi.SUMMARY,true).apply { tag="board_main" })
-        if(unsure) left.addView(CallUi.pill(a,CallUi.UNSURE,CallUi.AMBER).apply { tag="board_unsure" })
-        if(sub.isNotEmpty()) left.addView(CallUi.meta(a,sub).apply { tag="board_sub";setPadding(0,CallUi.dp(a,4),0,0) })
+        if(unsure || sub.isNotEmpty()) left.addView(CallUi.FlowRow(a).apply {
+            if(unsure) addView(CallUi.unsurePiece(a,sub.isNotEmpty()).apply { tag="board_unsure" })
+            if(sub.isNotEmpty()) addView(CallUi.piece(a,sub,"board_sub"))
+        },LinearLayout.LayoutParams(-1,-2).apply { topMargin=CallUi.dp(a,2) })
         addView(left,LinearLayout.LayoutParams(0,-2,1f))
         val n=MorningBoard.daysWords(days)
-        if(n.isNotEmpty()) addView(CallUi.text(a,n,CallUi.ASIDE,true,if(warn && (days ?: 0)>MorningBoard.LONG_WAIT_DAYS) CallUi.AMBER else CallUi.SUBTLE).apply {
-            tag="board_days";fontFeatureSettings="tnum";gravity=Gravity.END },LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,12) })
+        val long=warn && (days ?: 0)>MorningBoard.LONG_WAIT_DAYS
+        if(n.isNotEmpty()) addView(CallUi.text(a,n,DAYS,true,if(long) CallUi.AMBER else CallUi.SUBTLE).apply {
+            val digits=n.takeWhile { it.isDigit() }.length
+            text=android.text.SpannableString(n).apply {
+                setSpan(android.text.style.RelativeSizeSpan(CallUi.META/DAYS),digits,length,0)
+                setSpan(android.text.style.ForegroundColorSpan(if(long) CallUi.AMBER else CallUi.INK),0,digits,0) }
+            setPadding(0,0,0,0);tag="board_days";gravity=Gravity.END },LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,12) })
         contentDescription=listOf(main,if(unsure) CallUi.UNSURE else "",sub,n).filter { it.isNotEmpty() }.joinToString(", ")
     }
     /** 전화할 곳 and 답을 기다리는 중: who first ("가나건설 박하늘 과장"), then what and when. */
@@ -116,36 +126,36 @@ internal object HomeBoard {
     private fun line(a:MainActivity,what:String,who:String)=twoLines(a,what,who,null,false)
     /** "날씨 Open-Meteo, 인천 기준" under a block that shows the forecast (CC BY 4.0). */
     private fun source(a:MainActivity,into:LinearLayout,wx:Weather.Cast,tag:String,cold:Boolean) {
-        into.addView(CallUi.meta(a,Weather.source(wx.site),CallUi.PAGE_CAPTION).apply { this.tag=tag;setPadding(CallUi.dp(a,4),CallUi.dp(a,6),0,0) })
+        into.addView(CallUi.meta(a,Weather.source(wx.site),CallUi.PAGE_CAPTION).apply { this.tag=tag;setPadding(0,CallUi.dp(a,10),0,0) })
         // r26-3: the cold criterion's words once, on a block with a cold line (the lines say only "한중 콘크리트 기준 해당").
-        if(cold) into.addView(CallUi.meta(a,Weather.COLD_RULE,CallUi.PAGE_CAPTION).apply { this.tag=tag+"_rule";setPadding(CallUi.dp(a,4),CallUi.dp(a,2),0,0) })
+        if(cold) into.addView(CallUi.meta(a,Weather.COLD_RULE,CallUi.PAGE_CAPTION).apply { this.tag=tag+"_rule";setPadding(0,CallUi.dp(a,2),0,0) })
     }
-    /** One day of 이번 주 일정: "오늘 11/22(일)" (오늘 and 내일 in the accent) and v4.5 its weather ("비 70%  -1°/6°"), then its
+    /** One day of 이번 주 일정: "오늘 11/22(일)" (v7.0: only 오늘 in the accent) with v4.5 its weather ("비 70%  -1°/6°") at the end, then its
      * lines, then at most two caution lines of forecast facts ([Weather.cautions]) in amber. */
-    private fun dayView(a:MainActivity,d:MorningBoard.Day,day:LocalDate,first:Boolean,wx:Weather.Cast?=null)=LinearLayout(a).apply {
+    private fun dayView(a:MainActivity,d:MorningBoard.Day,day:LocalDate,wx:Weather.Cast?=null)=LinearLayout(a).apply {
         orientation=LinearLayout.VERTICAL;tag="board_day_${d.date}"
-        if(!first) setPadding(0,CallUi.dp(a,14),0,0)
         val near=MorningBoard.near(d.date,day)
         val date=LinearLayout(a).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
-        val head=WrapRow(a).apply { addView(date) }
-        if(near.isNotEmpty()) date.addView(CallUi.text(a,near,CallUi.BODY,true,CallUi.ACCENT),LinearLayout.LayoutParams(-2,-2).apply { marginEnd=CallUi.dp(a,8) })
-        date.addView(CallUi.text(a,kr.callbrief.pipeline.report.KakaoReport.dayLabel(d.date),CallUi.BODY,near.isEmpty(),if(near.isEmpty()) CallUi.INK else CallUi.SUBTLE))
+        val head=WrapRow(a,spread=true).apply { addView(date) }
+        if(near.isNotEmpty()) date.addView(CallUi.meta(a,near,if(d.date==day) CallUi.ACCENT else CallUi.INK,true),LinearLayout.LayoutParams(-2,-2).apply { marginEnd=CallUi.dp(a,6) })
+        date.addView(CallUi.meta(a,kr.callbrief.pipeline.report.KakaoReport.dayLabel(d.date),if(near.isEmpty()) CallUi.INK else CallUi.SUBTLE,near.isEmpty()))
         val w=wx?.day(d.date)
         val weather=w?.let(Weather::headLine)
         // r26-3: one line always; beside the date when both fit, else under it (large letters, a narrow phone).
-        weather?.let { head.addView(CallUi.text(a,it,CallUi.BODY,false,CallUi.SUBTLE).apply { tag="board_day_weather";fontFeatureSettings="tnum";maxLines=1 },
+        weather?.let { head.addView(CallUi.meta(a,it).apply { tag="board_day_weather";fontFeatureSettings="tnum";maxLines=1 },
             LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,10) }) }
         addView(head)
-        d.items.forEach { addView(CallUi.text(a,it,CallUi.BODY).apply { tag="board_day_item";setPadding(CallUi.dp(a,12),CallUi.dp(a,4),0,0) }) }
+        d.items.forEach { addView(CallUi.text(a,it,CallUi.BODY,true).apply { tag="board_day_item";setPadding(0,CallUi.dp(a,2),0,0) }) }
         val cautions=if(wx==null) emptyList() else Weather.cautionsOf(wx,d)
-        cautions.forEach { addView(CallUi.meta(a,it,CallUi.AMBER).apply { tag="board_day_caution";setPadding(CallUi.dp(a,12),CallUi.dp(a,6),0,0) }) }
+        cautions.forEach { addView(CallUi.meta(a,it,CallUi.AMBER).apply { tag="board_day_caution";setPadding(0,CallUi.dp(a,4),0,0) }) }
         contentDescription=(listOf(near,kr.callbrief.pipeline.report.KakaoReport.dayLabel(d.date),weather ?: "").filter { it.isNotEmpty() }+d.items+cautions).joinToString(", ")
     }
 }
 
 /** r26-3: a row that becomes a column when its children do not fit side by side in one line each (the date head with its
- * weather at large letter sizes); in a column the later children lose their start margin. */
-internal class WrapRow(context:android.content.Context):LinearLayout(context) {
+ * weather at large letter sizes); in a column the later children lose their start margin. [spread] (v7.0): in a row the first
+ * child takes the room left, so the others stand at the end. */
+internal class WrapRow(context:android.content.Context,private val spread:Boolean=false):LinearLayout(context) {
     init { orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
     override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
         val avail=View.MeasureSpec.getSize(widthMeasureSpec)-paddingLeft-paddingRight
@@ -155,6 +165,7 @@ internal class WrapRow(context:android.content.Context):LinearLayout(context) {
             c.measure(free,free);val lp=c.layoutParams as LayoutParams;need+=c.measuredWidth+lp.marginStart+lp.marginEnd }
         val column=View.MeasureSpec.getMode(widthMeasureSpec)!=View.MeasureSpec.UNSPECIFIED && need>avail
         val want=if(column) VERTICAL else HORIZONTAL
+        if(spread && childCount>1) (getChildAt(0).layoutParams as LayoutParams).apply { width=if(column) -2 else 0;weight=if(column) 0f else 1f }
         if(orientation!=want) {
             orientation=want
             gravity=if(column) Gravity.START else Gravity.CENTER_VERTICAL

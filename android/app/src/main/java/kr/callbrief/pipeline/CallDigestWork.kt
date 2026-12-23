@@ -26,8 +26,18 @@ import java.util.concurrent.TimeUnit
 /** Notification text composed locally. The expanded notification lists the to-dos (morning) or the
  * calls with their one-line summaries (evening), so the report can be read without opening the app. */
 internal object CallDigestText {
-    data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),
-                       /** v6.9: [morningNew]'s own word on whether it makes a sound; null: as before ([CallDigestKakao.needsSound]). */ val loud:Boolean?=null)
+    /** [names] (v7.0): the check item's own words at the head of each of [lines], set in bold by [big]; null or missing: none. */
+    data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val names:List<String?> =emptyList(),
+                       /** v6.9: [morningNew]'s own word on whether it makes a sound; null: as before ([CallDigestKakao.needsSound]). */ val loud:Boolean?=null) {
+        /** The open notice's text: [lines], or [text] without any. The first line leaves out what the title already says, but only
+         * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole.
+         * [morningNew] never says its title twice. */
+        fun big():CharSequence {
+            val asked=lines.firstOrNull()?.takeIf { loud==null && title.length<=TITLE_ROOM && it.startsWith("$title, ") }?.removePrefix("$title, ")
+            return when { lines.isEmpty() -> text;asked==null -> CallUi.noticeLines(lines,names)
+                else -> CallUi.noticeLines(listOf(asked)+lines.drop(1),listOf("")+names.drop(1)) }
+        }
+    }
     const val MAX_LINES=7
     private fun more(lines:List<String>)=if(lines.size>MAX_LINES) lines.take(MAX_LINES-1)+"외 ${lines.size-MAX_LINES+1}개" else lines
     /** The body's first line is the latest call, one line ("오후 2:10 △△철강 김민수, 단가를 다시 받기로 했어요"), then the waiting count; the expanded
@@ -65,23 +75,28 @@ internal object CallDigestText {
         return items.sortedWith(compareBy<CallTodoItem>(::rank).thenByDescending { it.createdMs })
     }
     private const val CONFIRM="needs_confirmation"
+    /** v7.0: a title of at most this many letters is taken to fit the one line a phone gives it, with large letters too. */
+    const val TITLE_ROOM=14
     /** The title of a morning with nothing to do ([morning]). */
     const val NOTHING_TITLE="오늘 새로 챙길 일은 없어요"
     /** Its body when only items that look finished are left: told, not listed and not asked about. */
     const val ONLY_FINISHED="끝난 것으로 보이는 일만 남아 있어요"
     /** Every open check item in [ranked] order, with when it was asked for. No deadlines, no "지남" (user rule;
      * round 2: before, items without a date never reached this report). An item that may hold a misheard number ends in ", 확인 필요".
-     * v6.7: the title is the first thing to do itself (never one that looks finished; none: [NOTHING_TITLE]), the body the next one. */
+     * v6.7: the title is the first thing to do itself (never one that looks finished; none: [NOTHING_TITLE]), the body the next one.
+     * v7.0: an item reads "할 일, 업체, 어제 요청", what to do first. */
     fun morning(items:List<CallTodoItem>,today:LocalDate,issues:List<Issue> =emptyList()):Message {
         val issueLines=issues.take(ISSUE_LINES).map { "진행 중, ${it.title}"+(if(it.status.isBlank()) "" else ": ${it.status}") }
         val order=ranked(items,today)
-        fun name(i:CallTodoItem)="${i.company?.let { c -> "[$c] " } ?: ""}${i.title}"
+        fun name(i:CallTodoItem)=listOfNotNull(i.title,i.company).joinToString(", ")
+        fun asked(i:CallTodoItem)=listOfNotNull(CallUi.requested(i.createdMs).ifEmpty { null },CallUi.UNSURE.takeIf { i.tentative }).joinToString(", ")
         // v3.3 (DESIGN_V4 3.1-2): a number or date that may have been misheard, said in words (a notification has no badge).
-        val itemLines=order.map { name(it)+CallUi.requested(it.createdMs).let { r -> if(r.isEmpty()) "" else ", $r" }+(if(it.tentative) ", ${CallUi.UNSURE}" else "") }
+        val itemLines=order.map { listOf(name(it),asked(it)).filter(String::isNotEmpty).joinToString(", ") }
         // v3.3 (DESIGN_V4 3.3-4): the issues under way follow the check items (they always fit: the items give way to them).
-        val lines=(if(issueLines.isEmpty()) more(itemLines) else moreIn(itemLines,MAX_LINES-issueLines.size))+issueLines
-        val first=order.firstOrNull()?.takeIf { it.status!=CONFIRM } ?: return (if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED).let { Message(NOTHING_TITLE,it,if(items.isEmpty()) issueLines else listOf(it)+issueLines) }
-        return Message(name(first),itemLines.getOrNull(1) ?: listOfNotNull(CallUi.requested(first.createdMs).ifEmpty { null },CallUi.UNSURE.takeIf { first.tentative }).joinToString(", ").ifEmpty { itemLines[0] },lines)
+        fun body(items:List<String>)=(if(issueLines.isEmpty()) more(items) else moreIn(items,MAX_LINES-issueLines.size))+issueLines
+        if(order.isEmpty()) return Message(NOTHING_TITLE,"체크할 일이 없어요",issueLines)
+        val first=order.first().takeIf { it.status!=CONFIRM } ?: return Message(NOTHING_TITLE,ONLY_FINISHED,listOf(ONLY_FINISHED)+issueLines)
+        return Message(name(first),itemLines.getOrNull(1) ?: asked(first).ifEmpty { itemLines[0] },body(itemLines),order.map { it.title })
     }
     /** v6.7: the title of the notice a locked screen shows: the morning report's own title is an item's words now. */
     fun publicTitle(kind:String,m:Message):String=if(kind==CallDigestSchedule.MORNING && m.title!=NOTHING_TITLE) "오늘 챙길 일이 있어요" else m.title
@@ -96,21 +111,22 @@ internal object CallDigestText {
     }
     fun morning(store:CallRecordStore,day:LocalDate)=morning(store.openTodos(),day,store.issues())
 
-    /** v6.9 ([MorningMode.NEW]): the title is the first agreed time still ahead today ("오늘 14:00 [가나건설] 3층 타설 일정 확인"), else the
+    /** v6.9 ([MorningMode.NEW]): the title is the first agreed time still ahead today ("오늘 14:00 3층 타설 일정 확인, 가나건설"), else the
      * latest item made since yesterday (one that looks finished never), else [NOTHING_TITLE]; the body at most [NEW_LINES] lines: what
      * comes next, a waiting install, calls summed up late. [Message.loud] on a working day with one of the first two only. */
     fun morningNew(items:List<OpenItem>,day:LocalDate,now:Long,late:Int=0,update:Boolean=false):Message {
-        fun name(title:String,company:String?)="${company?.takeIf { it.isNotBlank() }?.let { c -> "[$c] " } ?: ""}$title"
+        // Each with its own words at the head, which the open notice sets in bold ([Message.names]).
+        fun line(head:String,vararg after:String?)=(listOf(head)+after.filterNotNull().filter { it.isNotBlank() }).joinToString(", ") to head
         val open=items.filter { it.status!=CONFIRM }
         val appts=open.mapNotNull { Remind.appt(it) }.filter { it.atMs>now && CallRecordStore.kstDay(it.atMs)==day }.sortedBy { it.atMs }
         val told=appts.map { it.id }.toSet()
         val (made,old)=open.filter { it.id !in told }.sortedByDescending { it.createdMs }
             .partition { it.createdMs>0 && !CallRecordStore.kstDay(it.createdMs).isBefore(day.minusDays(1)) }
-        fun words(i:OpenItem)=name(i.title,i.company)+if(i.tentative) ", ${CallUi.UNSURE}" else ""
-        val first=appts.map { "오늘 ${it.time} ${name(it.title,it.who)}" }+made.map(::words)
+        fun words(i:OpenItem)=line(i.title,i.company,CallUi.UNSURE.takeIf { i.tentative })
+        val first=appts.map { line("오늘 ${it.time} ${it.title}",it.who) }+made.map(::words)
         val next=(first.drop(1)+old.map(::words)).take(1)
-        val lines=(next+listOfNotNull(UPDATE_LINE.takeIf { update },lateLine(late))).take(NEW_LINES)
-        return Message(first.firstOrNull() ?: NOTHING_TITLE,lines.firstOrNull() ?: if(first.isNotEmpty()) "챙길 일은 이 하나예요" else if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED,lines,loud=first.isNotEmpty() && MorningMode.workday(day))
+        val lines=(next.map { it.first }+listOfNotNull(UPDATE_LINE.takeIf { update },lateLine(late))).take(NEW_LINES)
+        return Message(first.firstOrNull()?.first ?: NOTHING_TITLE,lines.firstOrNull() ?: if(first.isNotEmpty()) "챙길 일은 이 하나예요" else if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED,lines,next.map { it.second },loud=first.isNotEmpty() && MorningMode.workday(day))
     }
     const val NEW_LINES=2
 
@@ -376,9 +392,9 @@ internal object CallDigestKakao {
     /** A morning notice that must be heard even on a KakaoTalk day: a new version waits, or calls were summed up late. */
     fun needsSound(m:CallDigestText.Message)=m.lines.any { it==CallDigestText.UPDATE_LINE || it.startsWith("늦게 정리된 통화") }
     /** [m] with [SENT_LINE] first (the body's text and the first of its lines). */
+    fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines,names=listOf<String?>(null)+m.names)
     /** v6.9: [m] of [CallDigestText.morningNew] with [SENT_LINE] as its last line. */
     fun withSentLast(m:CallDigestText.Message)=(m.lines.take(CallDigestText.NEW_LINES-1)+SENT_LINE).let { m.copy(text=it.first(),lines=it) }
-    fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines)
     /** Posts the morning notice [m]; [waitForSend] (the scheduled run, off the main thread) first waits up to [WAIT_MS] for a
      * send in progress. When [covered] it goes with [SENT_LINE] first, quietly unless [needsSound]. True when it was posted. */
     fun postMorning(context:Context,m:CallDigestText.Message,waitForSend:Boolean=false):Boolean {
@@ -424,7 +440,7 @@ internal object CallDigestNotifier {
         val builder=Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum)
             .setContentTitle(m.title).setContentText(m.text).setContentIntent(pending).setAutoCancel(true).setLocalOnly(true)
             // Whole lines, wrapped: an inbox style cuts each line with "…" (user rule: nothing cut off).
-            .setStyle(Notification.BigTextStyle().setBigContentTitle(m.title).bigText(m.lines.joinToString("\n").ifEmpty { m.text }))
+            .setStyle(Notification.BigTextStyle().setBigContentTitle(m.title).bigText(m.big()))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             // The lock screen shows only the counts, or that there is something to do; the list appears once unlocked.
             .setPublicVersion(Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(CallDigestText.publicTitle(kind,m)).setContentText("잠금을 풀면 내용이 보여요").build())

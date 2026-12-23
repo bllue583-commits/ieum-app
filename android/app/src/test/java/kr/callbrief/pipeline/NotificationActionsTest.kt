@@ -48,7 +48,7 @@ class NotificationActionsTest:ProtectedTextHostTestBase() {
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
         val n=morning()
         assertTrue(n.actions.isNullOrEmpty())
-        assertEquals("[가나건설] 견적서 보내기",n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("견적서 보내기, 가나건설",n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertTrue(text(n),text(n).contains("도면 다시 받기"))
         assertEquals(Notification.VISIBILITY_PRIVATE,n.visibility)
         val public=n.publicVersion.extras
@@ -85,7 +85,7 @@ class NotificationActionsTest:ProtectedTextHostTestBase() {
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
         CallDigestNotifier.post(app,"call",CallDigestText.Message("통화 정리","본문"),day,callId="rec1")
         fun opens(title:String)=shadowOf(shadowOf(manager).allNotifications.single { it.extras.getCharSequence(Notification.EXTRA_TITLE)==title }.contentIntent).savedIntent
-        val e=opens("어제 통화");val m=opens("[가나건설] 견적서 보내기");val c=opens("통화 정리")
+        val e=opens("어제 통화");val m=opens("견적서 보내기, 가나건설");val c=opens("통화 정리")
         listOf(e,m,c).forEach { assertEquals(MainActivity::class.java.name,it.component!!.className) }
         assertEquals("CALLS",e.getStringExtra(MainActivity.EXTRA_SCREEN));assertEquals(day,e.getLongExtra(MainActivity.EXTRA_DAY_MS,0))
         assertEquals("TASKS",m.getStringExtra(MainActivity.EXTRA_SCREEN));assertFalse(m.hasExtra(MainActivity.EXTRA_DAY_MS))

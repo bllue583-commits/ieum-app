@@ -77,7 +77,15 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         /** How many to-dos "먼저 볼 체크할 일" shows; the rest are one tap away ("외 n개 보기 ›"). */
         const val FIRST_TASKS=5
         /** v3.5 r15-0: the story's line guard (its words are already whole sentences within [TodayStory.MAX_CHARS]). */
-        const val STORY_LINES=7
+        const val STORY_LINES=9
+        /** v7.0: every sentence of the story starts on its own line (the words stay as they are). */
+        fun storyLines(text:String)=text.trim().replace(Regex("(?<=[가-힣][.!?])[ ]+"),"\n")
+        /** v7.0: 4dp more under a line that ends a sentence, so the sentences read as short paragraphs. */
+        private class SentenceGap(private val px:Int):android.text.style.LineHeightSpan {
+            override fun chooseHeight(text:CharSequence,start:Int,end:Int,spanstartv:Int,lineHeight:Int,fm:android.graphics.Paint.FontMetricsInt) {
+                if(end>start && text[end-1]=='\n') { fm.descent+=px;fm.bottom+=px }
+            }
+        }
         /** "먼저 볼 체크할 일" (design G3, review #17): the open to-dos asked for today and the ones asking for a check, those first. */
         /** v4.4 r25-2: the board of today's report as the phone fetched it at 05:30; null without one or when it is empty. */
         /** v4.5 r26-2: with the forecast kept on the phone ([kr.callbrief.pipeline.report.Weather.usable]); a day with nothing on
@@ -209,7 +217,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
     private fun load() {
         // Nothing of home on the page yet (it was just opened): the greeting and "불러오는 중이에요" at once.
         if(body.findViewWithTag<View>("home_today")==null && body.findViewWithTag<View>("loading")==null) {
-            body.removeAllViews();CallUi.band(body,CallUi.greeting(),eyebrow=CallUi.date(CallUi.today()));CallUi.loading(body)
+            body.removeAllViews();CallUi.band(body,CallUi.greeting(),eyebrow=CallUi.date(CallUi.today()),logo=true);CallUi.loading(body)
         }
         a.lifecycleScope.launch {
             val snap=withContext(Dispatchers.IO) { runCatching { read() }.getOrNull() }
@@ -300,7 +308,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         val keep=CallUi.scrollY(body)
         stopTicker()
         body.removeAllViews()
-        CallUi.band(body,CallUi.greeting(),eyebrow=CallUi.date(CallUi.today()))
+        CallUi.band(body,CallUi.greeting(),eyebrow=CallUi.date(CallUi.today()),logo=true)
         if(s==null) { CallUi.retryCard(body,"정보를 읽지 못했어요. 잠시 후 다시 불러와 주세요.") { body.removeAllViews();load() };return }
 
         // v3.1 r12-6 (user 11/5 22:19): home is a summary. Setup, progress, updates and missing recordings live in settings; only
@@ -313,20 +321,24 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         val story=s.story
         // v3.9 r20-1: "녹음 n개 중 정리 m개" is said here only (it was also a number and a pill in 오늘 한눈에), so with today's
         // recordings and no story yet the heading stands above the none line too.
-        if(story==null) body.addView(CallUi.card(a).apply { tag="home_story"
-            if(s.calls>0) addView(CallUi.text(a,TodayStory.countLine(s.calls,s.summarized),CallUi.HEADING,true).apply { tag="home_story_title";fontFeatureSettings="tnum" })
+        // v7.0: straight on the page (the one sheet of home is the to-dos).
+        if(story==null) body.addView(CallUi.flat(a).apply { tag="home_story";setPadding(0,CallUi.dp(a,10),0,0)
+            if(s.calls>0) addView(CallUi.headingText(a,TodayStory.countLine(s.calls,s.summarized)).apply { tag="home_story_title";fontFeatureSettings="tnum" })
             addView(CallUi.text(a,"오늘은 아직 정리된 통화가 없어요",CallUi.BODY,color=CallUi.SUBTLE).apply { tag="home_story_none";if(s.calls>0) setPadding(0,CallUi.dp(a,6),0,0) }) })
-        else body.addView(CallUi.card(a,rail=CallUi.ACCENT).apply {
-            tag="home_story";isClickable=true;isFocusable=true;foreground=CallUi.rowRipple();minimumHeight=CallUi.dp(a,56)
+        else body.addView(CallUi.flat(a,press=true).apply {
+            tag="home_story";isClickable=true;isFocusable=true;background=CallUi.ripple(a,null,16);minimumHeight=CallUi.dp(a,56)
+            val side=CallUi.dp(a,12);setPadding(side,CallUi.dp(a,10),side,CallUi.dp(a,8))
             val heading=TodayStory.countLine(s.calls,story.calls)
             contentDescription="$heading. ${story.text} 눌러서 오늘 통화 보기"
             val head=LinearLayout(a).apply { orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL }
-            head.addView(CallUi.text(a,heading,CallUi.HEADING,true).apply { tag="home_story_title";fontFeatureSettings="tnum" },LinearLayout.LayoutParams(0,-2,1f))
-            head.addView(CallUi.caption(a,"전체 보기 ›",CallUi.SUBTLE,true))
+            head.addView(CallUi.headingText(a,heading).apply { tag="home_story_title";fontFeatureSettings="tnum" },LinearLayout.LayoutParams(0,-2,1f))
+            head.addView(CallUi.meta(a,"전체 보기 ›",CallUi.ACCENT,true),LinearLayout.LayoutParams(-2,-2).apply { marginStart=CallUi.dp(a,10) })
             addView(head)
             // v3.5 r15-0: never cut in the middle of a sentence. The words are whole sentences within [TodayStory.MAX_CHARS];
             // the line limit is only a guard against a very narrow screen.
-            addView(CallUi.text(a,story.text,CallUi.BODY).apply { tag="home_story_text";maxLines=STORY_LINES;setPadding(0,CallUi.dp(a,6),0,0) })
+            addView(CallUi.text(a,story.text,CallUi.BODY).apply {
+                text=android.text.SpannableString(storyLines(text.toString())).apply { setSpan(SentenceGap(CallUi.dp(a,4)),0,length,0) }
+                tag="home_story_text";maxLines=STORY_LINES;setLineSpacing(0f,1.35f);setPadding(0,CallUi.dp(a,6),0,0) })
             CallUi.onTap(this) { a.calls.show(CallUi.today(),null);a.switchTo(Screen.CALLS) }
         })
 
@@ -334,14 +346,15 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         // own [다 됐어요]; the rest of the open ones are one tap away (design G3, review #17).
         val first=s.tasks.take(FIRST_TASKS);val more=left-first.size
         body.addView(CallUi.section(a,"먼저 볼 체크할 일",if(more>0) "외 ${more}개 보기 ›" else null) { a.switchTo(Screen.TASKS) }.apply { tag="home_tasks_head" })
-        if(first.isEmpty()) body.addView(CallUi.card(a).apply { tag="home_tasks"
+        // v7.0: the one sheet that floats on home.
+        if(first.isEmpty()) body.addView(CallUi.lift(CallUi.card(a)).apply { tag="home_tasks"
             addView(CallUi.text(a,if(left>0) "오늘 요청된 체크할 일이 없어요" else "체크할 일이 없어요",CallUi.BODY,color=CallUi.SUBTLE)) })
         // The same row as the check tab (G3): only an item from a call opens that call, the rest show no press (r8-5).
-        else body.addView(CallUi.list(a,first.map { item ->
+        else body.addView(CallUi.lift(CallUi.list(a,first.map { item ->
             CheckRows.row(a,item,status=if(item.status=="needs_confirmation") "" else item.status,onDone={ row -> TaskActions.complete(a,item,row) { load() } },
                 onWrong={ row -> TaskActions.wrong(a,item,row) { load() } },
                 personId=item.recordId?.let(s.people::get)).apply { tag="home_task_${item.id}" }
-        },inset=16).apply { tag="home_tasks" })
+        },inset=16)).apply { tag="home_tasks" })
 
         // v4.4 r25-2: the morning tidy's board (the same blocks as the web view, in its order), right after the to-dos.
         s.board?.let { HomeBoard.add(a,body,it,CallUi.today(),boardOpened) }
@@ -350,21 +363,21 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         // already says so; while today's calls are being turned into text the memo card says that (review #18).
         if(s.memos.isNotEmpty() || s.calls>0) {
             body.addView(CallUi.section(a,"오늘 통화 메모",if(s.calls>0) "전체 보기 ›" else null) { a.switchTo(Screen.CALLS) })
-            if(s.memos.isEmpty()) body.addView(CallUi.card(a).apply { tag="home_memos"
+            if(s.memos.isEmpty()) body.addView(CallUi.flat(a).apply { tag="home_memos"
                 addView(CallUi.text(a,sortingWords(s.calls),CallUi.BODY,color=CallUi.SUBTLE).apply { tag="home_memos_none" }) })
-            else body.addView(CallUi.list(a,s.memos.map { c ->
-                CallUi.memoRow(a,CallUi.whenLabel(c),c.displayName,c.summary?.let(CallUi::firstSentence) ?: CallsScreen.stateWords(c),c.summary==null) {
+            else body.addView(CallUi.flatList(a,s.memos.map { c ->
+                CallUi.memoRow(a,CallUi.whenLabel(c),c.displayName,c.summary?.let(CallUi::firstSentence) ?: CallsScreen.stateWords(c),c.summary==null,plain=true) {
                     a.openCall(c.recordId,c.dayMs)
                 }.apply { tag="home_memo_${c.recordId}" }.also { PersonLinks.onWho(a,it,s.people[c.recordId],c.linkedPerson) }
             }).apply { tag="home_memos" })
         }
 
-        // Today at a glance: two big numbers (only the open to-dos in the accent), then when the next report comes. v3.9 r20-1:
+        // Today at a glance: two big numbers, then when the next report comes. v3.9 r20-1:
         // today's recordings are counted once, in the story's heading (no "오늘 녹음" number, no count pill here).
         body.addView(CallUi.section(a,"오늘 한눈에"))
-        val today=CallUi.card(a).apply { tag="home_today" }
+        val today=CallUi.flat(a).apply { tag="home_today" }
         today.addView(CallUi.stats(a,listOf(Triple("${s.newTasks}","오늘 생긴 체크",CallUi.INK),
-            Triple("$left","남은 체크할 일",CallUi.ACCENT)),listOf("개","개")).apply { tag="home_calls" })
+            Triple("$left","남은 체크할 일",CallUi.INK)),listOf("개","개")).apply { tag="home_calls" })
         today.addView(CallUi.divider(a))
         today.addView(CallUi.caption(a,s.nextReport.takeIf{it.isNotBlank()}?.let{"다음 알림 $it"} ?: "마지막 정리 "+CallUi.dateTime(s.lastAnalyzedMs)).apply { tag="home_next_report";setPadding(0,0,0,0) })
         body.addView(today)
@@ -372,7 +385,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         // Open to-dos per company: one bar each, the busiest on top.
         if(left>0) {
             body.addView(CallUi.section(a,"업체별 체크할 일","전체 보기 ›") { a.switchTo(Screen.TASKS) })
-            val c=CallUi.card(a).apply { tag="home_task_mix" }
+            val c=CallUi.flat(a).apply { tag="home_task_mix" }
             val max=s.byCompany.maxOf { it.second }
             s.byCompany.take(5).forEach { (name,n) -> c.addView(CallUi.barRow(a,name,n,max)) }
             body.addView(c)
@@ -381,7 +394,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         // This week's calls, one bar per day, today in the accent.
         if(s.week.size==7) {
             body.addView(CallUi.section(a,"이번 주 통화","${s.week.sum()}건"))
-            val c=CallUi.card(a).apply { tag="home_week" }
+            val c=CallUi.flat(a).apply { tag="home_week" }
             val days=(6 downTo 0).map { CallUi.today().minusDays(it.toLong()) }
             c.addView(CallUi.BarChart(a,s.week,days.mapIndexed { i,d -> if(i==6) "오늘" else CallUi.weekday(d) }),LinearLayout.LayoutParams(-1,CallUi.dp(a,150)))
             body.addView(c)

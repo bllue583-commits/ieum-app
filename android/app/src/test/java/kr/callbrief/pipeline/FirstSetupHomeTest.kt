@@ -157,7 +157,7 @@ class FirstSetupHomeTest:ProtectedTextHostTestBase() {
         assertFalse(order.toString(),order.contains(-1));assertEquals(order.sorted(),order)
         // v3.5 r15-0: one count, by recording (12 recordings today, the story tells 3 summed-up calls).
         assertEquals("녹음 12개 중 정리 3개",text(a,"home_story_title"))
-        assertEquals("아침에 철강 김 과장과 철근 단가를 다시 보기로 했어요. 오후에는 타설 일정을 금요일로 옮겼어요.",text(a,"home_story_text"))
+        assertEquals("아침에 철강 김 과장과 철근 단가를 다시 보기로 했어요.\n오후에는 타설 일정을 금요일로 옮겼어요.",text(a,"home_story_text"))
         val body=tag(a,"home_story_text") as TextView
         assertTrue(body.textSize/a.resources.displayMetrics.scaledDensity>=CallUi.BODY);assertEquals(HomeScreen.STORY_LINES,body.maxLines)
         val dm=a.resources.displayMetrics;val w=dm.widthPixels;val h=dm.heightPixels

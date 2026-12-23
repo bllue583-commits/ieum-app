@@ -67,7 +67,7 @@ class MorningModeTest:ProtectedTextHostTestBase() {
     // ---- the words and the sound ------------------------------------------------------------------------------------
     @Test fun anAgreedTimeTodayLeads() {
         val m=morning(item("a","견적서 보내기"),item("b","3층 타설 일정 확인",due="2026-11-04",time="14:00",company="가나건설",created=day.minusDays(9)))
-        assertEquals("오늘 14:00 [가나건설] 3층 타설 일정 확인",m.title);assertEquals(listOf("견적서 보내기"),m.lines);assertEquals("견적서 보내기",m.text);assertEquals(true,m.loud)
+        assertEquals("오늘 14:00 3층 타설 일정 확인, 가나건설",m.title);assertEquals("v7.0: what comes next is bold",listOf<String?>("견적서 보내기"),m.names);assertEquals(listOf("견적서 보내기"),m.lines);assertEquals("견적서 보내기",m.text);assertEquals(true,m.loud)
         assertEquals("오늘 챙길 일이 있어요",CallDigestText.publicTitle(CallDigestSchedule.MORNING,m))
     }
     @Test fun elseTheLatestItemMadeSinceYesterday() {

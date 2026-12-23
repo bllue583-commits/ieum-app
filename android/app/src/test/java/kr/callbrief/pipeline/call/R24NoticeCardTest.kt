@@ -78,7 +78,7 @@ class R24NoticeCardTest:ProtectedTextHostTestBase() {
     private fun idle() { CallCardOverlay.show(app,null,CallSession.State.IDLE);CallSession.onPhoneState(app,TelephonyManager.EXTRA_STATE_IDLE,"");settle() }
     private fun title(n:Notification)=n.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
     private fun line(n:Notification)=n.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
-    private fun big(n:Notification)=n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().lines()
+    private fun big(n:Notification)=n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().replace('\u00A0',' ').lines()
 
     @Test fun deniedAtTheStartTheNoticeComesAtOnceWithoutAWindowOrALaterTry() {
         var tried=0
@@ -120,6 +120,11 @@ class R24NoticeCardTest:ProtectedTextHostTestBase() {
         assertEquals("대금 120만원 입금 확인, 오늘 요청, 확인 필요",lines[0])
         assertEquals(listOf("도면 다시 받기, 어제 요청","현장 사진 보내기, 2일 전 요청"),lines.subList(1,3))
         assertEquals("${CallCardView.Content.dayWords(now-3*day)} 통화: 자재 단가는 지난번과 같게 하기로 했어요",lines[3])
+        // v7.0: the items' own words are bold (a phone draws no colour here), the last call is not; "오늘 요청" stays on one line.
+        val spans=n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) as android.text.Spanned
+        assertEquals(listOf("대금 120만원 입금 확인","도면 다시 받기","현장 사진 보내기"),spans.getSpans(0,spans.length,android.text.style.StyleSpan::class.java)
+            .sortedBy(spans::getSpanStart).map { spans.substring(spans.getSpanStart(it),spans.getSpanEnd(it)) })
+        assertTrue(spans.startsWith("대금 120만원 입금 확인, 오늘\u00A0요청, 확인\u00A0필요"))
         assertEquals("체크할 일 외 2개",n.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT).toString())
         lines.forEach { assertFalse(it,it.contains("…") || it.contains("4444") || it.contains("5555")) }
         assertNull("no big picture or large icon",n.getLargeIcon())
