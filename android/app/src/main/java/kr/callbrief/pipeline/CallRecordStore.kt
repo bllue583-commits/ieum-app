@@ -1358,7 +1358,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     data class DayCoverage(val calls:Int,val analyzed:Int,val pending:Int,val pendingMin:Int,
                            /** Of [pending]: recordings with no text yet (queued or running, no call record): the evening's "충전하면 n개". */ val untranscribed:Int=0,
                            /** v4.0 r21-1: of [calls], recordings whose text could not be made (every try of them FAILED, none waiting or
-                            * done, no call record): "글자로 못 바꾼 통화 n건" of the morning report. Neither analysed nor [pending]. */ val failed:Int=0)
+                            * done, no call record): "글자로 못 바꾼 통화 n건" of the morning report. Neither analysed nor [pending]. */ val failed:Int=0,
+                           /** v6.6: of [calls], recordings whose text failed and that a later build tries again: no record, nothing queued. */ val retrying:Int=0) {
+        /** v6.6: what the morning report tells as not summed up yet: [pending] and [retrying]. */
+        val unfinished:Int get()=pending+retrying
+    }
     /** The call records of [day] in that base, newest first: calls only, no personal number, not found personal. */
     private fun workCalls(day:LocalDate):List<CallRecord> =
         rows("""SELECT c.*,p.name AS linked_person,(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key) AS personal_number FROM call_records c
@@ -1376,7 +1380,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val analyzed=recs.count { it.state==ANALYZED && (analyzedBy==null || (it.analyzedMs ?: Long.MAX_VALUE)<=analyzedBy) }
         val waiting=recs.filter { it.state==TRANSCRIBED || it.state==WAITING_CONSENT }
         var pending=waiting.size;var pendingMs=waiting.sumOf { it.durationMs.coerceAtLeast(0) };var untranscribed=0
-        var failed=0
+        var failed=0;var retrying=0
         if(rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_transcription_jobs'").isNotEmpty()) runCatching {
             val perMin=rows("""SELECT SUM(r.byte_count) AS b,SUM(c.duration_ms) AS d FROM call_records c JOIN recordings r ON r.recording_id=c.recording_id
                 WHERE c.duration_ms>0 AND r.byte_count>0""").single().let { val b=it.long("b") ?: 0;val d=it.long("d") ?: 0;if(b>0 && d>=60_000) b*60_000/d else null }
@@ -1394,10 +1398,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     pendingMs+=r.long("audio_ms")?.takeIf { it>0 } ?: perMin?.let { p -> (r.long("bytes") ?: 0)*60_000/p } ?: 0 }
                 // r21-1: only FAILED rows and no version done or skipped (a personal call's record is gone but its job is done).
                 // Review L8: and no later build will try it again (marked permanent, or its revivals used up).
-                else if(r.long("ended")==null && r.long("final")==1L) failed++
+                else if(r.long("ended")==null) { if(r.long("final")==1L) failed++ else retrying++ }
             }
         }
-        return DayCoverage(calls,analyzed,pending,((pendingMs+30_000)/60_000).toInt(),untranscribed,failed)
+        return DayCoverage(calls,analyzed,pending,((pendingMs+30_000)/60_000).toInt(),untranscribed,failed,retrying)
     }
     /** v3.7 r17-2: the "어제" of a night's tidy state: before 21:00 KST the report that follows is tomorrow's, so its "어제" is
      * the day before today; from 21:00 on, today (the state goes up from 21:00 to 04:58). */

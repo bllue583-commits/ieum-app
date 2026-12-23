@@ -163,6 +163,18 @@ internal object LedgerRetire {
             .associate { r -> val began=runCatching { JSONObject(r["fence"].toString()).getJSONObject("board").getLong("revision") }.getOrNull()
                 r["id"].toString() to (began!=null && began!=(r["revision"] as? Number)?.toLong()) }
 
+    /** Age lines (days) of `retryAge`. */
+    val RETRY_AGES=listOf("lt14","d14","d30","d60","unknown")
+    /** How old the failed recordings are: `retryAge` {under 14 days, 14 to 30, 30 to 60, over 60, time not known} (their sum is
+     * the RETRY rows) and the days of the oldest and the newest (null: none known). */
+    private fun ages(retry:List<Row>,now:Long,out:JSONObject) {
+        val days=retry.map { r -> r.metadata?.let { m -> DiscoveryCutoff.startedAtMs(m.displayName ?: "") ?: m.modifiedMs?.takeIf { it>0 } }?.let { maxOf(0L,(now-it)/DAY_MS) } }
+        val by=days.groupingBy { d -> when { d==null -> "unknown";d<14 -> "lt14";d<30 -> "d14";d<60 -> "d30";else -> "d60" } }.eachCount()
+        val known=days.filterNotNull()
+        out.put("retryAge",JSONObject().apply { RETRY_AGES.forEach { put(it,by[it] ?: 0) } })
+            .put("retryOldestDays",known.maxOrNull() ?: JSONObject.NULL).put("retryNewestDays",known.minOrNull() ?: JSONObject.NULL)
+    }
+
     /** Heartbeat `dbRetire` (9-2 #3): {days, retireDays, keepDays, cutoffMs, scopes, bySelection{current,old}, byStatus{STATUS:n},
      * byAge{d30,d45,d60,d90}, eligible, held, recent, noMeta, docs, oldRoots, pins, versionReq3, chars, unreadable}; the prune adds
      * storedCutoffMs, copyWaitMs, charsAfterRetire and ms. [days]: the line counted at (the switch, or 30 while it is off);
@@ -197,6 +209,7 @@ internal object LedgerRetire {
             .put("unreadable",p.all.count { it.row==null })
             .put("heldNew",held.count { it.current()==null }).put("heldPending",held.count { it.pending!=null }).put("heldErr",errCounts(held))
             .put("retryNew",retry.count { it.current()==null }).put("retryPending",retry.count { it.pending!=null }).put("retryErr",errCounts(retry))
+            .also { ages(retry,now,it) }
             .put("retryVault",retryOpen.size).put("retryStale",retryOpen.count { it })
     }
 }

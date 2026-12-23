@@ -662,7 +662,7 @@ object KakaoReport {
         val gen=report.optLong("generatedMs",0).takeIf { it>0 && source==SOURCE_ROUTINE }
         val cov=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { (coverageOf ?: ::storeCoverage)(app,reportDay.minusDays(1),gen) }.getOrNull() }
         val sent=if(cov==null) report else JSONObject(report.toString()).apply {
-            put("head",(optJSONObject("head")?.let { JSONObject(it.toString()) } ?: JSONObject()).put("pendingCalls",cov.pending)
+            put("head",(optJSONObject("head")?.let { JSONObject(it.toString()) } ?: JSONObject()).put("pendingCalls",cov.unfinished)
                 .put("untranscribedCalls",cov.untranscribed).put("failedCalls",cov.failed)) }
         // v3.7 (user 11/12): texts read inside KakaoTalk; the picture only when the PICTURE setting asks for it.
         // r18 (user 11/13): the to-dos as list bubbles when there are two or more (also the phone's 06:00 report); the texts

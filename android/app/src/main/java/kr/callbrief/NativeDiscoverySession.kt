@@ -51,9 +51,15 @@ internal class NativeDiscoverySession(
         if(pageDecisions>0) pageCutoff?.let { return it }
         return maxOf(minModifiedMs,store.retireCutoffMs()).also { if(pageDecisions>0) pageCutoff=it }
     }
-    private fun skipped(d:SourceDocument)=DiscoveryCutoff.before(d.name,d.modified,cutoff()) || source.excluded(d)
+    /** The files given up ([OldIntakes]), read again inside each page's transaction as [cutoff]. */
+    private fun givenUp():Set<String> {
+        if(pageDecisions>0) pageGivenUp?.let { return it }
+        return store.givenUpKeys().also { if(pageDecisions>0) pageGivenUp=it }
+    }
+    private fun skipped(d:SourceDocument)=DiscoveryCutoff.before(d.name,d.modified,cutoff()) ||
+        givenUp().let { it.isNotEmpty() && OldIntakes.key(selection.treeUri,d.documentId) in it } || source.excluded(d)
     /** Inside one page's decisions the privacy settings are read and digested once (review pipeline #7). */
-    private var pageDecisions=0;private var pageRevision:Pair<String,Long>?=null;private var pageCutoff:Long?=null
+    private var pageDecisions=0;private var pageRevision:Pair<String,Long>?=null;private var pageCutoff:Long?=null;private var pageGivenUp:Set<String>?=null
     private fun document(m:Metadata):SourceDocument=lastDocuments[m.documentId] ?: store.discoveryDocument(selection,m)
     private val documents=object:Documents {
         override fun hasReadGrant(s:Selection):Boolean=s==selection && runCatching { source.checkSelected() }.isSuccess
@@ -64,8 +70,8 @@ internal class NativeDiscoverySession(
             val page=sorted.take(limit)
             return Page(page.map { metadata(it) },if(sorted.size>limit)page.last().documentId else null,inventory.complete)
         }
-        override fun beginDecisions(s:Selection){if(pageDecisions++==0){pageRevision=null;pageCutoff=null;source.beginBatch()}}
-        override fun endDecisions(s:Selection){if(pageDecisions>0&&--pageDecisions==0){pageRevision=null;pageCutoff=null;source.endBatch()}}
+        override fun beginDecisions(s:Selection){if(pageDecisions++==0){pageRevision=null;pageCutoff=null;pageGivenUp=null;source.beginBatch()}}
+        override fun endDecisions(s:Selection){if(pageDecisions>0&&--pageDecisions==0){pageRevision=null;pageCutoff=null;pageGivenUp=null;source.endBatch()}}
         override fun acceptPage(s:Selection,page:Page) {
             check(s==selection);source.checkSelected()
             val accepted=page.documents.map { m->checkNotNull(lastDocuments[m.documentId]).also{check(metadata(it)==m) { "SOURCE_METADATA_CHANGED" }} }
