@@ -90,7 +90,7 @@ class OldIntakesTest {
     @Test fun O01OldOnesAreGivenUpAndTheirSealedCopiesGo()=worker {
         val src=Source().apply{put("a",now-20*day);put("b",now-40*day)};val t=Time(now)
         stuck(src,t);val folder=src.bytes.mapValues { it.value.copyOf() };val docs=src.docs.toMap()
-        assertEquals("tried and refused",Status.RETRY,look(src,t).getValue("a").status)
+        assertEquals("still to be tried",Status.RETRY,look(src,t).getValue("a").status)
         val junk=File(vaultDir,"%064x.vault".format(7)).apply { writeText("broken") }
         val first=end(src)
         assertEquals(OldIntakes.Result(givenUp=2,fresh=2,fuse=0,dropped=0,failed=0,waiting=2,open=0,other=1),first)
@@ -134,21 +134,37 @@ class OldIntakesTest {
         look(src,t,JSONObject().put("personalAliasDisabled",true));assertEquals(1,count("recordings"))
     }
 
-    /** Kept: under 14 days, a board that did not move, and everything while the phone's clock runs ahead. */
+    /** One new file sealed and noted, then cut off, and not tried again in the same pass. */
+    private fun cut(src:Source,t:Time,rules:JSONObject=JSONObject()) {
+        var ran=0
+        NativeDiscoverySession(store(t.wall) { at -> if(at=="AFTER_REF_JOURNAL_BEFORE_ATTACH") { ran++;throw IllegalStateException("SYNTHETIC_STOP") } },
+            src,selected(src),{rules},t,{t.wall},true,config).use { n -> repeat(2) { n.cycle(1,1);t.elapsed+=20 } }
+        assertEquals(1,ran)
+    }
+    /** Kept: under 14 days (also while the phone's clock runs ahead, or a call was recorded under such a clock), and a board
+     * that did not move. */
     @Test fun O04WhatCanStillGetInIsNotGivenUp()=worker {
-        val src=Source().apply{put("young",now-13*day)};val t=Time(now)
-        look(src,t) { at -> if(at=="AFTER_REF_JOURNAL_BEFORE_ATTACH") throw IllegalStateException("SYNTHETIC_STOP") }
-        boardMoves()
-        assertEquals("no stored call tells the time",0,end(src,now+365*day).fresh)
-        AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { p -> p.requireProtectedPersistence()
-            p.transaction { p.execute("INSERT INTO local_files VALUES('synthetic','r','d','u','s','${"0".repeat(64)}',?)",now-day);null } }
-        assertEquals("under 14 days",0,end(src).fresh);assertEquals("a clock a year ahead",0,end(src,now+365*day).fresh)
-        assertEquals(0,rows("SELECT name FROM sqlite_master WHERE name='${OldIntakes.TABLE}'").size)
-        assertEquals(1,end(src).open);assertEquals(Status.STORED,look(src,t).getValue("young").status)
-        src.put("old",now-20*day)
-        look(src,t) { at -> if(at=="AFTER_REF_JOURNAL_BEFORE_ATTACH") throw IllegalStateException("SYNTHETIC_STOP") }
-        val r=end(src);assertEquals("the board did not move",0,r.fresh);assertEquals(1,r.open)
-        assertEquals(Status.STORED,look(src,t).getValue("old").status)
+        val src=Source().apply{put("yesterday",now-day);put("future",now+30*day,modified=now-day)};val t=Time(now)
+        look(src,t);assertEquals(2,count("recordings"))
+        src.put("young",now-13*day);cut(src,t);boardMoves()
+        val r=end(src);assertEquals("under 14 days",0,r.fresh);assertEquals(1,r.open)
+        assertEquals("a clock a year ahead",0,end(src,now+365*day).fresh)
+        assertEquals(Status.STORED,look(src,t).getValue("young").status)
+        src.put("old",now-20*day);cut(src,t)
+        val o=end(src);assertEquals("the board did not move",0,o.fresh);assertEquals(1,o.open)
+        t.wall+=2*day;assertEquals("its next try",Status.STORED,look(src,t).getValue("old").status)
+    }
+
+    /** A file with a refused intake and a newer one that can still be attached is not given up until that one is refused too. */
+    @Test fun O09ANewerIntakeOfTheSameFileCounts()=worker {
+        val src=Source().apply{put("a",now-20*day)};val t=Time(now);stuck(src,t)
+        val rules=JSONObject().put("personalAliasDisabled",true)
+        assertNull("the changed setting drops the first intake",look(src,t,rules).getValue("a").pending)
+        t.wall+=day+1000;cut(src,t,rules)
+        assertEquals(2,rows("SELECT * FROM vault2_pending WHERE completed=0").size)
+        assertEquals(0,end(src,t.wall).fresh)
+        boardMoves();assertEquals(1,end(src,t.wall).fresh)
+        look(src,t,rules);assertEquals("both sealed copies",2,end(src,t.wall).dropped);assertEquals(1,count("recordings"));assertEquals(1,files().size)
     }
 
     /** The original left the folder: the sealed copy may be the only one, so it stays. */

@@ -11,7 +11,8 @@ import kr.co.ieum.discovery.DiscoveryTypes.Status
  * discovery kept trying them.
  *
  * [TABLE] is the one record of it. The discovery's policy excludes a file named there ([keys], [NativeDiscoverySession]), so
- * no change of settings, name or folder grant brings it back, and no new state goes into the queue (a build that does not
+ * no change of settings or of the file brings it back (the same audio as another document, in another folder say, is another
+ * recording), and no new state goes into the queue (a build that does not
  * know a state cannot read the queue at all). An intake already running when the row is written ends in the attach ([has]).
  *
  * The recording in the phone's folder is never touched. The sealed copy in the vault goes only on positive evidence:
@@ -50,14 +51,18 @@ internal object OldIntakes {
         port.query("""SELECT p.*,d.root,d.document_id FROM vault2_pending p JOIN ${LedgerPrune.REQUESTS} d ON d.operation_id=p.event_id AND d.owner_key=p.owner_key
             WHERE p.owner_key=? AND p.completed=0 ORDER BY p.event_id""",owner).map { Open(it,JsonBridge.parseObject(it["metadata_json"].toString())) }
 
+    /** How many stored calls from the newest one the age is counted from: up to four recorded under a wrong clock do not count. */
+    private const val FROM_NEWEST=5
     /** Records what is given up; ([Result.fresh], [Result.fuse]). [refused]: the attach would refuse this intake now, whatever
-     * is tried. The age is counted from the newest call stored when that is earlier than [now]: a phone clock that ran ahead
-     * gives nothing up. */
+     * is tried; a file goes only when that holds for every intake it has open. The age is counted from the newest calls stored
+     * ([FROM_NEWEST]) when that is earlier than [now]: a phone clock that ran ahead gives nothing up. */
     fun giveUp(port:AndroidSqlPort,owner:String,now:Long,refused:(Open)->Boolean):Pair<Int,Int> = port.transaction {
-        val newest=(port.query("SELECT MAX(filename_time_candidate_ms) AS m FROM local_files").single()["m"] as? Number)?.toLong() ?: return@transaction 0 to 0
+        val newest=(port.query("SELECT filename_time_candidate_ms AS m FROM local_files WHERE filename_time_candidate_ms IS NOT NULL ORDER BY m DESC LIMIT ?",FROM_NEWEST.toLong())
+            .lastOrNull()?.get("m") as? Number)?.toLong() ?: return@transaction 0 to 0
         val at=minOf(now,newest);val known=keys(port)
-        val due=open(port,owner).filter { o -> o.recordedMs>0 && at-o.recordedMs>EncryptedRecordingStore.RESUME_MS && key(o.root,o.document) !in known &&
-            port.query("SELECT 1 FROM recordings WHERE recording_id=?",o.recording).isEmpty() && refused(o) }.distinctBy { key(it.root,it.document) }
+        val due=open(port,owner).groupBy { key(it.root,it.document) }.filterKeys { it !in known }.values.filter { all -> all.all { o ->
+            o.recordedMs>0 && at-o.recordedMs>EncryptedRecordingStore.RESUME_MS &&
+                port.query("SELECT 1 FROM recordings WHERE recording_id=?",o.recording).isEmpty() && refused(o) } }.map { it.first() }
         if(due.isEmpty()) return@transaction 0 to 0
         if(due.size>FUSE) return@transaction 0 to due.size
         port.execute("CREATE TABLE IF NOT EXISTS $TABLE(document_key TEXT PRIMARY KEY,recording_id TEXT NOT NULL,event_id TEXT NOT NULL,recorded_ms INTEGER NOT NULL,at_ms INTEGER NOT NULL)")
