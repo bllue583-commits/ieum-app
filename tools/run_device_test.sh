@@ -50,5 +50,7 @@ if [ -f "$out/device-test/golden_runs.json" ] || grep -q ' golden_text ' "$out/r
     || echo "golden score failed (see golden-score.txt)" >> "$out/golden-score.txt"
   cat "$out/golden-score.txt"
 fi
-grep -v "golden_text" "$out/results.txt"; tail -30 "$out/instrument.txt"
+grep -v "golden_text" "$out/results.txt"
+# What failed and why first: the end alone cuts off the top of a long stack.
+sed -n '/^There w/,/^FAILURES/p' "$out/instrument.txt" | head -80; tail -30 "$out/instrument.txt"
 grep -q '^OK (' "$out/instrument.txt"
