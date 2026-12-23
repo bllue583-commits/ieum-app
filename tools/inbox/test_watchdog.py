@@ -103,6 +103,12 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual([w.T_PROMPT], titles(last_run={"processed": 1, "promptMismatch": True}))
         self.assertEqual([w.T_UPDATE], titles(phone={"atMs": NOW, "lastUpdateError": "STATUS_FAILURE"}))
 
+    def test_memos_not_written_by_the_tidy_for_two_days_of_fallback(self):
+        for age, want in ((0, []), (36, []), (83, []), (84, [w.T_MEMO]), (None, []), ("x", [])):
+            self.assertEqual(want, titles(last_run={"processed": 1, "memoAgeH": age, "memoFallback": True}), age)
+        # A quiet run writes no memo and says memoFallback false: the issue stays open.
+        self.assertEqual([w.T_MEMO], titles(last_run={"processed": 1, "memoAgeH": 90, "memoFallback": False}))
+
     def test_prompt_mismatch_of_a_hand_over_version_opens_nothing(self):
         def run(own, seen):
             return titles(last_run={"processed": 1, "promptMismatch": True, "promptVersion": own, "requestVersions": seen})

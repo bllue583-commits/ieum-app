@@ -58,11 +58,51 @@ class DueTimeTest:ProtectedTextHostTestBase() {
 
     @Test fun theTimeMustBeSaid() {
         listOf("16:00" to "내일 4시에 봅시다","16:00" to "내일 네 시에 봅시다","16:00" to "오후네시에 봅시다","16:00" to "16시에 봅시다","16:00" to "십육 시에 봅시다","16:00" to "16:00까지 오세요",
-            "14:30" to "두 시 반에 만나요","14:30" to "두시 삼십분에 만나요","12:00" to "정오에 만나요","11:00" to "오전 열한 시에 와요","09:00" to "아침 9시","15:00" to "11월 5일 3시요").forEach { (t,q) -> assertTrue("$t in $q",DueTime.said(t,q)) }
+            "14:30" to "두 시 반에 만나요","14:30" to "두시 삼십분에 만나요","12:00" to "정오에 만나요","11:00" to "오전 열한 시에 와요","09:00" to "아침 9시","15:00" to "11월 5일 3시요",
+            // The part of the day said with it (review 12/23).
+            "21:00" to "밤 9시","05:00" to "새벽 5시","14:00" to "낮 2시","16:00" to "오후에 네 시","13:00" to "점심 1시","12:00" to "낮 12시","19:00" to "저녁때 7시에","19:00" to "내일저녁 일곱시에 봬요",
+            "15:00" to "한 세 시쯤 갈게요","16:05" to "네 시 오분에 와요","16:00" to "3층 타설은 두 시에서 네 시로 하죠","16:00" to "두 시 말고 네 시에 봬요","14:00" to "두 시에 공사 시작해요","14:00" to "점심 먹고 2시에 봐요",
+            "14:00" to "한 시간 걸리니까 두 시에 봐요").forEach { (t,q) -> assertTrue("$t in $q: ${DueTime.read(q)}",DueTime.said(t,q)) }
         listOf("16:00" to "내일 오후에 봅시다","14:00" to "두 시간 걸려요","14:00" to "2시간이면 돼요","14:00" to "두 시 반에 만나요","14:30" to "2시에 만나요","16:00" to "오전 4시에 와요","04:00" to "오후 4시에 와요",
-            "15:00" to "3층 타설이요","14:00" to "2026-11-04 10:00","14:30" to "2시 반장님이 오세요").forEach { (t,q) -> assertFalse("$t in $q",DueTime.said(t,q)) }
-        listOf("9:00","24:00","14:60","오후 2시","",null).forEach { assertNull("$it",DueTime.clean(it)) }
-        assertEquals("14:00",DueTime.clean(" 14:00 "))
+            "15:00" to "3층 타설이요","14:00" to "2026-11-04 10:00","14:30" to "2시 반장님이 오세요",
+            // Read wrong before the review, word for word.
+            "09:00" to "밤 9시","17:00" to "새벽 5시","02:00" to "낮 2시","04:00" to "오후에 네 시","12:00" to "밤 12시","16:10" to "네시 십분 전","15:00" to "두 세시쯤","12:00" to "1~2시","14:00" to "두 시공사",
+            // Unsure: nothing is kept.
+            "00:00" to "밤 12시","16:00" to "네시 십분 전","16:00" to "네시 오분 전에","14:00" to "1~2시","15:00" to "두세시쯤","14:00" to "2시나 3시","15:00" to "2시나 3시","14:00" to "2시~3시","15:00" to "두 시에서 세 시 사이",
+            "07:00" to "저녁 먹고 7시에","10:00" to "밤 9시에서 10시로","19:00" to "7시에 봐요","14:00" to "두 시 말고 네 시에","13:00" to "열 한시에","14:00" to "두 시안 중에","14:30" to "두 시 반입해요","13:00" to "한 시간만 늦추죠")
+            .forEach { (t,q) -> assertFalse("$t in $q: ${DueTime.read(q)}",DueTime.said(t,q)) }
+        listOf("9:00","24:00","14:60","오후 2시","none","",null).forEach { assertNull("$it",DueTime.clean(it)) }
+        assertEquals("14:00",DueTime.clean(" 14:00 "));assertTrue(DueTime.isNone("none"));assertFalse(DueTime.isNone(null))
+        assertTrue(DueTime.unsure("21:00",listOf("9")));assertTrue(DueTime.unsure("14:30",listOf("30")));assertFalse(DueTime.unsure("14:00",listOf("3","30")))
+    }
+
+    private fun filtered(transcript:String,quote:String,due:String?,time:String?,op:String="create",open:List<ClaudeCallRequest.OpenTask> =emptyList(),times:NumberGuard.Times?=null)=
+        ClaudeCallAnalyzer().filter(ClaudeCallAnalysis.parse(ClaudeCallAnalyzerTest.analysis(JSONArray().put(task(op,if(op=="create") null else open.first().id,"3층 타설 일정 확인",quote,due,time)))),
+            ClaudeCallAnalyzerTest.request(open,transcript).copy(segmentTimes=times)).tasks.single()
+
+    /** The request's call is at 10:00 on 10/29. */
+    @Test fun aTimeBeforeTheCallItselfIsNoTime() {
+        val q="3층 타설은 이따 7시에 보기로 해요"
+        assertNull(filtered(q,q,"2026-10-29","07:00").dueTime);assertEquals("another day","07:00",filtered(q,q,"2026-10-30","07:00").dueTime)
+        val later="3층 타설은 이따 네 시에 보기로 해요";assertEquals("16:00",filtered(later,later,"2026-10-29","16:00").dueTime)
+        // A time alone goes on the item's own day.
+        val today=ClaudeCallRequest.OpenTask("i1","3층 타설 일정 확인","2026-10-29","open",null)
+        filtered(q,q,null,"07:00","update",listOf(today)).let { assertNull(it.dueTime);assertTrue(it.timeDropped) }
+    }
+
+    @Test fun theLinesNearTheQuoteAndTheRecogniserDecide() {
+        // The part of the day left out of the quote.
+        assertNull(filtered("3층 타설은 밤 9시에 하기로 했어요","9시에 하기로 했어요","2026-10-30","09:00").dueTime)
+        // A loose quote: the hour said far from it is another matter's.
+        val loose="지하 주차장 바닥 콘크리트 타설은 금요일 오후 2시에 하기로 했습니다";val said="지하 주차장 바닥 콘크리트 타설은 금요일 오후에 하기로 했습니다"
+        val far=(1..12).joinToString("\n") { "그건 그렇게 하시죠" }
+        assertNull(filtered("$said\n$far\n점심은 오후 2시에 먹었어요",loose,"2026-10-30","14:00").dueTime)
+        assertEquals("near it","14:00",filtered("$said\n네 오후 2시요",loose,"2026-10-30","14:00").dueTime)
+        // The recogniser was unsure of the hour.
+        val q="3층 타설은 내일 4시에 하기로 했어요"
+        fun times(vararg unsure:String)=NumberGuard.Times(listOf(0L),listOf(5000L),if(unsure.isEmpty()) emptyMap() else mapOf(0 to unsure.toList()))
+        assertEquals("16:00",filtered(q,q,"2026-10-30","16:00",times=times()).dueTime);assertNull(filtered(q,q,"2026-10-30","16:00",times=times("4")).dueTime)
+        assertEquals("another number","16:00",filtered(q,q,"2026-10-30","16:00",times=times("3")).dueTime)
     }
 
     @Test fun aTimeNobodySaidIsClearedAndCounted() = store().use { s ->
@@ -84,7 +124,7 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         // A date before the call goes, and its time with it: it must not land on the item's old date.
         val past=ClaudeCallAnalyzer().filter(ClaudeCallAnalysis.parse(ClaudeCallAnalyzerTest.analysis(JSONArray().put(
             task("create",null,"견적서 보내기","견적서는 두 시에 메일로 보내드릴게요","2026-10-01","14:00")))),ClaudeCallAnalyzerTest.request(transcript="견적서는 두 시에 메일로 보내드릴게요")).tasks.single()
-        assertNull(past.due);assertNull(past.dueTime);assertFalse(past.timeDropped)
+        assertNull(past.due);assertNull(past.dueTime);assertTrue(past.timeDropped)
         // Stored and read again: the same.
         val kept=ClaudeCallAnalysis.parse(ClaudeCallAnalysis("요약",emptyList(),null,null,emptyList(),listOf(ClaudeCallAnalysis.Task("create",null,"가","2026-11-05","나",dueTime="14:00"),t))
             .toJson().let { JSONObject(it.toString()) }).tasks
@@ -104,6 +144,41 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         assertEquals("a new date alone","2026-11-06" to null,s.only())
         call(s,"3층 타설은 월요일 아홉 시로 하죠","update",id,"3층 타설 일정 확인","2026-11-09","09:00")
         assertEquals("both","2026-11-09" to "09:00",s.only())
+    }
+
+    /** A time that was changed to one that is not sure, or taken back, takes the old one away (it would be shown, and rung at). */
+    @Test fun anUnsureChangeClearsTheOldTime() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
+        fun again() { call(s,"3층 타설은 그럼 내일 두 시에 하죠","update",id,"3층 타설 일정 확인",null,"14:00");assertEquals("2026-11-05" to "14:00",s.only()) }
+        call(s,"3층 타설은 한 시간만 늦추죠","update",id,"3층 타설 일정 확인",null,"15:00");assertEquals("2026-11-05" to null,s.only());again()
+        call(s,"3층 타설은 한 시간만 늦추죠","update",id,"3층 타설 일정 확인","2026-11-05","15:00");assertEquals("the same date with it","2026-11-05" to null,s.only());again()
+        call(s,"3층 타설 시각은 다시 정하기로 해요","update",id,"3층 타설 일정 확인",null,"none");assertEquals("2026-11-05" to null,s.only());again()
+        assertEquals("taken back is not counted as unquoted","{\"given\":6,\"unquoted\":2,\"open\":1}",DueTime.heartbeat(saved.opt(DueTime.KEY),s.timedOpen()).toString())
+        val none=ClaudeCallAnalysis.parse(ClaudeCallAnalysis("요약",emptyList(),null,null,emptyList(),listOf(ClaudeCallAnalysis.Task("update","i1","가",null,"나",timeNone=true))).toJson().let { JSONObject(it.toString()) }).tasks.single()
+        assertTrue("stored and read again",none.timeNone);assertNull(none.dueTime)
+    }
+
+    @Test fun anItemOfTheUsersOwnLosesAChangedTimeOnly() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
+        AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { p -> p.transaction { p.execute("UPDATE workflow_items SET revision=revision+1 WHERE id=?",id);null } }
+        call(s,"3층 타설은 펌프카 한 대 더 불러요","update",id,"3층 타설 일정 확인",null,null);assertEquals("nothing about the time","2026-11-05" to "14:00",s.only())
+        call(s,"3층 타설은 모레 네 시로 하죠","update",id,"3층 타설 일정 확인","2026-11-06","16:00");assertEquals("the date stays theirs","2026-11-05" to null,s.only())
+        assertTrue(s.openItems().single().aiNote.orEmpty().contains("내용이 바뀐 것 같아요"))
+    }
+
+    @Test fun theSameTitleAskedForAgainBringsItsTime() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00")
+        call(s,"3층 타설은 내일 네 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","16:00");assertEquals("2026-11-05" to "16:00",s.only())
+        call(s,"3층 타설은 금요일에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06",null);assertEquals("a new date alone","2026-11-06" to null,s.only())
+        call(s,"3층 타설은 금요일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-06","14:00")
+        call(s,"3층 타설은 금요일에 한 시간만 늦추죠","create",null,"3층 타설 일정 확인","2026-11-06","15:00");assertEquals("not sure","2026-11-06" to null,s.only())
+    }
+
+    @Test fun anItemSaidToBeDoneShowsNoTime() = store().use { s ->
+        call(s,"3층 타설은 내일 두 시에 하기로 했어요","create",null,"3층 타설 일정 확인","2026-11-05","14:00");val id=s.openItems().single().id
+        call(s,"3층 타설은 없던 걸로 하기로 했어요","done_suggested",id,"3층 타설 일정 확인",null,null)
+        assertEquals("needs_confirmation",s.openItems().single().status)
+        assertTrue(s.tidyState(true,now).getJSONArray("tasks").getJSONObject(0).isNull("dueTime"))
     }
 
     @Test fun theTidyMovesTheTimeWithItsDate() = store().use { s ->

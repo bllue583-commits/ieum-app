@@ -51,6 +51,10 @@ T_INBOX = "분석이 멈췄어요"
 T_ROUTINE = "루틴이 일을 안 해요"
 T_LIMIT = "루틴이 한도에 걸렸어요"
 T_PROMPT = "루틴 지시문 버전이 달라요"
+T_MEMO = "새벽 정리가 메모를 못 쓰고 있어요"
+# v6.3: the hourly run writes the memos itself once they are 36 hours old (hourly.md step 4); this is two days of that. Read
+# from memoAgeH, not from memoFallback, which is true only in a run that had something to write.
+MEMO_AGE_H = 36 + 48
 T_UPDATE = "업데이트 실패"
 T_TOKEN = "우편함 토큰이 곧 만료돼요"
 T_DISCOVERY = "녹음 가져오기가 멈췄어요"
@@ -878,6 +882,11 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
         if last_run.get("promptMismatch") and not hand_over(last_run):
             add(T_PROMPT, "루틴이 자기 지시문과 다른 버전의 요청을 받았어요 (promptMismatch).\n\n"
                 "해야 할 일: 앱 저장소 docs/routines 의 최신 지시문을 이 저장소의 routines/ 로 복사해 주세요.")
+
+        memo_age = num(last_run.get("memoAgeH"))
+        if memo_age is not None and memo_age >= MEMO_AGE_H:
+            add(T_MEMO, f"장부의 메모가 {memo_age:.0f}시간 전 것이에요. 매시간 분석이 대신 쓴 지 이틀이 넘었어요 (기준 {MEMO_AGE_H}시간).\n\n"
+                "추정 원인: 새벽 정리가 돌지 않았거나, 끝까지 못 갔거나, 장부를 올리지 못했어요.")
 
     token_expiry_ms = ms(phone, "tokenExpiresMs") if phone else 0
     if token_expiry_ms:

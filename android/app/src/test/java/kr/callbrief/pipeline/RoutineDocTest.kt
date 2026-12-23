@@ -49,7 +49,7 @@ class RoutineDocTest {
         listOf("- siteMemo: 현장의 지금 상황","memo는 그 업체의 지금 상태","[공종 목록] 중 하나로","옛 형식","\"system\"을 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         assertTrue(text.contains(REPO))
         // v6.2 (design v6.5 4-1): the memos are the morning tidy's; this task writes them only when the tidy has not for 36 hours, and says so.
-        listOf("memoMs(새벽 정리가 메모를 마지막으로 쓴 시각, ms)가 있고 지금보다 36시간 안이면 siteMemo, 업체 memo, trade는 고치지 않고","그때도 memoMs와 memoSrc는 건드리지 않는다",
+        listOf("memoMs(새벽 정리가 메모를 마지막으로 쓴 시각, ms)가 있고 지금보다 36시간 안이면 siteMemo, 업체 memo, trade는 고치지 않고","그때도 memoMs와 memoSrc, tidyStateMs는 건드리지 않는다","충돌로 새로 받은 장부의 memoMs가 지금보다 36시간 안이면","옛 형식 요청은 장부의 사람을 고치지 않는다",
             "\"memoAgeH\":0,\"memoFallback\":false","`memoFallback`: 이번 실행이 4번의 대체 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         // v2.9 (r10-3): the routine runs every 30 minutes; the line sits above "---", so it is not part of the prompt.
         val head=text.substringBefore("\n---\n")
@@ -138,7 +138,7 @@ class RoutineDocTest {
             "python3 tools/watchdog.py --root . --apply bllue583-commits/ieum-inbox",
             "mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart","한 쌍은 [남겨 둔 체크할 일 id, 비슷한 일을 냈다가 빠진 기록 key]이다").forEach { assertTrue(it,prompt.contains(it)) }
         // v6.2: the memos, once a day, with where they came from and when.
-        listOf("메모는 이 작업이 쓴다: siteMemo(600자 안)","memoMs를 지금 시각(ms)으로 쓴다","memoSrc를 {\"site\"").forEach { assertTrue(it,prompt.contains(it)) }
+        listOf("메모는 이 작업이 쓴다: siteMemo(600자 안)","memoMs를 지금 시각(ms)으로, tidyStateMs를 이번에 읽은 state의 generatedMs로 쓴다","doneMs가 장부의 tidyStateMs","locked에 적힌 칸만","memoSrc를 {\"site\"").forEach { assertTrue(it,prompt.contains(it)) }
         assertFalse("tidy no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
         assertTrue(text.contains("지시문 버전 $TIDY_VERSION\n"))
     }
@@ -259,7 +259,7 @@ class RoutineDocTest {
          * v16: v6.3, the agreed time of today's items). */
         const val TIDY_VERSION=16
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
-        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "430c6f17ae52 0e5bd857b301")
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "85ee4439d2a0 6c578e9411b0")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

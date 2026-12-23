@@ -308,7 +308,9 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
             if(!live())return@launch
             result.onSuccess { (s,c,m) ->
                 val lights=lightsCard?.takeIf { !whole && page.findViewWithTag<View>("settings_status")===it }
-                if(lights!=null) fillLights(lights,s,c) else render(s,c,m)
+                if(lights!=null) fillLights(lights,s,c)
+                // v6.3: a slider still waiting to be saved would be drawn at its old value: saved first, the page is drawn again after it.
+                else { flushHours();render(s,c,m) }
             }.onFailure {
                 if(!drawn) { page.removeAllViews();CallUi.band(page,"설정");CallUi.retryCard(page,"설정을 읽지 못했어요. 다시 불러와 주세요.") { page.removeAllViews();enter() } }
                 else Toast.makeText(a,"설정을 새로 읽지 못했어요.",Toast.LENGTH_SHORT).show()

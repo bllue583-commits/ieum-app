@@ -44,7 +44,7 @@ internal object CheckRows {
         // A name written with its number shows the name only; a bare number (no name known) stays a number.
         val person=item.counterpart?.takeIf { it.isNotBlank() }?.let { CallRecordStore.noNumber(it) ?: it }?.let(CallUi::who)
         // v6.3: with an agreed time still to come, it follows ("어제 요청, 내일 14:00").
-        val asked=listOfNotNull(CallUi.requested(item.createdMs).takeIf { it.isNotEmpty() },DueTime.words(item.due,item.dueTime,CallUi.today())).joinToString(", ")
+        val asked=listOfNotNull(CallUi.requested(item.createdMs).takeIf { it.isNotEmpty() },DueTime.words(item.due,item.dueTime,CallUi.today()).takeIf { item.status!="needs_confirmation" }).joinToString(", ")
         if(person!=null || asked.isNotEmpty()) {
             val meta=CallUi.FitRow(a,flex=if(person!=null && asked.isNotEmpty()) 1 else 0,minFraction=0.3f,gapDp=0).apply { tag="task_meta" }
             if(person!=null) meta.addView(CallUi.meta(a,if(asked.isNotEmpty()) "$person," else person,if(openWho!=null) CallUi.ACCENT else CallUi.SUBTLE,openWho!=null).apply {

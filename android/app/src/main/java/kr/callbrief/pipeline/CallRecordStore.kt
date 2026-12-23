@@ -103,8 +103,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         const val DB_LIMIT_BYTES=16L*1024*1024
         const val DB_WARN_SHARE=0.8
         private const val TAG="CallRecordStore"
-        /** Its four values: [newDue]. */
-        private const val NEW_DUE="due_text=COALESCE(NULLIF(?,''),due_text),due_time=COALESCE(?,CASE WHEN ?='' OR ?=due_text THEN due_time END)"
+        /** Its five values: [newDue]. */
+        private const val NEW_DUE="due_text=COALESCE(NULLIF(?,''),due_text),due_time=COALESCE(?,CASE WHEN ?='' AND (?='' OR ?=due_text) THEN due_time END)"
         private val ISO_DATE=Regex("^\\d{4}-\\d{2}-\\d{2}$")
         private val SCHEMA=listOf(
             
@@ -954,6 +954,18 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     if(dup!=null && dup.first in hidden) { revived+=dup.first;noted=true
                         val newer=(rows("SELECT COALESCE(last_call_ms,created_ms) AS m FROM workflow_items WHERE id=?",dup.first).single().long("m") ?: 0)<callMs
                         port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER))${if(newer) ",$NEW_DUE" else ""} WHERE id=?",callMs,*(if(newer) newDue(t) else emptyArray<Any?>()),dup.first) }
+                    // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update.
+                    // Not for a title that is only near (it may be another job), nor for an item that is closed or the user's own.
+                    else if(dup!=null && !dup.second && (t.due!=null || t.dueTime!=null || t.timeDropped)) {
+                        val old=rows("""SELECT i.status,i.revision,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS m,b.last_revision,(SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits
+                            FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.id=?""",dup.first).single()
+                        if(old.str("status") !in setOf("done","merged",WRONG) && (old.long("m") ?: 0)<callMs) {
+                            val theirs=old.long("last_revision")==null || (old.long("edits") ?: 0)>0 || old.long("revision")!=old.long("last_revision")
+                            if(!theirs) port.execute("UPDATE workflow_items SET $NEW_DUE,last_call_ms=? WHERE id=?",*newDue(t),callMs,dup.first)
+                            else if(otherTime(t,old)) port.execute("UPDATE workflow_items SET due_time=NULL WHERE id=?",dup.first)
+                            noted=true
+                        }
+                    }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
                     else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) } else {
                         val item="wf_item_"+UUID.randomUUID().toString().replace("-","")
@@ -969,7 +981,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                 }
                 else -> {
                     val item=t.taskId!!
-                    val row=rows("""SELECT i.revision,i.status,i.created_ms,COALESCE(i.last_call_ms,i.created_ms) AS last_call,b.last_revision,(SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits
+                    val row=rows("""SELECT i.revision,i.status,i.created_ms,i.due_text,i.due_time,COALESCE(i.last_call_ms,i.created_ms) AS last_call,b.last_revision,(SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits
                         FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.id=? AND i.kind='TODO'""",item).singleOrNull()
                     if(row==null) Applied(t.op,item,t.title,t.due,false) else when {
                         // Finished, or asked for after this call (a late analysis of an old call must not rewrite what came later, B7).
@@ -982,6 +994,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         row.long("last_revision")==null || (row.long("edits") ?: 0)>0 || row.long("revision")!=row.long("last_revision") -> {
                             val note=aiNote(callMs,recording,t)
                             port.execute("UPDATE workflow_items SET ai_note=?,last_call_ms=? WHERE id=?",note,callMs,item);noted=true
+                            // v6.3: their date stays, but a time this call changed is not shown (nor rung at) any more.
+                            if(t.op=="update" && otherTime(t,row)) port.execute("UPDATE workflow_items SET due_time=NULL WHERE id=?",item)
                             Applied(t.op,item,t.title,t.due,false,note)
                         }
                         else -> {
@@ -1012,9 +1026,13 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         if(applied.any { it.applied } || noted) port.execute("UPDATE board_state SET revision=revision+1 WHERE owner_key=?",GeneralLocalStore.OWNER)
         applied
     }
-    /** v6.3: how a call's news changes an item's date and time, four values from [newDue]: a new date takes its own time or clears
-     * the old one ("금요일로 미뤄요"), the same date said again or no date keeps the time unless a new one is said ("2시에서 4시로"). */
-    private fun newDue(t:ClaudeCallAnalysis.Task):Array<Any?> { val d=t.due.orEmpty();return arrayOf(d,t.dueTime,d,d) }
+    /** v6.3: how a call's news changes an item's date and time, five values from [newDue]: a new date takes its own time or clears
+     * the old one ("금요일로 미뤄요"), the same date said again or no date keeps the time unless a new one is said ("2시에서 4시로"). A time
+     * given and not sure, or taken back ("시각은 다시 정하자"), clears it: the old one is wrong now, and v6.4 would ring at it. */
+    private fun newDue(t:ClaudeCallAnalysis.Task):Array<Any?> { val d=t.due.orEmpty();return arrayOf(d,t.dueTime,if(timeGone(t)) DueTime.NONE else "",d,d) }
+    private fun timeGone(t:ClaudeCallAnalysis.Task)=t.dueTime==null && (t.timeDropped || t.timeNone)
+    /** [t] says another date or time than the item's [row] holds (or a time that is not sure). */
+    private fun otherTime(t:ClaudeCallAnalysis.Task,row:Map<String,Any?>)=timeGone(t) || (t.dueTime!=null && t.dueTime!=row.str("due_time")) || (!t.due.isNullOrEmpty() && t.due!=row.str("due_text"))
     /** The one line a later call leaves on an item the user changed: "11/5 통화: 끝난 것으로 보여요". */
     private fun aiNote(callMs:Long,recording:String,t:ClaudeCallAnalysis.Task):String {
         val day=DateTimeFormatter.ofPattern("M/d").format(Instant.ofEpochMilli(callMs).atZone(KST))
@@ -1366,7 +1384,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(r.str("id") in hidden) { quiet.put(JSONObject().put("id",r.str("id")).put("title",r.str("title")).put("company",r.str("cname") ?: JSONObject.NULL));return@forEach }
             val tidyMade=r.str("recording_id")=="tidy:followups" && r.long("last_revision")==null
             val locked=(r.long("edits") ?: 0)>0 || (!tidyMade && (r.long("last_revision")==null || r.long("last_revision")!=r.long("revision")))
-            tasks.put(JSONObject().put("id",r.str("id")).put("title",r.str("title")).put("due",r.str("due_text").orEmpty()).put("dueTime",r.str("due_time") ?: JSONObject.NULL).put("status",r.str("status"))
+            tasks.put(JSONObject().put("id",r.str("id")).put("title",r.str("title")).put("due",r.str("due_text").orEmpty()).put("dueTime",r.str("due_time")?.takeIf { r.str("status")!="needs_confirmation" } ?: JSONObject.NULL).put("status",r.str("status"))
                 .put("company",r.str("cname") ?: JSONObject.NULL).put("createdMs",r.long("created_ms") ?: 0).put("locked",locked).put("rev",r.long("revision") ?: 0)) }
         val records=JSONArray()
         rows("""$withPerson WHERE c.state='ANALYZED' AND c.summary IS NOT NULL AND COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER)
