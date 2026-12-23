@@ -213,20 +213,20 @@ object ReportFetch {
     fun phoneReport(app:Context,day:LocalDate):JSONObject {
         val open=runCatching { kr.callbrief.IeumApplication.store(app).openItems() }.getOrDefault(emptyList())
         val done=runCatching { kr.callbrief.IeumApplication.store(app).analyzedCalls(day.minusDays(1)) }.getOrDefault(emptyList())
-        return phoneReport(day,open,done)
+        return phoneReport(day,open,done,kr.callbrief.pipeline.AutoHide.demotes(app))
     }
     /** v6.6: at most this many of yesterday's calls in the phone's own report. */
     const val PHONE_YESTERDAY=5
     /** [done]: yesterday's analysed work calls, newest first ([CallRecordStore.analyzedCalls]). A call that is not analysed yet
      * is told as a count only (head.pendingCalls, put in right before the send): no name, time or length, since nobody knows yet
      * whether it is personal. head.calls is how many were analysed, head.todayChecks the lines carried. */
-    internal fun phoneReport(day:LocalDate,open:List<OpenItem>,done:List<CallRecord> =emptyList()):JSONObject {
+    internal fun phoneReport(day:LocalDate,open:List<OpenItem>,done:List<CallRecord> =emptyList(),demote:Boolean=false):JSONObject {
         val first=kr.callbrief.pipeline.HomeScreen.firstLook(open,day)
         val ranked=(first+TaskActions.ordered(open).filter { it !in first }).sortedBy { it.status=="needs_confirmation" }.take(KakaoReport.TODAY_MAX)
         val today=JSONArray()
         ranked.forEach { i ->
             today.put(JSONObject().put("id",i.id).put("what",i.title).put("who",i.company ?: i.counterpart ?: "")
-            .put("since",since(i.createdMs,day)).put("status",if(i.tentative && i.status!="needs_confirmation") "확인 필요" else "").put("check",false).put("tag",tag(i,day))) }
+            .put("since",since(i.createdMs,day)).put("status",if(i.tentative && i.status!="needs_confirmation") "확인 필요" else "").put("check",false).put("tag",tag(i,day,demote))) }
         val yesterday=JSONArray()
         done.mapNotNull { c -> CallUi.firstSentence(c.summary.orEmpty()).takeIf { it.isNotBlank() }?.let { JSONObject().put("who",who(c)).put("what",it) } }
             .take(PHONE_YESTERDAY).forEach { yesterday.put(it) }
@@ -238,10 +238,11 @@ object ReportFetch {
     private fun who(c:CallRecord):String = listOf(c.analysis?.counterpartCompany,c.linkedPerson,c.analysis?.counterpartName,c.counterpart)
         .firstOrNull { n -> n?.any { it.isLetter() }==true }.orEmpty()
     /** r18: the phone's own tag (it has no record to read): optional when it looks finished (v6.7), important when the due day is today or past, confirm for a number
-     * to check, else request (the tidy's other tags need the calls). */
-    internal fun tag(i:OpenItem,day:LocalDate):String {
+     * to check, else request (the tidy's other tags need the calls). [demote] (v6.8, [kr.callbrief.pipeline.AutoHide.demotes]): from the
+     * 8th day past the date on not important any more. */
+    internal fun tag(i:OpenItem,day:LocalDate,demote:Boolean=false):String {
         val due=runCatching { LocalDate.parse(i.due.take(10)) }.getOrNull()
-        return when { i.status=="needs_confirmation" -> "optional";due!=null && !due.isAfter(day) -> "important";i.tentative -> KakaoReport.TAG_CHECK;else -> KakaoReport.TAG_DEFAULT }
+        return when { i.status=="needs_confirmation" -> "optional";due!=null && !due.isAfter(day) && !(demote && !due.plusDays(kr.callbrief.pipeline.AutoHide.DEMOTE_DAYS.toLong()).isAfter(day)) -> "important";i.tentative -> KakaoReport.TAG_CHECK;else -> KakaoReport.TAG_DEFAULT }
     }
     /** "오늘 요청", "어제 요청", "3일 전 요청" (the report's own words for when it was asked, 1절). */
     internal fun since(createdMs:Long,day:LocalDate):String {

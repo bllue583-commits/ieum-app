@@ -495,13 +495,14 @@ internal object CallUi {
         today() -> "오늘 요청";today().minusDays(1) -> "어제 요청";else -> DateTimeFormatter.ofPattern("M월 d일",Locale.KOREAN).format(d)+" 요청" }
 
     /** v7.0: the open text of a notice, one item per line: the item's own words ([names], at the head of its line) in bold, and each
-     * word group after them ("어제 요청", "확인 필요") kept together where the line wraps. A line without a name stays as it is. A
+     * word group after them ("어제 요청", "확인 필요") kept together where the line wraps. A line without a name stays as it is; an
+     * empty name: word groups only. A
      * notice's letters and colours are the phone's own, so weight and line breaks are all there is to shape. */
     fun noticeLines(lines:List<String>,names:List<String?>):CharSequence = android.text.SpannableStringBuilder().apply {
         lines.forEachIndexed { i,line ->
             if(i>0) append('\n')
-            val name=names.getOrNull(i)?.takeIf { it.isNotEmpty() && line.startsWith(it) } ?: run { append(line);return@forEachIndexed }
-            append(name,android.text.style.StyleSpan(Typeface.BOLD),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val name=names.getOrNull(i)?.takeIf(line::startsWith) ?: run { append(line);return@forEachIndexed }
+            if(name.isNotEmpty()) append(name,android.text.style.StyleSpan(Typeface.BOLD),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             append(line.substring(name.length).split(", ").joinToString(", ") { it.replace(' ','\u00A0') })
         }
     }
@@ -964,12 +965,13 @@ internal object CallUi {
             "정리가 늦어지고 있어요, 순서대로 정리해요" else state(c.state)
     }
     /** "오늘 저녁 7시" / "내일 아침 6시": when the next report notification comes. */
-    fun nextReport(eveningHour:Int,morningHour:Int,now:java.time.ZonedDateTime=java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Seoul"))):String {
+    fun nextReport(eveningHour:Int,morningHour:Int,now:java.time.ZonedDateTime=java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Seoul")),
+                   /** v6.9: false while the evening report rests ([MorningMode.eveningRests]). */ evening:Boolean=true):String {
         fun at(h:Int)=now.toLocalDate().atTime(h,0).atZone(now.zone).let { if(it.isAfter(now)) it else it.plusDays(1) }
-        val e=at(eveningHour);val m=at(morningHour);val next=if(e.isBefore(m)) e else m
+        val e=at(eveningHour);val m=at(morningHour);val next=if(evening && e.isBefore(m)) e else m
         val day=if(next.toLocalDate()==now.toLocalDate()) "오늘" else "내일"
         val h=next.hour;val word=when { h<12 -> "아침 ${if(h==0) 12 else h}시";h==12 -> "낮 12시";h<18 -> "오후 ${h-12}시";else -> "저녁 ${h-12}시" }
-        return "$day $word"+if(next==e) " (통화 정리)" else " (체크할 일)"
+        return "$day $word"+if(next==e && evening) " (통화 정리)" else " (체크할 일)"
     }
     fun taskStatus(status:String)=when(status) { "needs_confirmation" -> "확인 필요";"in_progress" -> "진행 중";"waiting" -> "기다리는 중";"done" -> "완료";else -> "" }
 

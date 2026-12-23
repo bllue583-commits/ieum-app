@@ -22,12 +22,14 @@ LIMIT_MIB = (16, 24, 32)
 # v5.9: the same words as AutoClose.OFF and AutoClose.COUNT on the phone.
 AUTO_CLOSE = ("off", "count", "on")
 # v6.0: the same sets as AutoClose.QUIET, AutoClose.PAST and AutoHide.rules on the phone.
-HIDE_RULES = ("r1", "r2", "r3")
+# v6.8: r1b, guard60 and now; a phone before v6.8 ignores the whole list when it holds one of these.
+HIDE_RULES = ("r1", "r1b", "r2", "r3", "guard60", "now")
 QUIET_DAYS = (14, 21)
 PAST_DAYS = (3, 7, 14)
 # v6.4: the same words and set as Remind.of and Remind.LEADS on the phone.
 REMIND_MODES = ("off", "count", "on")
 LEAD_MIN = (30, 60, 90)
+MORNING_MODES = ("old", "new")
 # v6.1: the engine bench, its samples and 확인 요청 are gone from the app.
 GONE = ("bench", "samples", "review")
 
@@ -41,7 +43,7 @@ def problems(cfg):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     for k in cfg:
-        if k not in GONE + ("power", "kakao", "site", "db", "tasks", "remind", "update"):
+        if k not in GONE + ("power", "kakao", "site", "db", "tasks", "remind", "morning", "update"):
             out.append(f"unknown block: {k}")
     # v6.1: blocks of parts the app no longer has. The phone does not read them; they may stay or go.
     for k in GONE:
@@ -106,12 +108,12 @@ def problems(cfg):
                     out.append(f"tasks: unknown key {k}")
             if "autoClose" in t and t["autoClose"] not in AUTO_CLOSE:
                 out.append("tasks.autoClose must be off, count or on")
-            # v6.5: jobs that end the same day (absent: count).
-            if "skipNow" in t and t["skipNow"] not in AUTO_CLOSE:
-                out.append("tasks.skipNow must be off, count or on")
+            # v6.5: jobs that end the same day (absent: count). v6.8: no "on"; the rule "now" hides them instead.
+            if "skipNow" in t and t["skipNow"] not in ("off", "count"):
+                out.append("tasks.skipNow must be off or count")
             r = t.get("rules")
             if "rules" in t and not (isinstance(r, list) and all(isinstance(x, str) and x in HIDE_RULES for x in r) and len(set(r)) == len(r)):
-                out.append("tasks.rules must be a list out of r1, r2, r3 (empty: nothing is hidden)")
+                out.append("tasks.rules must be a list out of " + ", ".join(HIDE_RULES) + " (empty: nothing is hidden)")
             if "quietDays" in t and not (_int(t["quietDays"], 14, 21) and t["quietDays"] in QUIET_DAYS):
                 out.append("tasks.quietDays must be 14 or 21")
             if "pastDays" in t and not (_int(t["pastDays"], 3, 14) and t["pastDays"] in PAST_DAYS):
@@ -129,6 +131,17 @@ def problems(cfg):
                 out.append("remind.mode must be off, count or on")
             if "leadMin" in rm and not (_int(rm["leadMin"], 30, 90) and rm["leadMin"] in LEAD_MIN):
                 out.append("remind.leadMin must be 30, 60 or 90")
+    # v6.9: the morning notice's sound and hour (absent: old, as before).
+    mo = cfg.get("morning")
+    if mo is not None:
+        if not isinstance(mo, dict):
+            out.append("morning must be an object")
+        else:
+            for k in mo:
+                if k != "mode":
+                    out.append(f"morning: unknown key {k}")
+            if not (isinstance(mo.get("mode"), str) and mo["mode"] in MORNING_MODES):
+                out.append("morning.mode must be old or new")
     # v4.4 r25 review: the web view's fragment cap in characters (absent: 2000). The phone takes anything else as the default.
     kk = cfg.get("kakao")
     if kk is not None:
@@ -179,7 +192,7 @@ def summary(cfg):
     return "budgetMin=%d budgetPct=%d webMax=%d site=%s" % (budget, pct, web, where)
 
 
-STICKY = ("db", "update", "tasks", "remind")
+STICKY = ("db", "update", "tasks", "remind", "morning")
 
 
 def dropped(cfg, prev):

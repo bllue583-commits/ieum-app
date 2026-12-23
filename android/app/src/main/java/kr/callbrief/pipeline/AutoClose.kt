@@ -297,15 +297,17 @@ internal object AutoClose {
     val PLANNED=Rules(true,14,7,3,60,true)
     val RULE_NAMES=listOf("r1","r1b","r2","r3","guard60","now")
     /** The rule of [rules] that holds for the open item [t] now, the first of [RULE_NAMES]; null: none. [two]: by the slower
-     * clock. The one place that says what is hidden. */
+     * clock. The one place that says what is hidden. For "now" too a call that brought it back by its title alone is only in
+     * [Item.heardMs] (as in [quietNow]). v6.8: none holds while its date is today or ahead, whatever a call said of it: a "done"
+     * told wrongly must not take tomorrow's appointment away. */
     fun ruleOf(t:Track,now:Long,rules:Rules,two:Boolean=false):String?=when {
-        t.noKey -> null
+        t.noKey || (dayAfter(t.item.due) ?: 0L)>now -> null
         t.guarded -> if(rules.guard!=null && quietNow(t,now,two) { guard(it,rules.guard) }) "guard60" else null
         rules.said && quietNow(t,now,two,::r1) -> "r1"
         rules.confirm!=null && t.item.status=="needs_confirmation" && quietNow(t,now,two) { r1b(it,rules.confirm) } -> "r1b"
         rules.quiet!=null && quietNow(t,now,two) { r2(it,rules.quiet) } -> "r2"
         rules.past!=null && quietNow(t,now,two) { r3(it,rules.past) } -> "r3"
-        rules.now && t.birth.ops.any { it.now && it.itemId==t.item.id } && t.heard.none { mention(it.kind) && (!two || it.kind!=TALK1) } -> "now"
+        rules.now && t.birth.ops.any { it.now && it.itemId==t.item.id } && (t.item.heardMs ?: 0L)<=maxOf(t.birth.callMs,t.steps.last().doneMs ?: 0L) && t.heard.none { mention(it.kind) && (!two || it.kind!=TALK1) } -> "now"
         else -> null
     }
     /** v6.0: the open items a rule holds for now, each with its rule ([ruleOf]). The other way in to the same

@@ -119,7 +119,7 @@ class CallDigestTest:ProtectedTextHostTestBase() {
     /** v7.0: a title too long for the phone's one line is said whole in the first line; what to do is bold, never the company, the
      * day, "외 n개" or the work under way; the words of one group stay on one line. */
     @Test fun theMorningNoticeSetsWhatToDoInBold() {
-        val today=LocalDate.of(2026,11,7);val at=kst("2026-11-06T10:00:00")
+        val today=CallUi.today();val at=today.minusDays(1).atTime(10,0).atZone(CallRecordStore.KST).toInstant().toEpochMilli() // "어제 요청" goes by the real day
         fun item(id:String,title:String,company:String?=null,tentative:Boolean=false,ms:Long)=CallTodoItem(id,title,"","open",1,company,ms,null,tentative)
         fun bold(c:CharSequence)=(c as android.text.Spanned).let { s -> s.getSpans(0,s.length,android.text.style.StyleSpan::class.java).sortedBy(s::getSpanStart).map { s.substring(s.getSpanStart(it),s.getSpanEnd(it)) } }
         val long="지하 2층 분전반 도면 수정본 받기"

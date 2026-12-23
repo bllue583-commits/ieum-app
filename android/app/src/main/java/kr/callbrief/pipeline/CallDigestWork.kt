@@ -27,13 +27,15 @@ import java.util.concurrent.TimeUnit
  * calls with their one-line summaries (evening), so the report can be read without opening the app. */
 internal object CallDigestText {
     /** [names] (v7.0): the check item's own words at the head of each of [lines], set in bold by [big]; null or missing: none. */
-    data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val names:List<String?> =emptyList()) {
+    data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val names:List<String?> =emptyList(),
+                       /** v6.9: [morningNew]'s own word on whether it makes a sound; null: as before ([CallDigestKakao.needsSound]). */ val loud:Boolean?=null) {
         /** The open notice's text: [lines], or [text] without any. The first line leaves out what the title already says, but only
-         * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole. */
+         * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole.
+         * [morningNew] never says its title twice. */
         fun big():CharSequence {
-            val asked=lines.firstOrNull()?.takeIf { title.length<=TITLE_ROOM && it.startsWith("$title, ") }?.removePrefix("$title, ")
+            val asked=lines.firstOrNull()?.takeIf { loud==null && title.length<=TITLE_ROOM && it.startsWith("$title, ") }?.removePrefix("$title, ")
             return when { lines.isEmpty() -> text;asked==null -> CallUi.noticeLines(lines,names)
-                else -> CallUi.noticeLines(listOf(asked)+lines.drop(1),listOf<String?>(null)+names.drop(1)) }
+                else -> CallUi.noticeLines(listOf(asked)+lines.drop(1),listOf("")+names.drop(1)) }
         }
     }
     const val MAX_LINES=7
@@ -108,6 +110,25 @@ internal object CallDigestText {
         return evening(calls,store.newTaskCount(day),recordings,CallsScreen.visibleLogs(calls,logs).size)
     }
     fun morning(store:CallRecordStore,day:LocalDate)=morning(store.openTodos(),day,store.issues())
+
+    /** v6.9 ([MorningMode.NEW]): the title is the first agreed time still ahead today ("오늘 14:00 3층 타설 일정 확인, 가나건설"), else the
+     * latest item made since yesterday (one that looks finished never), else [NOTHING_TITLE]; the body at most [NEW_LINES] lines: what
+     * comes next, a waiting install, calls summed up late. [Message.loud] on a working day with one of the first two only. */
+    fun morningNew(items:List<OpenItem>,day:LocalDate,now:Long,late:Int=0,update:Boolean=false):Message {
+        // Each with its own words at the head, which the open notice sets in bold ([Message.names]).
+        fun line(head:String,vararg after:String?)=(listOf(head)+after.filterNotNull().filter { it.isNotBlank() }).joinToString(", ") to head
+        val open=items.filter { it.status!=CONFIRM }
+        val appts=open.mapNotNull { Remind.appt(it) }.filter { it.atMs>now && CallRecordStore.kstDay(it.atMs)==day }.sortedBy { it.atMs }
+        val told=appts.map { it.id }.toSet()
+        val (made,old)=open.filter { it.id !in told }.sortedByDescending { it.createdMs }
+            .partition { it.createdMs>0 && !CallRecordStore.kstDay(it.createdMs).isBefore(day.minusDays(1)) }
+        fun words(i:OpenItem)=line(i.title,i.company,CallUi.UNSURE.takeIf { i.tentative })
+        val first=appts.map { line("오늘 ${it.time} ${it.title}",it.who) }+made.map(::words)
+        val next=(first.drop(1)+old.map(::words)).take(1)
+        val lines=(next.map { it.first }+listOfNotNull(UPDATE_LINE.takeIf { update },lateLine(late))).take(NEW_LINES)
+        return Message(first.firstOrNull()?.first ?: NOTHING_TITLE,lines.firstOrNull() ?: if(first.isNotEmpty()) "챙길 일은 이 하나예요" else if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED,lines,next.map { it.second },loud=first.isNotEmpty() && MorningMode.workday(day))
+    }
+    const val NEW_LINES=2
 
     // ---- v3.5 r15-0: a new version waiting for its install ----
     /** The line the morning report and the evening self-check add while a verified new version waits to be installed. */
@@ -192,7 +213,7 @@ internal object CallDigestSchedule {
     fun hoursOf(context:Context)=hours(context)
     private fun hours(context:Context):Pair<Int,Int> {
         val s=runCatching { SecureSettings(CallPipelineStartup.storage(context)).snapshot() }.getOrNull()
-        return (s?.optInt(PipelineSettingsKeys.EVENING_HOUR,19) ?: 19) to (s?.optInt(PipelineSettingsKeys.MORNING_HOUR,6) ?: 6)
+        return (s?.optInt(PipelineSettingsKeys.EVENING_HOUR,19) ?: 19) to (MorningMode.hour(s))
     }
     /** The input carries the target time, so a run that happens late still reports for the right day. */
     fun request(kind:String,now:Instant,hour:Int):OneTimeWorkRequest {
@@ -209,6 +230,8 @@ internal object CallDigestSchedule {
     }
     fun ensure(context:Context) { enqueue(context,EVENING,ExistingWorkPolicy.KEEP);enqueue(context,MORNING,ExistingWorkPolicy.KEEP) }
     fun reschedule(context:Context) { enqueue(context,EVENING,ExistingWorkPolicy.REPLACE);enqueue(context,MORNING,ExistingWorkPolicy.REPLACE) }
+    /** v6.9: the morning's hour changed with [MorningMode]. */
+    fun rescheduleMorning(context:Context)=enqueue(context,MORNING,ExistingWorkPolicy.REPLACE)
     /** From inside the running worker: appended after the current run, so tomorrow's delay starts once this one finishes. */
     fun next(context:Context,kind:String) = enqueue(context,kind,ExistingWorkPolicy.APPEND_OR_REPLACE)
 }
@@ -243,7 +266,10 @@ internal class CallDigestWork(context:Context,params:WorkerParameters):Coroutine
         val target=inputData.getLong("targetMs",0L).takeIf { it>0 }?.let(Instant::ofEpochMilli)
             ?: CallDigestSchedule.hoursOf(applicationContext).let { (evening,morning) -> CallDigestTime.previous(now,if(kind==CallDigestSchedule.MORNING) morning else evening) }
         val plan=CallDigestTime.plan(now,target)
+        val before=runCatching { SecureSettings(CallPipelineStartup.storage(applicationContext)).snapshot() }.getOrNull()
+        val rests=kind==CallDigestSchedule.EVENING && before?.let { MorningMode.eveningRests(it,now.toEpochMilli()) }==true
         if(plan.skip) Log.w(TAG,"$kind report skipped: ran ${Duration.between(target,now).toHours()} hours after its time")
+        else if(kind==CallDigestSchedule.MORNING && before?.let { MorningMode.toldThisMorning(it,now.toEpochMilli()) }==true) Log.i(TAG,"morning report told already today")
         else try {
             val fetched=fetchResults()
             if(fetched!=CallDigestPrefetch.Outcome.DONE) Log.w(TAG,"$kind report without fresh results: $fetched")
@@ -254,17 +280,20 @@ internal class CallDigestWork(context:Context,params:WorkerParameters):Coroutine
             val late=if(kind==CallDigestSchedule.MORNING) runCatching { CallDigestText.lateDone(store,settings.snapshot().optString(CallDigestText.EVENING_WAITING_KEY)) }.getOrDefault(0) else 0
             // v3.5 r15-0: the morning report also says when a new version waits for its install (the home banner stays as it is).
             val update=kind==CallDigestSchedule.MORNING && runCatching { CallUpdate.installWaiting(applicationContext) }.getOrDefault(false)
-            val message=if(kind==CallDigestSchedule.MORNING) CallDigestText.withUpdate(CallDigestText.withLate(CallDigestText.morning(store,plan.day),late),update)
+            val message=if(kind==CallDigestSchedule.MORNING && MorningMode.isNew(before)) CallDigestText.morningNew(store.openItems(),plan.day,System.currentTimeMillis(),late,update)
+                else if(kind==CallDigestSchedule.MORNING) CallDigestText.withUpdate(CallDigestText.withLate(CallDigestText.morning(store,plan.day),late),update)
                 else CallDigestText.withCharger(CallDigestText.evening(store,plan.day),CallDigestText.chargerToday(
                     runCatching { PowerText.waiting(PowerText.ledger(settings.snapshot())).n }.getOrDefault(0),runCatching { store.dayCoverage(plan.day).untranscribed }.getOrNull()))
             // The evening report carries its day, so a tap the next morning still opens that day's calls.
             // v3.5 r15-3: the morning notice stays away when today's report went out in full over KakaoTalk.
             val posted=if(kind==CallDigestSchedule.MORNING) CallDigestKakao.postMorning(applicationContext,message,waitForSend=true)
+                else if(rests) false // v6.9: not opened for two weeks
                 else post(kind,message,plan.day.atTime(12,0).atZone(CallRecordStore.KST).toInstant().toEpochMilli())
             if(kind==CallDigestSchedule.EVENING) {
-                if(posted) runCatching { val waiting=CallDigestText.eveningWaiting(store.day(plan.day),plan.day,System.currentTimeMillis())
+                if(posted || rests) runCatching { val waiting=CallDigestText.eveningWaiting(store.day(plan.day),plan.day,System.currentTimeMillis())
                     settings.update { it.put(CallDigestText.EVENING_WAITING_KEY,waiting) } }
-                CallFollowupNotice.afterEvening(applicationContext) // r10-2: the day's call notices are in the report now
+                if(rests) CallFollowupNotice.sweep(applicationContext) // no report went out that holds the day's call notices: they stay
+                else CallFollowupNotice.afterEvening(applicationContext) // r10-2: the day's call notices are in the report now
             } else {
                 if(posted) runCatching { settings.update { it.remove(CallDigestText.EVENING_WAITING_KEY) } }
                 // v3.7 r17-2 (M3): a morning with no KakaoTalk report still leaves its coverage for the heartbeat (what a report
@@ -364,6 +393,8 @@ internal object CallDigestKakao {
     fun needsSound(m:CallDigestText.Message)=m.lines.any { it==CallDigestText.UPDATE_LINE || it.startsWith("늦게 정리된 통화") }
     /** [m] with [SENT_LINE] first (the body's text and the first of its lines). */
     fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines,names=listOf<String?>(null)+m.names)
+    /** v6.9: [m] of [CallDigestText.morningNew] with [SENT_LINE] as its last line. */
+    fun withSentLast(m:CallDigestText.Message)=(m.lines.take(CallDigestText.NEW_LINES-1)+SENT_LINE).let { m.copy(text=it.first(),lines=it) }
     /** Posts the morning notice [m]; [waitForSend] (the scheduled run, off the main thread) first waits up to [WAIT_MS] for a
      * send in progress. When [covered] it goes with [SENT_LINE] first, quietly unless [needsSound]. True when it was posted. */
     fun postMorning(context:Context,m:CallDigestText.Message,waitForSend:Boolean=false):Boolean {
@@ -371,6 +402,7 @@ internal object CallDigestKakao {
             var waited=0L
             while(waited<WAIT_MS && mayStillSend(context)) { Thread.sleep(2_000);waited+=2_000 }
         }
+        if(m.loud!=null) return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,if(covered(context)) withSentLast(m) else m,quiet=!m.loud)
         if(covered(context)) return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,withSentLine(m),quiet=!needsSound(m))
         return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,m)
     }

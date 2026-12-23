@@ -135,18 +135,20 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertTrue(cc.problems({"tasks": {"close": 1}}));self.assertTrue(cc.problems({"tasks": "off"}))
         self.assertEqual(cc.problems({"tasks": {"autoClose": "on", "rules": ["r1", "r3"], "quietDays": 14, "pastDays": 7}}), [])
         self.assertEqual(cc.problems({"tasks": {"rules": []}}), [])
+        self.assertEqual(cc.problems({"tasks": {"rules": ["r1", "r1b", "r2", "r3", "guard60", "now"]}}), [])
         for bad in ({"rules": "r1"}, {"rules": ["r4"]}, {"rules": ["r1", "r1"]}, {"rules": [["r1"]]}, {"rules": None}, {"quietDays": 15}, {"quietDays": "14"}, {"pastDays": 5}, {"pastDays": True}):
             self.assertEqual(1, len(cc.problems({"tasks": bad})), bad)
         self.assertEqual(2, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "rules": ["r1"], "pastDays": 3}})))
-        for ok in ("off", "count", "on"):
+        for ok in ("off", "count"):
             self.assertEqual(cc.problems({"tasks": {"skipNow": ok}}), [], ok)
-        for bad in ("yes", True, None, 1):
+        for bad in ("on", "yes", True, None, 1):
             self.assertEqual(1, len(cc.problems({"tasks": {"skipNow": bad}})), bad)
-        self.assertEqual(1, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "skipNow": "on"}})))
+        self.assertEqual(1, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "skipNow": "count"}})))
         main = os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline")
         src = open(os.path.join(main, "AutoClose.kt"), encoding="utf-8").read()
         for name, want in (("QUIET", cc.QUIET_DAYS), ("PAST", cc.PAST_DAYS)):
             self.assertEqual(tuple(int(x) for x in re.search(r"val %s=listOf\(([0-9,]+)\)" % name, src).group(1).split(",")), want)
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', re.search(r"val RULE_NAMES=listOf\(([^)]+)\)", src).group(1))), cc.HIDE_RULES)
         self.assertEqual(1, len(cc.dropped({}, {"tasks": {"autoClose": "off"}})))
         self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
 
@@ -160,6 +162,13 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(1, len(cc.dropped({"remind": {"mode": "on"}}, {"remind": {"mode": "on", "leadMin": 30}})))
         src = open(os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline", "Remind.kt"), encoding="utf-8").read()
         self.assertEqual(tuple(int(x) for x in re.search(r"val LEADS=listOf\(([0-9,]+)\)", src).group(1).split(",")), cc.LEAD_MIN)
+
+    def test_the_morning_mode(self):
+        for ok in ({"mode": "old"}, {"mode": "new"}):
+            self.assertEqual([], cc.problems({"morning": ok}), ok)
+        for bad in ({}, {"mode": "on"}, {"mode": True}, {"mode": "new", "hour": 7}, []):
+            self.assertEqual(1, len(cc.problems({"morning": bad})), bad)
+        self.assertEqual(1, len(cc.dropped({}, {"morning": {"mode": "new"}})))
 
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: a push that loses the block fails the copy step.

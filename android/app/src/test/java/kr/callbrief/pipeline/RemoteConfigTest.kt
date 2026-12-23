@@ -62,7 +62,10 @@ class RemoteConfigTest:ProtectedTextHostTestBase() {
         val o=JSONObject(s().optString(AutoHide.RULES));assertEquals(14,o.getInt("quietDays"));assertEquals(3,o.getInt("pastDays"));assertTrue(o.toString().contains("r3"))
         read("""{"tasks":{"rules":[]}}""");assertFalse(s().optString(AutoHide.RULES).contains("r3"))
     }
-    @Test fun tasksSkipNow()=switch(NowJobs.SWITCH,"""{"tasks":{"skipNow":"on"}}""","on","""{"tasks":{"skipNow":"count"}}""","count")
+    @Test fun tasksSkipNow() {
+        switch(NowJobs.SWITCH,"""{"tasks":{"skipNow":"off"}}""","off","""{"tasks":{"skipNow":"count"}}""","count")
+        read("""{"tasks":{"skipNow":"on"}}""");assertEquals("gone in v6.8","count",s().optString(NowJobs.SWITCH))
+    }
     @Test fun remind() {
         assertEquals(Remind.COUNT,Remind.mode(s()));assertEquals(60,Remind.leadMin(s()))
         read("""{"remind":{"mode":"on","leadMin":30}}""");assertEquals(Remind.ON,Remind.mode(s()));assertEquals(30,Remind.leadMin(s()))
