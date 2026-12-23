@@ -97,8 +97,8 @@ def distance(a, b):
     return prev[-1]
 
 
-# ---- v3.3 real-recording golden (DESIGN_V4 3.2-4). The app's GoldenScore (GoldenMeasureActivity.kt) is a copy of
-# normalize, distance and score_real; tools/audio/golden_parity.json pins both to the same numbers. ----
+# ---- v3.3 real-recording golden (DESIGN_V4 3.2-4). tools/audio/golden_parity.json pins normalize,
+# distance and score_real (the app's copy went with its measurement screen in v6.1). ----
 # Units a written number may carry; longer ones first so "개월" is not read as "개".
 NUMBER_UNITS = ("개월", "시간", "루베", "미리", "밀리", "센티", "킬로", "키로", "퍼센트", "층", "톤", "일", "월", "원", "만", "천",
                 "분", "시", "개", "대", "명", "장", "호", "동", "번", "차", "회", "%", "㎥", "m3", "mm", "kg", "m")

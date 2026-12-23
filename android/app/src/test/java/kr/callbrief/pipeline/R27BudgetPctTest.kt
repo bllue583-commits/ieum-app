@@ -36,13 +36,13 @@ class R27BudgetPctTest:ProtectedTextHostTestBase() {
         override fun get(path:String):String = answer()
         override fun delete(path:String,sha:String) {}
     }
-    private fun heartbeat(answer:()->String) { RemoteConfig.onHeartbeat(context,Inbox(answer),base) }
+    private fun heartbeat(answer:()->String) { RemoteConfig.onHeartbeat(context,Inbox(answer)) }
     private fun stored()=SecureSettings(context).snapshot().opt(PipelineSettingsKeys.POWER_BUDGET_PCT)
     /** A day of battery runs: [min] minutes, [pct]% of the made-up battery. */
     private fun used(min:Long,pct:Double)=PowerBudget(batteryRunMs=min*minute,pieceMs=minute,batteryUah=(cap*pct/100).toLong(),capacityUah=cap)
 
     @Test fun defaultFiveStopsAtFivePercent() {
-        heartbeat { """{"bench":{"on":false}}""" }
+        heartbeat { "{}" }
         assertEquals(5,TranscriptionPower.BATTERY_BUDGET_PCT);assertEquals("default",TranscriptionPower.budgetPctSrc);assertNull(stored())
         assertNull(PowerPolicy.budgetHit(used(10,4.9)))
         assertEquals("pct",PowerPolicy.budgetHit(used(10,5.0)))
@@ -63,10 +63,12 @@ class R27BudgetPctTest:ProtectedTextHostTestBase() {
         val beat=PowerText.heartbeat(null,base)
         assertEquals(10,beat.getInt("budgetPct"));assertEquals("config",beat.getString("budgetPctSrc"))
         assertEquals(10,beat.getJSONObject("today").getInt("budgetPct"))
-        // A network error keeps the last value; the file gone is the default again.
+        // A network error keeps the last value; so does no file (404, v6.1); a file without the block is the default again.
         heartbeat { throw java.io.IOException("offline") }
         assertEquals(10,TranscriptionPower.BATTERY_BUDGET_PCT);assertEquals(10,stored())
         heartbeat { throw RuntimeException("INBOX_HTTP_404") }
+        assertEquals(10,TranscriptionPower.BATTERY_BUDGET_PCT);assertEquals(10,stored())
+        heartbeat { "{}" }
         assertEquals(5,TranscriptionPower.BATTERY_BUDGET_PCT);assertNull(stored())
         assertEquals("pct",PowerPolicy.budgetHit(used(10,5.0)))
         assertEquals("default",PowerText.heartbeat(null,base).getString("budgetPctSrc"))

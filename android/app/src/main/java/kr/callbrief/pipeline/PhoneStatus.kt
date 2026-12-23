@@ -389,6 +389,7 @@ internal object PhoneStatus {
         } catch(e:Exception) { Log.w(TAG,"heartbeat not sent: ${e.javaClass.simpleName}") }
         // The switches of app/config.json, after the heartbeat went out or failed (RemoteConfig).
         store?.let { RemoteConfig.onHeartbeat(context.applicationContext,it) }
+        runCatching { OldParts.clean(context.applicationContext) }
     }
 
     private val SAFE_KEY=Regex("[A-Za-z][A-Za-z0-9_]{0,39}")
