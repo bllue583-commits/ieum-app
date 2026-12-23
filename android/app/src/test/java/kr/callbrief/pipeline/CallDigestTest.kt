@@ -103,7 +103,8 @@ class CallDigestTest:ProtectedTextHostTestBase() {
         fun item(id:String,title:String,status:String="open",company:String?=null,tentative:Boolean=false,ms:Long=at)=CallTodoItem(id,title,"",status,1,company,ms,null,tentative)
         val m=CallDigestText.morning(listOf(item("a","끝난 듯한 일","needs_confirmation",ms=at+2),item("b","견적서 보내기",company="가나건설",ms=at+1),item("c","도면 받기")),today)
         assertEquals("견적서 보내기, 가나건설",m.title);assertEquals("도면 받기, 어제 요청",m.text)
-        assertEquals(listOf("어제 요청","도면 받기, 어제 요청","끝난 듯한 일, 어제 요청"),m.lines)
+        assertEquals(listOf("견적서 보내기, 가나건설, 어제 요청","도면 받기, 어제 요청","끝난 듯한 일, 어제 요청"),m.lines)
+        assertEquals("the title says the first one already","어제 요청",m.big().toString().replace('\u00A0',' ').lines().first())
         assertEquals("오늘 챙길 일이 있어요",CallDigestText.publicTitle(CallDigestSchedule.MORNING,m))
         val one=CallDigestText.morning(listOf(item("b","30톤 반입 확인",tentative=true)),today)
         assertEquals("30톤 반입 확인",one.title);assertEquals("어제 요청, 확인 필요",one.text)
@@ -128,7 +129,10 @@ class CallDigestTest:ProtectedTextHostTestBase() {
         assertEquals(listOf(long,"30톤 반입 확인"),bold(m.big()))
         assertEquals("$long, 가나건설, 어제\u00A0요청",m.big().lines().first())
         val short=CallDigestText.morning(List(9) { item("i$it","일 $it",ms=at-it) },today)
-        assertEquals("어제 요청",short.big().lines().first());assertEquals((1..5).map { "일 $it" },bold(short.big()));assertTrue(short.lines.last().startsWith("외 "))
+        assertEquals("어제\u00A0요청",short.big().lines().first());assertEquals((1..5).map { "일 $it" },bold(short.big()));assertTrue(short.lines.last().startsWith("외 "))
+        // On a KakaoTalk day another line stands first: the item is said whole again, and what is bold does not slip a line.
+        val sent=CallDigestKakao.withSentLine(short).big()
+        assertEquals(listOf(CallDigestKakao.SENT_LINE,"일 0, 어제\u00A0요청"),sent.lines().take(2));assertEquals((0..5).map { "일 $it" },bold(sent))
         val updated=CallDigestText.withUpdate(short,true);assertEquals(CallDigestText.UPDATE_LINE,updated.big().lines().last());assertEquals((1..5).map { "일 $it" },bold(updated.big()))
     }
 

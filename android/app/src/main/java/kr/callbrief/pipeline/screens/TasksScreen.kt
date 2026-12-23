@@ -40,7 +40,8 @@ internal object CheckRows {
         val named=!company.isNullOrBlank()
         if(item.tentative || state.isNotEmpty() || named || person!=null || asked.isNotEmpty()) {
             val link=person!=null && openWho!=null
-            val meta=CallUi.FlowRow(a).apply { tag="task_meta" }
+            val spare=if(link) CallUi.touchSpare(a) else 0
+            val meta=CallUi.FlowRow(a,reach=spare).apply { tag="task_meta" }
             if(item.tentative) meta.addView(CallUi.unsurePiece(a,state.isNotEmpty() || named || person!=null || asked.isNotEmpty()))
             if(state.isNotEmpty()) meta.addView(CallUi.piece(a,if(named || person!=null || asked.isNotEmpty()) "$state," else state,"task_state",CallUi.INK,CallUi.Weight.SEMIBOLD))
             if(company!=null && named) meta.addView(CallUi.piece(a,if(person==null && asked.isNotEmpty()) "$company," else company,"task_company"))
@@ -51,7 +52,6 @@ internal object CheckRows {
                     contentDescription=if(personId!=null) "$person 보기" else "$person 통화 보기";CallUi.onTap(this,action=openWho) }
             })
             if(asked.isNotEmpty()) meta.addView(CallUi.piece(a,asked,"task_who"))
-            val spare=if(link) CallUi.touchSpare(a) else 0
             outer.addView(meta,LinearLayout.LayoutParams(-1,-2).apply { topMargin=CallUi.dp(a,3)-spare;bottomMargin=-spare })
         }
         // 3. The AI's note.

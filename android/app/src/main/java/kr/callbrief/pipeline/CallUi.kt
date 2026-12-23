@@ -349,13 +349,15 @@ internal object CallUi {
     }
     /** v7.0: words that follow each other like one line and break only between the pieces ("확인 필요," "한빛철강" "김민수 님,"
      * "어제 요청"), so a name or a day is never split while it fits a line; each piece keeps its own colour and press. */
-    class FlowRow(a:Context,gapDp:Int=4):android.view.ViewGroup(a) {
+    class FlowRow(a:Context,gapDp:Int=4,private val reach:Int=0):android.view.ViewGroup(a) {
         private val gap=dp(a,gapDp)
         private fun shown()=(0 until childCount).map(::getChildAt).filter { it.visibility!=View.GONE }
         /** A piece's height without the room a link adds for the finger: lines follow each other by their words. */
         private fun words(v:View)=(v as? TextView)?.layout?.let { it.height+v.compoundPaddingTop+v.compoundPaddingBottom } ?: v.measuredHeight
-        /** How far the tallest link reaches over its words: kept free above the first line and under the last ([touchSpare]). */
-        private fun over()=shown().maxOfOrNull { (it.measuredHeight-words(it)).coerceAtLeast(0)/2 } ?: 0
+        /** How far the tallest link reaches over its words: kept free above the first line and under the last, and never
+         * less than [reach], what the row around it takes back from its margins ([touchSpare]): a name so long that it wraps is
+         * taller than its touch, and the line would slide over the title. */
+        private fun over()=maxOf(reach,shown().maxOfOrNull { (it.measuredHeight-words(it)).coerceAtLeast(0)/2 } ?: 0)
         /** The pieces of each line at a width of [w]. */
         private fun lines(w:Int):List<List<View>> {
             val out=ArrayList<ArrayList<View>>();var x=0
@@ -382,10 +384,10 @@ internal object CallUi {
         }
     }
     /** The height of a link's touch in a META line. */
-    const val LINK_DP=40
+    const val LINK_DP=44
     /** What [LINK_DP] leaves over a link's own words, above and below (less with large letters). A row takes it back from its margins,
      * so its META line sits as close to the title with a link as without one. */
-    fun touchSpare(a:Context)=(dp(a,LINK_DP)-piece(a,"가","").apply { measure(0,0) }.measuredHeight).coerceAtLeast(0)/2
+    fun touchSpare(a:Context,words:TextView=piece(a,"가",""))=(dp(a,LINK_DP)-words.apply { measure(0,0) }.measuredHeight).coerceAtLeast(0)/2
     /** v7.0: one piece of a row's META line (16sp, no padding). */
     fun piece(a:Context,value:String,tag:String,color:Int=SUBTLE,weight:Weight=Weight.REGULAR)=meta(a,value,color).apply { this.tag=tag;typeface=font(a,weight);setPadding(0,0,0,0) }
     /** "확인 필요" as the first piece of a META line, in amber ([more]: other words follow). */
@@ -645,17 +647,19 @@ internal object CallUi {
      * [plain] (v7.0, home): no badge (its letter only repeats the name beside it), for a [flatList]. */
     fun memoRow(a:Context,time:String,who:String,memo:String,quiet:Boolean=false,company:Boolean=false,avatarName:String?=null,plain:Boolean=false,onOpen:()->Unit)=LinearLayout(a).apply {
         orientation=LinearLayout.HORIZONTAL;isClickable=true;isFocusable=true;background=if(plain) ripple(a,null,12) else rowRipple()
+        // v7.0: without a badge the name is the only way to the person, so it takes a finger ([LINK_DP]) in the room around it.
+        val spare=if(plain) touchSpare(a,text(a,"가",BODY,true).apply { setPadding(0,0,0,0) }) else 0
         val side=dp(a,if(plain) 12 else 16);val ends=dp(a,if(plain) 12 else 14)
-        gravity=Gravity.TOP;setPadding(side,ends,side,ends);minimumHeight=dp(a,if(plain) 64 else 72);contentDescription="$time $who, $memo. 눌러서 자세히 보기"
+        gravity=Gravity.TOP;setPadding(side,(ends-spare).coerceAtLeast(0),side,ends);minimumHeight=dp(a,if(plain) 64 else 72);contentDescription="$time $who, $memo. 눌러서 자세히 보기"
         if(!plain) addView(avatar(a,avatarName ?: who.removePrefix("(주)").trim().split(' ').first(),44,company))
         val words=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
         // The time sits on the right of the name while the name fits on one line next to it; otherwise the name keeps the
         // whole line (a phone number or "업체 사람" is never broken) and the time goes under it as an aside.
         val head=FitRow(a,flex=0,minFraction=1f,gapDp=10).apply { tag="memo_head" }
-        head.addView(text(a,who,BODY,true).apply { tag="memo_who";setPadding(0,0,0,0) },LinearLayout.LayoutParams(-2,-2))
+        head.addView(text(a,who,BODY,true).apply { tag="memo_who";setPadding(0,0,0,0);if(plain) { minHeight=dp(a,LINK_DP);gravity=Gravity.CENTER_VERTICAL } },LinearLayout.LayoutParams(-2,-2))
         if(time.isNotEmpty()) head.addView(meta(a,time,SUBTLE).apply { tag="memo_time";maxLines=1;setPadding(0,0,0,0) },LinearLayout.LayoutParams(-2,-2))
         words.addView(head)
-        words.addView(text(a,memo,if(plain) ASIDE else BODY,color=when { quiet -> MUTED;plain -> INK;else -> SUBTLE }).apply { setPadding(0,dp(a,2),0,0) })
+        words.addView(text(a,memo,if(plain) ASIDE else BODY,color=when { quiet -> MUTED;plain -> INK;else -> SUBTLE }).apply { setPadding(0,dp(a,2),0,0) },LinearLayout.LayoutParams(-1,-2).apply { topMargin=-spare })
         addView(words,LinearLayout.LayoutParams(0,-2,1f))
         onTap(this,action=onOpen)
     }

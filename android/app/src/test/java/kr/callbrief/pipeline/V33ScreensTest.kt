@@ -167,7 +167,7 @@ class V33ScreensTest:ProtectedTextHostTestBase() {
         val items=List(9) { CallTodoItem("i$it","일 $it","","open",1,null,t-it,null,false) }
         val m=CallDigestText.morning(items,LocalDate.of(2026,11,6),listOf(Issue("철근 단가","회신 대기",emptyList())))
         assertEquals("일 0",m.title);assertTrue(m.text,m.text.startsWith("일 1, "))
-        assertTrue("the title says it already: ${m.lines.first()}",m.lines.first().endsWith("요청") && !m.lines.first().contains("일 0"))
+        assertTrue(m.lines.first(),m.lines.first().startsWith("일 0, "))
         assertEquals("진행 중, 철근 단가: 회신 대기",m.lines.last());assertTrue(m.lines.size<=CallDigestText.MAX_LINES)
         assertTrue(m.lines.any { it.startsWith("외 ") })
     }

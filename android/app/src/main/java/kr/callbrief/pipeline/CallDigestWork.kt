@@ -28,8 +28,13 @@ import java.util.concurrent.TimeUnit
 internal object CallDigestText {
     /** [names] (v7.0): the check item's own words at the head of each of [lines], set in bold by [big]; null or missing: none. */
     data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val names:List<String?> =emptyList()) {
-        /** The open notice's text: [lines], or [text] without any. */
-        fun big():CharSequence = if(lines.isEmpty()) text else CallUi.noticeLines(lines,names)
+        /** The open notice's text: [lines], or [text] without any. The first line leaves out what the title already says, but only
+         * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole. */
+        fun big():CharSequence {
+            val asked=lines.firstOrNull()?.takeIf { title.length<=TITLE_ROOM && it.startsWith("$title, ") }?.removePrefix("$title, ")
+            return when { lines.isEmpty() -> text;asked==null -> CallUi.noticeLines(lines,names)
+                else -> CallUi.noticeLines(listOf(asked)+lines.drop(1),listOf<String?>(null)+names.drop(1)) }
+        }
     }
     const val MAX_LINES=7
     private fun more(lines:List<String>)=if(lines.size>MAX_LINES) lines.take(MAX_LINES-1)+"외 ${lines.size-MAX_LINES+1}개" else lines
@@ -68,8 +73,8 @@ internal object CallDigestText {
         return items.sortedWith(compareBy<CallTodoItem>(::rank).thenByDescending { it.createdMs })
     }
     private const val CONFIRM="needs_confirmation"
-    /** v7.0: a title of at most this many letters is taken to fit the one line a phone gives it. */
-    const val TITLE_ROOM=18
+    /** v7.0: a title of at most this many letters is taken to fit the one line a phone gives it, with large letters too. */
+    const val TITLE_ROOM=14
     /** The title of a morning with nothing to do ([morning]). */
     const val NOTHING_TITLE="오늘 새로 챙길 일은 없어요"
     /** Its body when only items that look finished are left: told, not listed and not asked about. */
@@ -77,8 +82,7 @@ internal object CallDigestText {
     /** Every open check item in [ranked] order, with when it was asked for. No deadlines, no "지남" (user rule;
      * round 2: before, items without a date never reached this report). An item that may hold a misheard number ends in ", 확인 필요".
      * v6.7: the title is the first thing to do itself (never one that looks finished; none: [NOTHING_TITLE]), the body the next one.
-     * v7.0: an item reads "할 일, 업체, 어제 요청", what to do first. The first line leaves out what the title already says, but only
-     * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole. */
+     * v7.0: an item reads "할 일, 업체, 어제 요청", what to do first. */
     fun morning(items:List<CallTodoItem>,today:LocalDate,issues:List<Issue> =emptyList()):Message {
         val issueLines=issues.take(ISSUE_LINES).map { "진행 중, ${it.title}"+(if(it.status.isBlank()) "" else ": ${it.status}") }
         val order=ranked(items,today)
@@ -90,9 +94,7 @@ internal object CallDigestText {
         fun body(items:List<String>)=(if(issueLines.isEmpty()) more(items) else moreIn(items,MAX_LINES-issueLines.size))+issueLines
         if(order.isEmpty()) return Message(NOTHING_TITLE,"체크할 일이 없어요",issueLines)
         val first=order.first().takeIf { it.status!=CONFIRM } ?: return Message(NOTHING_TITLE,ONLY_FINISHED,listOf(ONLY_FINISHED)+issueLines)
-        val rest=asked(first).takeIf { it.isNotEmpty() && name(first).length<=TITLE_ROOM }
-        val lines=body(if(rest==null) itemLines else listOf(rest)+itemLines.drop(1))
-        return Message(name(first),itemLines.getOrNull(1) ?: asked(first).ifEmpty { itemLines[0] },lines,order.mapIndexed { i,t -> if(i==0 && rest!=null) null else t.title })
+        return Message(name(first),itemLines.getOrNull(1) ?: asked(first).ifEmpty { itemLines[0] },body(itemLines),order.map { it.title })
     }
     /** v6.7: the title of the notice a locked screen shows: the morning report's own title is an item's words now. */
     fun publicTitle(kind:String,m:Message):String=if(kind==CallDigestSchedule.MORNING && m.title!=NOTHING_TITLE) "오늘 챙길 일이 있어요" else m.title
@@ -361,7 +363,7 @@ internal object CallDigestKakao {
     /** A morning notice that must be heard even on a KakaoTalk day: a new version waits, or calls were summed up late. */
     fun needsSound(m:CallDigestText.Message)=m.lines.any { it==CallDigestText.UPDATE_LINE || it.startsWith("늦게 정리된 통화") }
     /** [m] with [SENT_LINE] first (the body's text and the first of its lines). */
-    fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines)
+    fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines,names=listOf<String?>(null)+m.names)
     /** Posts the morning notice [m]; [waitForSend] (the scheduled run, off the main thread) first waits up to [WAIT_MS] for a
      * send in progress. When [covered] it goes with [SENT_LINE] first, quietly unless [needsSound]. True when it was posted. */
     fun postMorning(context:Context,m:CallDigestText.Message,waitForSend:Boolean=false):Boolean {

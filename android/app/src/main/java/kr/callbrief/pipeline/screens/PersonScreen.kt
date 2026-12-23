@@ -21,7 +21,8 @@ internal object PersonLinks {
         if(personId==null) return row
         val group=row as? LinearLayout ?: return row
         val spoken="${name?.takeIf { it.isNotBlank() } ?: "이 사람"} 님 보기"
-        val badge=group.getChildAt(0)
+        // v7.0: a row on the page itself (home's call memos) has no badge; its only child is all its words, which open the call.
+        val badge=group.getChildAt(0).takeIf { group.childCount>1 }
         val who=group.findViewWithTag<TextView>("memo_who")
         listOfNotNull(badge,who).forEach { v ->
             v.isClickable=true;v.isFocusable=true;v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_YES

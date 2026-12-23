@@ -60,6 +60,27 @@ class V70LookTest:ProtectedTextHostTestBase() {
         }
     }
 
+    /** A name longer than the line wraps: its touch is no taller than its words then, and the line still stays under the title. */
+    @Test fun aNameThatWrapsStaysUnderTheTitle() {
+        val a=activity(320,1.3f)
+        val item=OpenItem("t1","견적서 보내기","","open",1,"","가나종합건설산업 현장관리팀 박하늘 과장 대리인 정다온",createdMs=System.currentTimeMillis(),recordId="r1")
+        val row=CheckRows.row(Robolectric.buildActivity(MainActivity::class.java).get(),item,onDone={},personId="p1");lay(row,CallUi.dp(a,280))
+        val meta=views(row).single { it.tag=="task_meta" } as ViewGroup;val name=views(row).single { it.tag=="task_who_person" } as TextView
+        assertTrue(name.layout.lineCount>1)
+        assertTrue(meta.top+name.top>=views(row).single { it.tag=="task_title" }.bottom)
+    }
+
+    /** Home's call memo without a badge: the name takes a finger, and the words still follow each other closely. */
+    @Test fun aMemosNameTakesAFingerWithoutMoreRoom() {
+        for(scale in listOf(1f,1.3f)) {
+            val a=activity(384,scale);val row=CallUi.memoRow(a,"오후 2:10","박하늘 과장","금요일로 옮기기로 했어요.",plain=true) {};lay(row,CallUi.dp(a,344))
+            val who=views(row).single { it.tag=="memo_who" } as TextView;assertTrue(who.height>=CallUi.dp(a,44))
+            val memo=views(row).filterIsInstance<TextView>().last();val head=views(row).single { it.tag=="memo_head" }
+            val wordsBottom=head.top+who.top+(who.height+who.layout.height)/2
+            assertTrue("x$scale: ${memo.top} after $wordsBottom",memo.top>=wordsBottom-1 && memo.top<=wordsBottom+CallUi.dp(a,4))
+        }
+    }
+
     @Test fun aSectionsLinkEndsAtTheEdgeOfThePage() {
         val a=activity(384,1f);val s=CallUi.section(a,"오늘 통화 메모","전체 보기 ›") {};lay(s,CallUi.dp(a,344))
         val link=views(s).filterIsInstance<TextView>().single { it.text.toString()=="전체 보기 ›" }

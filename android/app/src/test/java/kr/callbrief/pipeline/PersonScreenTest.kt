@@ -180,11 +180,17 @@ class PersonScreenTest:ProtectedTextHostTestBase() {
         val r=call(1,at=now-60_000L)
         apply(r,analysis("김민수","탄탄이엔씨","대표",tasks=listOf(create("철근 단가 견적서 보내기"))))
         val id=personNamed("김민수")
-        // Home: the memo's badge.
+        // Home: the memo's name (v7.0: no badge); its sentence and the rest of the row open the call.
         val home=launchMain(Screen.HOME)
         settle { tagged<View>(home,"home_memo_${r.recordId}")!=null }
-        tagged<View>(home,"home_memo_${r.recordId}")!!.findViewWithTag<View>("memo_person").performClick()
+        tagged<View>(home,"home_memo_${r.recordId}")!!.findViewWithTag<View>("memo_who").performClick()
         onPerson(home,"김민수");assertEquals(Screen.HOME,home.personFrom)
+        home.back();settle { home.screen==Screen.HOME && tagged<View>(home,"home_memo_${r.recordId}")!=null }
+        val memo=tagged<View>(home,"home_memo_${r.recordId}")!!
+        assertEquals("only the name leads to the person",listOf("memo_who"),views(memo).filter { it!==memo && it.isClickable }.map { it.tag })
+        memo.performClick();settle { home.screen==Screen.CALLS && home.calls.detail==r.recordId }
+        home.switchTo(Screen.HOME);settle { home.screen==Screen.HOME && tagged<View>(home,"home_memo_${r.recordId}")!=null }
+        tagged<View>(home,"home_memo_${r.recordId}")!!.findViewWithTag<View>("memo_who").performClick();onPerson(home,"김민수")
         // Home: the check row's "김민수 님" (the first-look list holds today's items).
         home.back();settle { home.screen==Screen.HOME && tagged<View>(home,"task_who_person")!=null }
         tagged<View>(home,"task_who_person")!!.performClick()
