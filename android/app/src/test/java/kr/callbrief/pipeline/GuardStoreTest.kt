@@ -140,7 +140,7 @@ class GuardStoreTest:ProtectedTextHostTestBase() {
         val today=LocalDate.of(2026,11,5)
         val m=CallDigestText.morning(listOf(CallTodoItem("i1","30층 타설 확인","","open",1,"탄탄이엔씨",started,null,true),
             CallTodoItem("i2","견적서 받기","","open",1,null,started+1,null,false)),today)
-        assertTrue(m.lines[0],m.lines[0].startsWith(CallDigestText.NOW_PREFIX+"[탄탄이엔씨] 30층 타설 확인") && m.lines[0].endsWith(", 확인 필요"))
+        assertTrue(m.lines[0],m.lines[0].startsWith("[탄탄이엔씨] 30층 타설 확인") && m.lines[0].endsWith(", 확인 필요"))
         assertFalse(m.lines[1],m.lines[1].contains("확인 필요"))
     }
 }

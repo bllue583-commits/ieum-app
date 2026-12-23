@@ -201,12 +201,14 @@ internal object OpenUpdate {
         CallUpdate.noteSetting(app,PipelineSettingsKeys.UPDATE_AUTO_BACK,if(opened) "front" else "notice")
     }
     private fun notifyDone(c:Context) {
-        if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) { NotifLedger.off(c,NotifLedger.UPDATE);return }
         val m=c.getSystemService(NotificationManager::class.java) ?: return
         m.createNotificationChannel(NotificationChannel(CHANNEL,"이음 업데이트",NotificationManager.IMPORTANCE_DEFAULT))
-        val pi=PendingIntent.getActivity(c,3,Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        val slot=NotifLedger.slot(DONE_TAG,DONE_ID)
+        val pi=PendingIntent.getActivity(c,3,Intent(c,MainActivity::class.java).putExtra(NotifLedger.EXTRA_SLOT,slot).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        m.notify(DONE_TAG,DONE_ID,Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum)
+        NotifLedger.posting(c,NotifLedger.UPDATE,slot,CHANNEL,NotificationManager.IMPORTANCE_DEFAULT)
+        m.notify(DONE_TAG,DONE_ID,NotifLedger.watch(c,Notification.Builder(c,CHANNEL),slot).setSmallIcon(R.drawable.ic_stat_ieum)
             .setContentTitle(DONE_TITLE).setContentText(DONE_TEXT).setContentIntent(pi).setAutoCancel(true).setLocalOnly(true).build())
     }
     /** The app is open: the "업데이트했어요" notification has done its job. */

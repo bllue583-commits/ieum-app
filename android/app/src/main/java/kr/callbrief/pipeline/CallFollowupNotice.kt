@@ -323,6 +323,8 @@ internal object CallFollowupNotice {
                 save(context) { list -> list.map { if(it.id==e.id) next else it } }
                 repost(context,next)
             } else e?.let { repost(context,it) }
+            // v6.7: a memo typed on the notice is a use of it; after the repost, which is then the same notice, not one more.
+            if(item!=null) NotifLedger.tapped(context,NotifLedger.slot(TAG,id))
             item!=null
         } catch(t:Throwable) {
             Log.w(LOG,"memo not kept: ${t.javaClass.simpleName}")
@@ -376,13 +378,13 @@ internal object CallFollowupNotice {
     private fun post(context:Context,e:Entry,record:CallRecord?):Boolean {
         // v3.9 r20-1: a state without its own notice takes away the one shown before (a phone updated with notices up).
         if(!shown(e.state)) { cancel(context,e.id);return false }
-        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
+        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { NotifLedger.off(context,NotifLedger.FOLLOWUP);return false }
         val manager=context.getSystemService(NotificationManager::class.java) ?: return false
         manager.createNotificationChannel(NotificationChannel(CHANNEL,CHANNEL_NAME,NotificationManager.IMPORTANCE_LOW).apply {
             setSound(null,null);enableVibration(false);lockscreenVisibility=Notification.VISIBILITY_PRIVATE })
         val w=words(e,record)
         // Done: the call's page; before that the day's calls.
-        val open=MainActivity.intent(context,Screen.CALLS,dayMs=e.startedMs,callId=e.record.takeIf { e.state==DONE })
+        val open=MainActivity.intent(context,Screen.CALLS,dayMs=e.startedMs,callId=e.record.takeIf { e.state==DONE }).putExtra(NotifLedger.EXTRA_SLOT,NotifLedger.slot(TAG,e.id))
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val content=PendingIntent.getActivity(context,e.id,open,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val memo=Intent(context,NotificationActionReceiver::class.java).setAction(NotificationActions.ACTION_MEMO).setPackage(context.packageName)
@@ -400,8 +402,10 @@ internal object CallFollowupNotice {
             // Lock screen: no name, no summary; only what state the call is in (v3.4, 4.2-4 다).
             .setPublicVersion(Notification.Builder(context,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(publicTitle(e.state)).build())
             .setGroup(GROUP)
-            .addAction(action).build()
-        manager.notify(TAG,e.id,n)
+            .addAction(action)
+        NotifLedger.watch(context,n,NotifLedger.slot(TAG,e.id))
+        NotifLedger.posting(context,NotifLedger.FOLLOWUP,NotifLedger.slot(TAG,e.id),CHANNEL,NotificationManager.IMPORTANCE_LOW)
+        manager.notify(TAG,e.id,n.build())
         summary(context,manager)
         return true
     }

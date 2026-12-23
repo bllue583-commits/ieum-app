@@ -173,7 +173,7 @@ class R15ThreeTest:ProtectedTextHostTestBase() {
         assertTrue(CallDigestKakao.postMorning(app,message,waitForSend=true))
         assertEquals(CallDigestKakao.SENT_LINE,morning().single().extras.getString(Notification.EXTRA_TEXT));assertEquals(2,polls)
     }
-    @Test fun theMorningOrderPutsChecksAndRecentRequestsFirst() {
+    @Test fun theMorningOrderPutsDoubtfulNumbersAndRecentRequestsFirstAndFinishedOnesLast() {
         val today=LocalDate.of(2026,11,7)
         fun ms(d:LocalDate)=d.atTime(10,0).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
         val items=listOf(CallTodoItem("old","오래된 일","","open",1,null,ms(today.minusDays(9))),
@@ -182,11 +182,10 @@ class R15ThreeTest:ProtectedTextHostTestBase() {
             CallTodoItem("now","오늘 요청","","open",1,null,ms(today)),
             CallTodoItem("chk","확인할 일","","needs_confirmation",1,null,ms(today.minusDays(5))),
             CallTodoItem("unsure","숫자 확인","","open",1,null,ms(today.minusDays(6)),null,true))
-        assertEquals(listOf("chk","unsure","now","yes","mid","old"),CallDigestText.ranked(items,today).map { it.id })
+        assertEquals(listOf("unsure","now","yes","mid","old","chk"),CallDigestText.ranked(items,today).map { it.id })
         val m=CallDigestText.morning(items,today)
-        assertEquals("chk",m.doneId)
-        assertTrue(m.lines.first(),m.lines.first().startsWith(CallDigestText.NOW_PREFIX+"확인할 일"))
-        assertTrue(m.lines[3],m.lines[3].startsWith("[△△철강] 어제 요청"))
+        assertEquals("숫자 확인",m.title)
+        assertTrue(m.lines[2],m.lines[2].startsWith("[△△철강] 어제 요청"));assertTrue(m.lines.last(),m.lines.last().startsWith("확인할 일, "))
     }
 
     // ---- 3. the 알림 light and the evening self-check ----

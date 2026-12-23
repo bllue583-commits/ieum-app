@@ -7,7 +7,7 @@ import java.time.LocalDate
 /**
  * v4.4 r25-2: the morning tidy's board (tidy/briefing.md) as the report carries it since tidy.md v12 (r25-1): 전화할 곳
  * (`calls`), 답을 기다리는 중 (`waiting`), 이번 주 일정 (`week`), 진행 중인 일 (`inProgress`, with status and days), 확인 필요
- * (`check`), 끝났는지 확인할 일 (`doneCheck`) and 어제와 달라진 것 (`changed`). Every key is optional: a v11 report (or none)
+ * (`check`) and 어제와 달라진 것 (`changed`). Every key is optional: a v11 report (or none)
  * gives empty sections and the phone works as before. A key of the wrong shape drops that section only; a row without its
  * words drops that row only. Every word is masked and cut like the rest of the report ([KakaoReport.clean]).
  * Read by the web view ([KakaoReport.webData]), the list bubble's header ([KakaoReport.list]) and home ([HomeBoard]).
@@ -20,7 +20,6 @@ internal object MorningBoard {
     const val WEEK_ITEMS=6
     const val IN_PROGRESS_MAX=20
     const val CHECK_MAX=3
-    const val DONE_CHECK_MAX=10
     const val CHANGED_MAX=6
     /** A wait longer than this many days is shown stronger (the web view and home). */
     const val LONG_WAIT_DAYS=7
@@ -34,12 +33,12 @@ internal object MorningBoard {
     data class Issue(val what:String,val status:String="",val days:Int?=null,val unsure:Boolean=false)
     data class Line(val what:String,val who:String)
     data class Board(val calls:List<Person> =emptyList(),val waiting:List<Person> =emptyList(),val week:List<Day> =emptyList(),
-                     val inProgress:List<Issue> =emptyList(),val check:List<Line> =emptyList(),val doneCheck:List<Line> =emptyList(),
+                     val inProgress:List<Issue> =emptyList(),val check:List<Line> =emptyList(),
                      val changed:List<String> =emptyList(),
                      /** v4.5 r26-2: the forecast sent with the report ([Weather.attach]) or, on home, the one kept on the phone. */
                      val weather:Weather.Cast?=null) {
         val isEmpty:Boolean get()=calls.isEmpty() && waiting.isEmpty() && week.isEmpty() && inProgress.isEmpty() && check.isEmpty() &&
-            doneCheck.isEmpty() && changed.isEmpty()
+            changed.isEmpty()
     }
 
     private fun clean(s:String?)=KakaoReport.clean(s)
@@ -83,7 +82,7 @@ internal object MorningBoard {
             val what=text(c,"what").ifEmpty { return@mapNotNull null };Line(what,text(c,"who")) }.take(max)
         val changed=(o.opt("changed") as? JSONArray)?.let { a -> (0 until a.length()).mapNotNull { (a.opt(it) as? String)?.let(::clean)?.takeIf { s -> s.isNotEmpty() } } }
             ?.take(CHANGED_MAX) ?: emptyList()
-        return Board(calls,waiting,week,inProgress,lines("check",CHECK_MAX),lines("doneCheck",DONE_CHECK_MAX),changed,Weather.fromJson(o.opt("weather")))
+        return Board(calls,waiting,week,inProgress,lines("check",CHECK_MAX),changed,Weather.fromJson(o.opt("weather")))
     }
 
     /** "오늘", "내일" or "" for [date] seen from [day]. */
@@ -109,7 +108,6 @@ internal object MorningBoard {
                     Weather.kinds(d.items,w,next).takeIf { it.isNotEmpty() }?.let { put(WEB_KINDS,JSONArray(it)) }
                 }) } })
         if(wx!=null && b.week.any { wx.day(it.date)!=null }) out.put(WEB_LABEL,clean(wx.site.label))
-        if(b.doneCheck.isNotEmpty()) out.put("doneCheck",JSONArray().apply { b.doneCheck.forEach { put(JSONObject().put("what",it.what).put("who",it.who)) } })
         if(b.changed.isNotEmpty()) out.put("changed",JSONArray(b.changed))
     }
     /** v4.5 r26-2: the web view's weather keys (short: every character rides in the address). */

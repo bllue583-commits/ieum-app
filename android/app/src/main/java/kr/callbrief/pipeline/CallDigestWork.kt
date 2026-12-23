@@ -26,8 +26,7 @@ import java.util.concurrent.TimeUnit
 /** Notification text composed locally. The expanded notification lists the to-dos (morning) or the
  * calls with their one-line summaries (evening), so the report can be read without opening the app. */
 internal object CallDigestText {
-    /** [doneId]/[doneRevision]: the check item the body names, finished by the morning report's [다 됐어요] button (r8-6). */
-    data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val doneId:String?=null,val doneRevision:Long=0)
+    data class Message(val title:String,val text:String,val lines:List<String> =emptyList())
     const val MAX_LINES=7
     private fun more(lines:List<String>)=if(lines.size>MAX_LINES) lines.take(MAX_LINES-1)+"외 ${lines.size-MAX_LINES+1}개" else lines
     /** The body's first line is the latest call, one line ("오후 2:10 △△철강 김민수, 단가를 다시 받기로 했어요"), then the waiting count; the expanded
@@ -53,42 +52,40 @@ internal object CallDigestText {
     const val NO_RECORDING_WORDS="녹음이 없어 정리한 통화가 없어요"
     /** Up to [ISSUE_LINES] "진행 중인 일" lead the morning lines (design: 새벽 정리). */
     const val ISSUE_LINES=3
-    /** v3.5 r15-3 (DESIGN_V5 2.3-2, review C-12: the first line was the oldest item): the morning report's order, the same as
-     * the KakaoTalk report's "오늘 챙길 일" (tidy.md 9-1): the items to check (needs_confirmation, or a number that may be
-     * misheard) first, then the ones asked for today or yesterday, then the rest; within each, the latest request first. */
+    /** v3.5 r15-3 (DESIGN_V5 2.3-2, review C-12): the morning report's order, the same as the KakaoTalk report's "오늘 챙길 일"
+     * (tidy.md 9-1): a number that may be misheard first, then the ones asked for today or yesterday, then the rest; v6.7: an
+     * item that looks finished (needs_confirmation) comes last, never as something to do. Within each, the latest request first. */
     fun ranked(items:List<CallTodoItem>,today:LocalDate):List<CallTodoItem> {
         fun rank(i:CallTodoItem)=when {
-            i.status=="needs_confirmation" || i.tentative -> 0
+            i.status==CONFIRM -> 3
+            i.tentative -> 0
             i.createdMs>0 && !CallRecordStore.kstDay(i.createdMs).isBefore(today.minusDays(1)) -> 1
             else -> 2 }
         return items.sortedWith(compareBy<CallTodoItem>(::rank).thenByDescending { it.createdMs })
     }
+    private const val CONFIRM="needs_confirmation"
+    /** The title of a morning with nothing to do ([morning]). */
+    const val NOTHING_TITLE="오늘 새로 챙길 일은 없어요"
+    /** Its body when only items that look finished are left: told, not listed and not asked about. */
+    const val ONLY_FINISHED="끝난 것으로 보이는 일만 남아 있어요"
     /** Every open check item in [ranked] order, with when it was asked for. No deadlines, no "지남" (user rule;
-     * round 2: before, items without a date never reached this report). An item that may hold a misheard number ends in ", 확인 필요". */
+     * round 2: before, items without a date never reached this report). An item that may hold a misheard number ends in ", 확인 필요".
+     * v6.7: the title is the first thing to do itself (never one that looks finished; none: [NOTHING_TITLE]), the body the next one. */
     fun morning(items:List<CallTodoItem>,today:LocalDate,issues:List<Issue> =emptyList()):Message {
         val issueLines=issues.take(ISSUE_LINES).map { "진행 중, ${it.title}"+(if(it.status.isBlank()) "" else ": ${it.status}") }
         val order=ranked(items,today)
-        val itemLines=order.map { "${it.company?.let { c -> "[$c] " } ?: ""}${it.title}"+CallUi.requested(it.createdMs).let { r -> if(r.isEmpty()) "" else ", $r" }+
-                (if(it.status=="needs_confirmation") ", 끝났는지 확인" else "")+
-                // v3.3 (DESIGN_V4 3.1-2): a number or date that may have been misheard, said in words (a notification has no badge).
-                (if(it.tentative) ", ${CallUi.UNSURE}" else "") }
-        // v3.3 (DESIGN_V4 3.3-4): the line the [다 됐어요] button finishes leads, marked "지금 할 일:"; the issues under way follow
-        // the check items (they always fit: the items give way to them).
-        val marked=itemLines.mapIndexed { i,l -> if(i==0) NOW_PREFIX+l else l }
-        val lines=(if(issueLines.isEmpty()) more(marked) else moreIn(marked,MAX_LINES-issueLines.size))+issueLines
-        val first=order.firstOrNull()
-        return Message("체크할 일 ${items.size}개",if(items.isEmpty()) "체크할 일이 없어요" else marked.first(),lines,
-            first?.id,first?.revision ?: 0)
+        fun name(i:CallTodoItem)="${i.company?.let { c -> "[$c] " } ?: ""}${i.title}"
+        // v3.3 (DESIGN_V4 3.1-2): a number or date that may have been misheard, said in words (a notification has no badge).
+        val itemLines=order.map { name(it)+CallUi.requested(it.createdMs).let { r -> if(r.isEmpty()) "" else ", $r" }+(if(it.tentative) ", ${CallUi.UNSURE}" else "") }
+        // v3.3 (DESIGN_V4 3.3-4): the issues under way follow the check items (they always fit: the items give way to them).
+        val lines=(if(issueLines.isEmpty()) more(itemLines) else moreIn(itemLines,MAX_LINES-issueLines.size))+issueLines
+        val first=order.firstOrNull()?.takeIf { it.status!=CONFIRM } ?: return (if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED).let { Message(NOTHING_TITLE,it,if(items.isEmpty()) issueLines else listOf(it)+issueLines) }
+        return Message(name(first),itemLines.getOrNull(1) ?: listOfNotNull(CallUi.requested(first.createdMs).ifEmpty { null },CallUi.UNSURE.takeIf { first.tentative }).joinToString(", ").ifEmpty { itemLines[0] },lines)
     }
-    /** The words in front of the morning report's first check item, the one its [다 됐어요] button finishes. */
-    const val NOW_PREFIX="지금 할 일: "
+    /** v6.7: the title of the notice a locked screen shows: the morning report's own title is an item's words now. */
+    fun publicTitle(kind:String,m:Message):String=if(kind==CallDigestSchedule.MORNING && m.title!=NOTHING_TITLE) "오늘 챙길 일이 있어요" else m.title
     private fun moreIn(lines:List<String>,room:Int):List<String> { val keep=(room-1).coerceAtLeast(1)
         return if(lines.size>room.coerceAtLeast(1)) lines.take(keep)+"외 ${lines.size-keep}개" else lines }
-    /** The morning report once its last item was finished from the notification: no button any more. */
-    fun allDone(issues:List<Issue> =emptyList()):Message {
-        val lines=issues.take(ISSUE_LINES).map { "진행 중, ${it.title}"+(if(it.status.isBlank()) "" else ": ${it.status}") }
-        return Message("체크할 일을 다 끝냈어요","남은 체크할 일이 없어요",lines)
-    }
     fun evening(store:CallRecordStore,day:LocalDate):Message {
         val calls=store.day(day)
         // v3.5 r15-0: the same count as home, by recording; the call log only says whether there were calls at all.
@@ -375,38 +372,39 @@ internal object CallDigestNotifier {
     /** r15-4 (H2): the group of a [quiet] report (it never gets a summary, so it never alerts). */
     const val QUIET_GROUP="ieum.calls.quiet"
     fun tag(kind:String)="ieum.calls.$kind"
+    /** What [NotifLedger] counts a report of [kind] as. */
+    private fun ledgerKind(kind:String,quiet:Boolean):String?=when(kind) {
+        CallDigestSchedule.MORNING -> if(quiet) NotifLedger.MORNING_QUIET else NotifLedger.MORNING_LOUD
+        CallDigestSchedule.EVENING -> NotifLedger.EVENING;CallDigestWork.STATUS -> NotifLedger.STATUS;CallDigestWork.SELF_CHECK -> NotifLedger.SELF_CHECK;else -> null }
     /** [dayMs]: a moment of the day the evening report tells about (now when not given). [callId]: a notice about one call opens
-     * that call's page. [refresh]: the same report updated after its button was pressed (quiet, not counted as a new report).
+     * that call's page.
      * [quiet] (r15-4 H2): a new report without sound or vibration (the KakaoTalk morning has told it already). */
-    fun post(context:Context,kind:String,m:CallDigestText.Message,dayMs:Long?=null,callId:String?=null,refresh:Boolean=false,quiet:Boolean=false):Boolean {
-        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
+    fun post(context:Context,kind:String,m:CallDigestText.Message,dayMs:Long?=null,callId:String?=null,quiet:Boolean=false):Boolean {
+        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { ledgerKind(kind,quiet)?.let { NotifLedger.off(context,it) };return false }
         val manager=context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CallDigestWork.CHANNEL,"이음 통화 정리",NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(CallDigestWork.STATUS_CHANNEL,"이음 상태",NotificationManager.IMPORTANCE_DEFAULT))
         val channel=if(kind==CallDigestWork.STATUS||kind==CallDigestWork.SELF_CHECK) CallDigestWork.STATUS_CHANNEL else CallDigestWork.CHANNEL
+        val slot=NotifLedger.slot(tag(kind),ID)
         // One Activity (design G1): the notification names the screen, and the evening report its day, so a tap the next morning
         // still opens that day's calls. Back from there goes home, then out of the app, however the app was opened.
-        val intent=MainActivity.intent(context,screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId)
+        val intent=MainActivity.intent(context,screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId).putExtra(NotifLedger.EXTRA_SLOT,slot)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending=PendingIntent.getActivity(context,(kind+(callId ?: "")).hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder=Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum).setOnlyAlertOnce(refresh)
+        val builder=Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum)
             .setContentTitle(m.title).setContentText(m.text).setContentIntent(pending).setAutoCancel(true).setLocalOnly(true)
             // Whole lines, wrapped: an inbox style cuts each line with "…" (user rule: nothing cut off).
             .setStyle(Notification.BigTextStyle().setBigContentTitle(m.title).bigText(m.lines.joinToString("\n").ifEmpty { m.text }))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            // Lock screen shows only the counts; the list appears once unlocked.
-            .setPublicVersion(Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(m.title).setContentText("잠금을 풀면 내용이 보여요").build())
-        // The morning report finishes its first item from the notification itself (r8-6); undo is in the app.
-        if(kind==CallDigestSchedule.MORNING) m.doneId?.let { id ->
-            val done=PendingIntent.getBroadcast(context,NotificationActions.requestCode(id),NotificationActions.doneIntent(context,id,m.doneRevision),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(context,R.drawable.ic_stat_ieum),"다 됐어요",done).build())
-        }
+            // The lock screen shows only the counts, or that there is something to do; the list appears once unlocked.
+            .setPublicVersion(Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum).setContentTitle(CallDigestText.publicTitle(kind,m)).setContentText("잠금을 풀면 내용이 보여요").build())
         // Silent on every Android from 8: a lone member of a group that alerts only for its summary makes no sound and no
         // vibration (what setSilent does on 12 and up), and the channel stays the user's own.
         if(quiet) builder.setGroup(QUIET_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        NotifLedger.watch(context,builder,slot)
+        ledgerKind(kind,quiet)?.let { NotifLedger.posting(context,it,slot,channel,NotificationManager.IMPORTANCE_DEFAULT) }
         manager.notify(tag(kind),ID,builder.build())
-        if(!refresh && (kind==CallDigestSchedule.EVENING||kind==CallDigestSchedule.MORNING)) runCatching { SecureSettings(CallPipelineStartup.storage(context)).update { it.put(PipelineSettingsKeys.LAST_DIGEST_MS,System.currentTimeMillis()) } }
+        if(kind==CallDigestSchedule.EVENING||kind==CallDigestSchedule.MORNING) runCatching { SecureSettings(CallPipelineStartup.storage(context)).update { it.put(PipelineSettingsKeys.LAST_DIGEST_MS,System.currentTimeMillis()) } }
         return true
     }
 }

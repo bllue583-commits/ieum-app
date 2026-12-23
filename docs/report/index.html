@@ -44,7 +44,7 @@ li:last-child{padding-bottom:0}
 .stat.key b{color:var(--accent)}
 h2 .n{color:var(--sub);font-weight:600;font-size:16px;margin-left:6px}
 main{padding-bottom:calc(40px + env(safe-area-inset-bottom))}
-/* v4.4 r25-2: the board's blocks (전화할 곳, 답을 기다리는 중, 이번 주 일정, 진행 중의 상태와 며칠째, 끝났는지 확인할 일, 달라진 것). */
+/* v4.4 r25-2: the board's blocks (전화할 곳, 답을 기다리는 중, 이번 주 일정, 진행 중의 상태와 며칠째, 달라진 것). */
 .main{flex:1;min-width:0}
 .days{flex:none;min-width:3.2em;text-align:right;font-size:16px;font-weight:600;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:1px}
 .days.long{color:var(--t-confirm);font-weight:700}
@@ -192,7 +192,6 @@ function show(r){
     weekBlock(r.week||[],r.wl),
     list("진행 중",r.inProgress||[],function(li,x){if(x.status||typeof x.days==="number"||x.unsure)dayRow(li,x.what,x.status,x.days,x.unsure);else line(li,x.what)}),
     list("확인 필요",r.check||[],function(li,x){line(li,x.what,x.who)}),
-    list("끝났는지 확인할 일",r.doneCheck||[],function(li,x){line(li,x.what,x.who)}),
     list("어제 정리",r.yesterday||[],function(li,x){line(li,x.who,x.what)},h.calls>0?null:"어제 업무 통화 없음"),
     list("뒤늦게 정리된 통화",r.late||[],function(li,x){line(li,x.who,x.what)}),
     list("어제와 달라진 것",r.changed||[],function(li,x){li.appendChild(el("div",null,x))})

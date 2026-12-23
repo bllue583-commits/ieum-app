@@ -31,6 +31,7 @@ TOP_KEYS = ("day", "generatedMs", "tidyRev", "head", "yesterday", "today", "inPr
 # v8 on the release day) still passes; when present they are checked like the rest.
 HEAD_OPTIONAL = ("pendingCalls", "failedCalls")
 TOP_OPTIONAL = ("late", "calls", "waiting", "week", "doneCheck", "changed")
+# v6.7 (tidy.md v18): doneCheck[] went; a report of the version before still passes, for this version only.
 # r18 (tidy.md v9, user 11/13): today[].tag, one of five in this order (the KakaoTalk list's thumbnails). Optional, so a v8
 # report (before the routine moves to v9 on the release day) still passes; the phone reads a missing tag as confirm or request.
 TAGS = ("important", "confirm", "request", "regular", "optional")
@@ -432,6 +433,29 @@ def check_failed(report, failed):
     return [] if head["failedCalls"] == failed else ["head.failedCalls: state의 pending.yesterdayFailed와 다름"]
 
 
+# v6.7: a today[] line whose item was due more than this many days before the report's day (the tidy's self-report staleToday).
+STALE_DAYS = 8
+
+
+def stale_today(report, state):
+    """How many today[] lines were due more than STALE_DAYS days before the report's day, by the state's due dates."""
+    import datetime
+
+    def date(v):
+        try:
+            return datetime.date.fromisoformat(v[:10]) if isinstance(v, str) else None
+        except ValueError:
+            return None
+    tasks = state.get("tasks") if isinstance(state, dict) else None
+    today = report.get("today") if isinstance(report, dict) else None
+    day = date(report.get("day")) if isinstance(report, dict) else None
+    if day is None or not isinstance(tasks, list) or not isinstance(today, list):
+        return None
+    due = {t["id"]: date(t.get("due")) for t in tasks if isinstance(t, dict) and isinstance(t.get("id"), str)}
+    ids = [t.get("id") for t in today if isinstance(t, dict) and isinstance(t.get("id"), str)]
+    return sum(1 for i in ids if due.get(i) and (day - due[i]).days > STALE_DAYS)
+
+
 def read_state(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -458,6 +482,7 @@ def main(argv=None):
     wrong = set()
     quiet = set()
     state_failed_n = None
+    state = None
     if "--state" in args:
         k = args.index("--state")
         if k + 1 >= len(args):
@@ -483,6 +508,9 @@ def main(argv=None):
                 print("- " + r)
         else:
             print(f"report_check: {name} 통과")
+            stale = stale_today(read_state(path), state)
+            if stale is not None:
+                print(f"staleToday: {stale}")
     return 1 if failed else 0
 
 
