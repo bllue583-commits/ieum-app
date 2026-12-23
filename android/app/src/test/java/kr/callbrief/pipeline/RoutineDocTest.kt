@@ -160,7 +160,7 @@ class RoutineDocTest {
         val section=prompt.substring(nineOne,ten)
         // The format of DESIGN_V5 1절: every key the phone reads (r15-1 KakaoReport.compose).
         val format=JSONObject(section.substringAfter("```json\n").substringBefore("\n```"))
-        assertEquals(listOf("day","generatedMs","tidyRev","head","yesterday","today","inProgress","check","late","calls","waiting","week","doneCheck","changed"),format.keys().asSequence().toList())
+        assertEquals(listOf("day","generatedMs","tidyRev","head","yesterday","today","inProgress","check","late","calls","waiting","week","changed"),format.keys().asSequence().toList())
         assertEquals(listOf("calls","newChecks","todayChecks","issues","pendingCalls","failedCalls"),format.getJSONObject("head").keys().asSequence().toList())
         assertEquals(listOf("who","what"),format.getJSONArray("late").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("who","what"),format.getJSONArray("yesterday").getJSONObject(0).keys().asSequence().toList())
@@ -168,7 +168,7 @@ class RoutineDocTest {
         assertEquals(listOf("what","who"),format.getJSONArray("check").getJSONObject(0).keys().asSequence().toList())
         listOf("`report/YYYY-MM-DD.json`","한국 시각 오늘","state의 records","매시간 결과 요약","업체(업체가 없으면 사람) 단위로 묶어",
             "약속, 금액, 날짜가 있는 줄을 먼저 두고 최대 8줄","개인 통화(business가 false)는 넣지 않는다","빈 배열 `[]`",
-            "오늘과 어제 요청한 것(createdMs)과 확인 필요(status가 needs_confirmation)를 먼저","최대 10줄","\"오늘 요청\", \"어제 요청\", \"3일 전 요청\"",
+            "오늘과 어제 요청한 것(createdMs)을 먼저","최대 10줄","\"오늘 요청\", \"어제 요청\", \"3일 전 요청\"",
             "흔적이 없으면 빈 문자열 `\"\"`","완료 처리는 하지 않는다","어제 움직임이 있던 것 먼저 최대 20줄(4번의 issues 상한)","한 줄 60자",
             "가운데 점, 말줄임표, 영어 상태값","\"기한\", \"지남\"","\"까지\"로 끝나는 기한 표현","전화번호는 절대 넣지 않는다",
             "python3 tools/report_check.py report/YYYY-MM-DD.json --state tidy/state.json","30일 넘게 지난 report 파일은 `git rm` 한다",
@@ -176,7 +176,7 @@ class RoutineDocTest {
         assertTrue(prompt.contains("아침 보고서(9-1번), 지운 파일을 한 커밋 \"tidy\"로 push한다"))
         assertTrue(prompt.contains("\" | 확인 필요: 아침 보고서\""))
         // The self-report: reportWritten, and prompt 7 in the line the watchdog compares with version.json's tidyVersion.
-        assertTrue(prompt.contains("\"promptVersion\":\"$TIDY_VERSION\""));assertTrue(prompt.contains("\"reportWritten\":true}"))
+        assertTrue(prompt.contains("\"promptVersion\":\"$TIDY_VERSION\""));assertTrue(prompt.contains("\"reportWritten\":true,\"staleToday\":0}"))
         // v8: what the phone puts in the state for it (CallRecordStore.tidyState) and what the report takes from it.
         listOf("pending{yesterdayCalls, yesterdayMin, yesterdayFailed}","keyPoints, doneMs}","`pendingCalls`는 state의 `pending.yesterdayCalls`",
             "`late`: 뒤늦게 정리된 통화","그제 00:00(한국 시각) 전","doneMs가 지난 보고","최대 5줄","\"뒤늦게 정리된 통화\"",
@@ -202,7 +202,9 @@ class RoutineDocTest {
         assertEquals(listOf("who","company","what","since"),format.getJSONArray("calls").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("who","company","what","since","days"),format.getJSONArray("waiting").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("date","items"),format.getJSONArray("week").getJSONObject(0).keys().asSequence().toList())
-        assertEquals(listOf("what","who"),format.getJSONArray("doneCheck").getJSONObject(0).keys().asSequence().toList())
+        // v18 (v6.7): no line asks whether something is finished; what looks finished is "optional" and last.
+        assertFalse(section.contains("doneCheck"));assertFalse(prompt.contains("`doneCheck`"))
+        listOf("끝난 것으로 보이는 일(status가 needs_confirmation)은 모두 맨 뒤에 두고","status가 needs_confirmation인 일은 언제나 optional이다","끝났는지 묻는 말은 쓰지 않는다","끝났는지 묻는 줄은 넣지 않는다","\"staleToday: n\"이 나온다").forEach { assertTrue(it,section.contains(it)) }
         assertEquals("",format.getJSONArray("changed").getString(0))
         listOf("briefing.md의 같은 절을 쓸 때 정한 항목을 같은 순서로 구조로 옮긴다","따로 다시 고르거나 판단하지 않는다","최대 10줄","최대 20줄, 오래된 것부터",
             "오늘부터 7일 안의 날만","하루 최대 6줄","최대 6줄","`\"unsure\":true`","\"(숫자 확인 필요)\" 같은 꼬리를 붙이지 않고",
@@ -258,8 +260,8 @@ class RoutineDocTest {
         const val DOC_VERSION=13
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
-         * v16: v6.3, the agreed time of today's items). */
-        const val TIDY_VERSION=16
+         * v16: v6.3, the agreed time of today's items; v18: v6.7, no doneCheck[], what looks finished last, staleToday). */
+        const val TIDY_VERSION=18
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
         val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */

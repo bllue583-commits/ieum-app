@@ -302,9 +302,9 @@ object KakaoReport {
     fun webMaxIn(s:JSONObject?):Int = validWebMax(s?.opt(WEB_MAX_KEY)) ?: WEB_FRAGMENT_MAX
     /** Which block gives up lines, in order, and how many it keeps at that step: first 달라진 것, 뒤늦게 정리된 통화, 어제 정리,
      * 진행 중인 일 after its first 3 and 답을 기다리는 중 after its 5 oldest (the most recent waits go first); then, if it still does
-     * not fit, 끝났는지 확인할 일, 확인 필요, the rest of 진행 중, 이번 주 일정 from its last day, 기다리는 중, 전화할 곳 and 챙길 일. */
+     * not fit, 확인 필요, the rest of 진행 중, 이번 주 일정 from its last day, 기다리는 중, 전화할 곳 and 챙길 일. */
     internal val WEB_CUTS=listOf("changed" to 0,"late" to 0,"yesterday" to 0,"inProgress" to 3,"waiting" to 5,
-        "doneCheck" to 0,"check" to 0,"inProgress" to 0,"week" to 0,"waiting" to 0,"calls" to 0,"today" to 0,WEB_CUT_WEATHER to 0)
+        "check" to 0,"inProgress" to 0,"week" to 0,"waiting" to 0,"calls" to 0,"today" to 0,WEB_CUT_WEATHER to 0)
     /** v4.5 r26-2: the last step, the forecast numbers of the days still there (small and worth keeping). */
     const val WEB_CUT_WEATHER="wx"
     /** A built web view: the address, its fragment's length and how many blocks gave up lines (heartbeat kakao.webLen, kakao.webCut). */

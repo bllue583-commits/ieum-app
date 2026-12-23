@@ -1719,36 +1719,6 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             LEFT JOIN local_files l ON l.recording_id=j.recording_id WHERE j.state IN ('QUEUED','RUNNING') AND $at>=CAST(? AS INTEGER) AND $at<CAST(? AS INTEGER)""",
             fromMs,toMs).mapNotNull { it.long("m") }
     }
-    /** v4.7 r28-3: what the store knows of the calls from [fromMs] to [toMs], for today's line of the call card
-     * ([kr.callbrief.pipeline.call.RepeatCalls.refresh]), each at its recording's own time: a recording ([FILE]); a recording
-     * with no speech or whose text failed for good, a record that failed ([FINAL]); a result applied ([DONE]); a recording
-     * skipped as excluded or a call found personal ([DROP]). Records carry their number's key. Read only. */
-    fun repeatFacts(fromMs:Long,toMs:Long):List<kr.callbrief.pipeline.call.RepeatCalls.Fact> {
-        val out=ArrayList<kr.callbrief.pipeline.call.RepeatCalls.Fact>()
-        fun fact(t:Long?,kind:String,key:String?=null) { if(t!=null) out+=kr.callbrief.pipeline.call.RepeatCalls.Fact(t,kind,key) }
-        val R=kr.callbrief.pipeline.call.RepeatCalls
-        if(hasTable("recordings")) {
-            val files=hasTable("local_files")
-            val at=if(files) "COALESCE(r.original_started_at_ms,l.filename_time_candidate_ms,r.modified_at_ms,0)" else "COALESCE(r.original_started_at_ms,r.modified_at_ms,0)"
-            val join=if(files) "LEFT JOIN local_files l ON l.recording_id=r.recording_id" else ""
-            rows("SELECT $at AS m FROM recordings r $join WHERE r.grant_id!='messages' AND $at>=CAST(? AS INTEGER) AND $at<CAST(? AS INTEGER)",fromMs,toMs)
-                .forEach { fact(it.long("m"),R.FILE) }
-            if(hasTable("call_transcription_jobs")) {
-                rows("""SELECT $at AS m,j.reason FROM call_transcription_jobs j JOIN recordings r ON r.recording_id=j.recording_id $join
-                    WHERE j.state='SKIPPED' AND j.reason IN ('NO_SPEECH','EXCLUDED') AND $at>=CAST(? AS INTEGER) AND $at<CAST(? AS INTEGER)""",fromMs,toMs)
-                    .forEach { fact(it.long("m"),if(it.str("reason")=="EXCLUDED") R.DROP else R.FINAL) }
-                if(files) failedTextStarts(fromMs,toMs).forEach { fact(it,R.FINAL) }
-            }
-        }
-        rows("""SELECT COALESCE(started_ms,created_ms) AS m,state,counterpart_key,analysis_json FROM call_records WHERE recording_id NOT LIKE 'sms:%'
-            AND recording_id NOT LIKE 'mail:%' AND COALESCE(started_ms,created_ms)>=CAST(? AS INTEGER) AND COALESCE(started_ms,created_ms)<CAST(? AS INTEGER)""",fromMs,toMs)
-            .forEach { r ->
-                val business=r.str("analysis_json")?.let { j -> runCatching { JSONObject(j).optJSONObject("analysis")?.optBoolean("business",true) }.getOrNull() }!=false
-                val kind=when(r.str("state")) { ANALYZED -> if(business) R.DONE else R.DROP;FAILED -> R.FINAL;else -> R.FILE }
-                fact(r.long("m"),kind,r.str("counterpart_key"))
-            }
-        return out
-    }
     /** Review L8: the job table has the revival columns ([CallTranscriptionStore.finalFailedSql]). */
     private fun jobCols()=rows("PRAGMA table_info(call_transcription_jobs)").mapNotNull { it.str("name") }.toSet().containsAll(listOf("permanent","requeue_count","reason"))
     /** v4.0 r21-1: the times of the recordings from [fromMs] to [toMs] whose text could not be made (every try FAILED, none
@@ -2110,10 +2080,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** v6.0: hidden items the call just applied brought back as a duplicate, waiting for [AutoHide.heard]. */
     private val revived=mutableSetOf<String>()
     /** v6.0: the hidden items call [recordId] mentions, and how ([AutoClose.Judge], as the nightly look does). */
-    private fun hiddenMentions(recordId:String):Map<String,Int> {
+    private fun hiddenMentions(recordId:String,ids:Collection<String> =AutoHide.ids(cardContext).keys,check:()->Unit={}):Map<String,Int> {
         val e=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL",recordId).singleOrNull()?.let { closeEvent(it) { n -> findCompany(n)?.let(AutoClose::companyKey) } } ?: return emptyMap()
         val judge=AutoClose.Judge(AutoClose.cuts(knownNames()));val out=HashMap<String,Int>()
-        for(id in AutoHide.ids(cardContext).keys) {
+        for(id in ids) { check()
             val i=rows("SELECT i.title,tc.company_id AS cid FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.id=?",id).firstOrNull() ?: continue
             val by=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=(SELECT record_id FROM call_task_bindings WHERE item_id=?)",id).firstOrNull()
             val titles=listOfNotNull(i.str("title"),by?.let { closeEvent(it) }?.ops?.firstOrNull { it.op=="create" && it.itemId==id }?.title).distinct()
@@ -2121,6 +2091,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             if(AutoClose.mention(kind)) out[id]=kind
         }
         return out
+    }
+    /** v6.7: hands [time] one look of [hiddenMentions] for each of the last [calls] analysed calls, over what [rules] hide now. Reads only. */
+    fun autoCloseLooks(now:Long,rules:AutoClose.Rules,calls:Int,check:()->Unit,time:(()->Unit)->Unit) {
+        val ids=autoCloseQuiet(now,rules,check).keys;if(ids.isEmpty()) return
+        for(r in rows("SELECT record_id FROM call_records WHERE state='ANALYZED' AND analysis_json IS NOT NULL ORDER BY analyzed_ms DESC LIMIT ?",calls)) { check();time { hiddenMentions(r.str("record_id")!!,ids,check) } }
     }
     private fun closeKeys(r:Map<String,Any?>)=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
     private fun closeEvent(r:Map<String,Any?>,company:(String)->String?={ null })=r.str("analysis_json")?.let { AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,closeKeys(r),it,company) }
@@ -2136,15 +2111,17 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             .map { closeItem(it,if(it.str("bound")==null) it.long("created_ms") else null) }
         return AutoClose.quiet(events,items,knownNames(),now,rules,check)
     }
-    private fun closeItem(r:Map<String,Any?>,madeMs:Long?=null)=AutoClose.Item(r.str("id")!!,r.str("title").orEmpty(),r.str("evidence_quote").orEmpty(),r.str("due_text").orEmpty().trim(),r.str("status").orEmpty(),r.long("done_ms"),r.str("cid"),madeMs,r.long("last_call_ms"))
+    private fun closeItem(r:Map<String,Any?>,madeMs:Long?=null,ours:Boolean=true)=AutoClose.Item(r.str("id")!!,r.str("title").orEmpty(),r.str("evidence_quote").orEmpty(),r.str("due_text").orEmpty().trim(),r.str("status").orEmpty(),r.long("done_ms"),r.str("cid"),madeMs,r.long("last_call_ms"),ours)
     /** v5.9: [AutoClose.replay] over the analyses and check items kept here. Reads only, 200 analyses at a time, so the
      * store's lock is let go between pages; [check] may stop it. */
     fun autoCloseCount(now:Long,check:()->Unit):JSONObject {
         val events=closeEvents(check)
         val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,i.last_call_ms,tc.company_id AS cid,
-            CASE WHEN i.recording_id='tidy:followups' AND b.item_id IS NULL THEN i.created_ms END AS tidy_ms
+            CASE WHEN i.recording_id='tidy:followups' AND b.item_id IS NULL THEN i.created_ms END AS tidy_ms,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM workflow_item_history h WHERE h.item_id=i.id)
+                AND (i.revision=b.last_revision OR (b.item_id IS NULL AND i.recording_id='tidy:followups')) THEN 1 ELSE 0 END AS ours
             FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN call_task_bindings b ON b.item_id=i.id
-            WHERE i.kind='TODO'""").map { closeItem(it,it.long("tidy_ms")) }
+            WHERE i.kind='TODO'""").map { closeItem(it,it.long("tidy_ms"),it.long("ours")==1L) }
         return AutoClose.replay(events,items,knownNames(),now,check)
     }
     private fun closeEvents(check:()->Unit):List<AutoClose.Event> {

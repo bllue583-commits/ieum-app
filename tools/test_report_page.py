@@ -129,10 +129,10 @@ class ReportPageTest(unittest.TestCase):
         self.assertIn('if(h.failedCalls>0)p.appendChild(el("p","note","어제 글자로 못 바꾼 통화가 "+h.failedCalls+"건 있어요"));', page())
 
     def test_board_blocks_in_order(self):
-        # v4.4 r25-2: 오늘 챙길 일, then the board (전화할 곳, 답을 기다리는 중, 이번 주 일정), 진행 중, 확인 필요, 끝났는지 확인할 일,
+        # v4.4 r25-2: 오늘 챙길 일, then the board (전화할 곳, 답을 기다리는 중, 이번 주 일정), 진행 중, 확인 필요,
         # 어제 정리, 뒤늦게 정리된 통화, 어제와 달라진 것; with none of the new blocks the page is as it was.
         text = page()
-        order = ['"오늘 챙길 일"', '"전화할 곳"', '"답을 기다리는 중"', 'weekBlock(r.week', '"진행 중"', '"확인 필요"', '"끝났는지 확인할 일"',
+        order = ['"오늘 챙길 일"', '"전화할 곳"', '"답을 기다리는 중"', 'weekBlock(r.week', '"진행 중"', '"확인 필요"',
                  '"어제 정리"', '"뒤늦게 정리된 통화"', '"어제와 달라진 것"']
         at = [text.index(o, text.index("var blocks=[")) for o in order]
         self.assertEqual(sorted(at), at)
@@ -157,7 +157,7 @@ class ReportPageTest(unittest.TestCase):
         board = dict(SAMPLE, calls=[{"who": "박하늘 과장", "company": "가나건설", "what": "거푸집 반입 시간", "since": "11/12"}],
                      waiting=[{"who": "최서준 대리", "company": "다라전기", "what": "배선 견적서", "since": "11/3", "days": 10, "unsure": True}],
                      week=[{"date": "2026-11-13", "label": "11/13(금)", "near": "오늘", "items": ["3층 슬래브 타설"]}],
-                     doneCheck=[{"what": "안전 교육 일지", "who": "본사"}], changed=["철근 반입 11/16으로 바뀜"])
+                     changed=["철근 반입 11/16으로 바뀜"])
         block = re.search(r"/\* DECODE:BEGIN.*?\*/(.*?)/\* DECODE:END \*/", page(), re.S).group(1)
         if subprocess.run(["node", "-e", "process.stdout.write(String(typeof DecompressionStream))"],
                           capture_output=True, text=True, timeout=30).stdout != "function":

@@ -201,7 +201,6 @@ function show(r){
     weekBlock(r.week||[],r.wl,foot),
     list("진행 중",r.inProgress||[],function(li,x){if(x.status||typeof x.days==="number"||x.unsure)dayRow(li,x.what,x.status,x.days,x.unsure);else line(li,x.what)}),
     list("확인 필요",r.check||[],function(li,x){line(li,x.what,x.who)}),
-    list("끝났는지 확인할 일",r.doneCheck||[],function(li,x){line(li,x.what,x.who)}),
     list("어제 정리",r.yesterday||[],function(li,x){line(li,x.who,x.what)},h.calls>0?null:"어제 업무 통화 없음"),
     list("뒤늦게 정리된 통화",r.late||[],function(li,x){line(li,x.who,x.what)}),
     list("어제와 달라진 것",r.changed||[],function(li,x){li.appendChild(el("div",null,x))})

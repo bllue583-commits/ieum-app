@@ -10,7 +10,7 @@ import java.time.LocalDate
 /** v4.4 r25-2: the morning tidy's board on home, under "먼저 볼 체크할 일", read from today's report as the phone fetched it at
  * 05:30 ([kr.callbrief.pipeline.report.ReportFetch.REPORT_BODY]); an empty block is not drawn, no report draws nothing.
  * r25 review: a small "오늘 아침 보고 기준" over it; open by default only 전화할 곳, 답을 기다리는 중 and 이번 주 일정 (today and
- * tomorrow), three rows each (the rest of a block opens in place); 진행 중인 일, 확인 필요, 끝났는지 확인할 일 and 어제와 달라진 것
+ * tomorrow), three rows each (the rest of a block opens in place); 진행 중인 일, 확인 필요 and 어제와 달라진 것
  * wait behind one "아침 현황 더 보기" at the end. No new screen, no new tab.
  * v7.0: straight on the page, no sheets; a hairline only between two rows, "n일째" large on the right, blue only for 오늘. */
 internal object HomeBoard {
@@ -44,7 +44,7 @@ internal object HomeBoard {
             if(wx!=null) source(a,body,wx,TAG_PREFIX+"week_source",near.any { Weather.hasCold(wx,it) })
         }
         val later=b.week-near.toSet()
-        val rest=b.inProgress.isNotEmpty() || b.check.isNotEmpty() || b.doneCheck.isNotEmpty() || b.changed.isNotEmpty() || later.isNotEmpty()
+        val rest=b.inProgress.isNotEmpty() || b.check.isNotEmpty() || b.changed.isNotEmpty() || later.isNotEmpty()
         if(!rest) return
         body.addView(fold(a,"$MORE ›",TAG_PREFIX+"more",opened) {
             val box=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
@@ -56,7 +56,6 @@ internal object HomeBoard {
             }
             block(a,box,"progress","진행 중인 일",b.inProgress.map { i -> { issue(a,i) } },opened)
             block(a,box,"check","확인 필요",b.check.map { c -> { line(a,c.what,c.who) } },opened)
-            block(a,box,"done","끝났는지 확인할 일",b.doneCheck.map { c -> { line(a,c.what,c.who) } },opened)
             block(a,box,"changed","어제와 달라진 것",b.changed.map { c -> { line(a,c,"") } },opened)
             listOf(box)
         })

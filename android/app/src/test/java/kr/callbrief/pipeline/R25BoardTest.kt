@@ -56,7 +56,7 @@ class R25BoardTest:ProtectedTextHostTestBase() {
         assertEquals("${HomeBoard.MORE} ›",rest.text.toString())
         rest.performClick();shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("calls","waiting","week","later","progress","changed").map { HomeBoard.TAG_PREFIX+it+"_head" },heads())
-        // No 확인 필요 or 끝났는지 확인할 일 in this report: not drawn.
+        // No 확인 필요 in this report: not drawn. v6.7: 끝났는지 확인할 일 is gone.
         assertNull(tag(a,HomeBoard.TAG_PREFIX+"check_head"));assertNull(tag(a,HomeBoard.TAG_PREFIX+"done_head"))
         // 전화할 곳: three rows, the fourth folded; it opens in place.
         val calls=tag(a,HomeBoard.TAG_PREFIX+"calls") as ViewGroup
