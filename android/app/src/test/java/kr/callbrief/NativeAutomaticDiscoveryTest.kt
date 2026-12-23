@@ -401,7 +401,7 @@ class NativeAutomaticDiscoveryTest {
     }
     private fun boardMoves()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { p -> p.requireProtectedPersistence()
         p.transaction { p.execute("UPDATE board_state SET revision=revision+1");null } }
-    private val phone=Config(20_000,120_000,Config.RECHECK_MS,25_000_000,512)
+    private val phone=Config(20_000,120_000,kr.co.ieum.discovery.DiscoveryTypes.Config.RECHECK_MS,25_000_000,512)
 
     /** Writes of 17 s and of 30 s (six or seven to one recording, a lease of 120 s), and a result applied after every pass:
      * the recording gets in within a few passes. */
@@ -449,7 +449,7 @@ class NativeAutomaticDiscoveryTest {
     /** Eight old files that fail every time: a new file is stored in the same budgeted pass, second look and all, before any of
      * them is tried; each of them is then tried once a day. */
     @Test fun N42OldFailuresDoNotHoldANewFileAndAreTriedOnceADay()=worker {
-        val src=Source();val wide=Config(10,10000,Config.RECHECK_MS,25_000_000,50);var wall=now
+        val src=Source();val wide=Config(10,10000,kr.co.ieum.discovery.DiscoveryTypes.Config.RECHECK_MS,25_000_000,50);var wall=now
         for(i in 1..8) { src.put("old$i",modified=now-20*day);src.failOpens+="old$i" }
         val t=object:kr.co.ieum.discovery.DiscoveryTypes.Clock { var elapsed=0L;override fun now()=Moment("host_boot_1",elapsed,wall+elapsed) }
         src.onInventory={ t.elapsed+=50 }
