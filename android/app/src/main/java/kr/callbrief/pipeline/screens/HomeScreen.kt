@@ -249,7 +249,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         val mm=PipelineModelManager(storage)
         val partBytes=if(mm.partFile.isFile) mm.partFile.length() else -1L
         val percent=if(partBytes>=0) (partBytes*100/MODEL_BYTES).toInt().coerceIn(0,99) else -1
-        val next=CallUi.nextReport(s.optInt(PipelineSettingsKeys.EVENING_HOUR,19),s.optInt(PipelineSettingsKeys.MORNING_HOUR,6))
+        val next=CallUi.nextReport(s.optInt(PipelineSettingsKeys.EVENING_HOUR,19),MorningMode.hour(s),evening=!MorningMode.eveningRests(s,System.currentTimeMillis()))
         val consent=s.optBoolean(PipelineSettingsKeys.CONSENT_GRANTED,false)
         val model=s.optString(PipelineSettingsKeys.MODEL_STATE)
         // v3.1 (user 11/5 18:27): with consent the model comes by itself on any connection; the unique work keeps one at a time.

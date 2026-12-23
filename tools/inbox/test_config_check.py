@@ -163,6 +163,13 @@ class ConfigCheckTest(unittest.TestCase):
         src = open(os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline", "Remind.kt"), encoding="utf-8").read()
         self.assertEqual(tuple(int(x) for x in re.search(r"val LEADS=listOf\(([0-9,]+)\)", src).group(1).split(",")), cc.LEAD_MIN)
 
+    def test_the_morning_mode(self):
+        for ok in ({"mode": "old"}, {"mode": "new"}):
+            self.assertEqual([], cc.problems({"morning": ok}), ok)
+        for bad in ({}, {"mode": "on"}, {"mode": True}, {"mode": "new", "hour": 7}, []):
+            self.assertEqual(1, len(cc.problems({"morning": bad})), bad)
+        self.assertEqual(1, len(cc.dropped({}, {"morning": {"mode": "new"}})))
+
     def test_sticky_blocks_cannot_be_dropped(self):
         # Roadmap N8: a push that loses the block fails the copy step.
         prev = {"update": {"enforce": True}, "db": {"format": 2}, "power": {"budgetMin": 40}}

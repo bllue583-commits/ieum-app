@@ -393,6 +393,7 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
 
         sub("알림 시각")
         hourRow("저녁 통화 정리",PipelineSettingsKeys.EVENING_HOUR,s.optInt(PipelineSettingsKeys.EVENING_HOUR,19),15..23)
+        if(kr.callbrief.pipeline.MorningMode.eveningRests(s,now)) body.addView(aside("2주 동안 거의 열지 않아서 저녁 알림은 쉬고 있어요. 점검은 이 시각에 그대로 해요.").apply { tag="evening_rests" })
         body.addView(CallUi.divider(a));body.addView(switchRow("followup_switch",s.optBoolean(PipelineSettingsKeys.FOLLOWUP_NOTICE,true),PipelineSettingsKeys.FOLLOWUP_NOTICE) { FOLLOWUP_SWITCH })
         body.addView(aside(FOLLOWUP_NOTE).apply { tag="followup_note" })
         // Design 3.3 (r7-3): a verified new version installs by itself; off, a notification only.
@@ -499,7 +500,7 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
             part("이음 알림")
             body.addView(aside(if(on && link==KakaoReport.Link.LINKED) "카카오톡으로 보낸 날에는 이음 알림이 조용히 와요. 보내지 못한 날에는 평소처럼 와요." else "매일 이 시각에 이음 알림으로 체크할 일을 알려 드려요.").apply { tag="morning_notice_note" })
         }
-        hourRow("아침 체크할 일",PipelineSettingsKeys.MORNING_HOUR,s.optInt(PipelineSettingsKeys.MORNING_HOUR,6),4..11)
+        hourRow("아침 체크할 일",PipelineSettingsKeys.MORNING_HOUR,kr.callbrief.pipeline.MorningMode.hour(s),4..11)
     }
     /** [카카오톡 연결하기] / [다시 연결]: the Kakao login, then the page again. */
     private fun linkButton(label:String)=act(label,"kakao_link","연결하는 중이에요",big=true) { done ->
