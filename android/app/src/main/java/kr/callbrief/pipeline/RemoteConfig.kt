@@ -33,6 +33,8 @@ internal object RemoteConfig {
         runCatching { NowJobs.apply(settings,text) }
         // remind.mode, leadMin (v6.4): the line before an agreed time.
         runCatching { Remind.apply(settings,text) }
+        // morning.mode (v6.9): a sound only when there is something to say.
+        runCatching { MorningMode.apply(app,settings,text) }
         // kakao.webMax (v4.4): the web view's fragment cap.
         runCatching { KakaoConfig.apply(settings,text) }
         // site (v4.5): the site of the forecast (no phone location).

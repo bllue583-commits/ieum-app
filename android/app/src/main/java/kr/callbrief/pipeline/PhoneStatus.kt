@@ -102,7 +102,9 @@ internal object PhoneStatus {
         /** v6.4: `remind` ([Remind.heartbeat]). */
         val remind:JSONObject?=null,
         /** v6.7: `notif` ([NotifLedger.heartbeat]) and `tidy{stateTasks, stateBytes}` ([TIDY_STATE_SIZE]). */
-        val notif:JSONObject?=null,val tidy:JSONObject?=null)
+        val notif:JSONObject?=null,val tidy:JSONObject?=null,
+        /** v6.9: `morning{mode, hour, eveningRests}` ([MorningMode.heartbeat]). */
+        val morning:JSONObject?=null)
     /** v3.5: heartbeat `kakao{on,linked,sent,failed,lastSentMs,error}` and `report{day,source}`; numbers, dates and codes only. */
     data class V35(val kakaoLinked:Boolean=false,val kakaoSent:Long=0,val kakaoFailed:Long=0,val kakaoLastSentMs:Long?=null,
         val kakaoError:String?=null,val reportDay:String?=null,val reportSource:String?=null,
@@ -258,6 +260,7 @@ internal object PhoneStatus {
         o.put("dueTime",v.dueTime?.let(::counts) ?: JSONObject.NULL)
         o.put("remind",v.remind ?: JSONObject.NULL)
         o.put("notif",v.notif ?: JSONObject.NULL)
+        o.put("morning",v.morning ?: JSONObject.NULL)
         o.put("tidy",v.tidy?.let(::counts) ?: JSONObject.NULL)
     }
     private val DAY=Regex("""\d{4}-\d{2}-\d{2}""")
@@ -523,7 +526,7 @@ internal object PhoneStatus {
         return V37(latency,window,coverage,Telemetry.coverageRecent(covDays),UseStats.heartbeat(UseStats.stored(s),now),
             jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY),runCatching { AutoHide.heartbeat(s) }.getOrNull(),runCatching { OldParts.gone(app,s) }.getOrNull(),
             timed?.let { DueTime.heartbeat(s.opt(DueTime.KEY),it,CallRecordStore.kstDay(now)) },runCatching { Remind.heartbeat(s,now) }.getOrNull(),
-            runCatching { NotifLedger.heartbeat(s,now) }.getOrNull(),jsonOf(s,TIDY_STATE_SIZE))
+            runCatching { NotifLedger.heartbeat(s,now) }.getOrNull(),jsonOf(s,TIDY_STATE_SIZE),runCatching { MorningMode.heartbeat(s,now) }.getOrNull())
     }
     /** The v3.4 keys r14-3 writes (read by name; absent until written). */
     internal fun v34(s:JSONObject):V34 = V34(s.optString(PipelineSettingsKeys.UPDATE_ERROR_CODE).takeIf { it.isNotBlank() },
