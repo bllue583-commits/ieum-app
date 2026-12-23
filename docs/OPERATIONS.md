@@ -530,5 +530,6 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - 대상: 열려 있고 감춰지지 않은 일 가운데 날짜와 시각(07:30~21:00)이 있고 "끝났는지 확인"이 아닌 것. `leadMin` 전에, 07:00보다 이르면 07:00에 한 번. 그 안에 처음 알게 된 약속은 20분 넘게 남았을 때만 바로 한 번. 한 시간 안의 약속은 한 알림으로, 하루 5번까지.
 - 알람은 가장 가까운 한 건만 건다. 울릴 때 DB를 다시 읽으므로 끝났거나 옮긴 일은 울리지 않는다. 다시 거는 때: 울린 뒤, 분석 결과를 적용한 뒤(밤 계산 포함), 하트비트, 재부팅과 업데이트. 통화 중이면 3분마다 다시 보고 약속 시각 전일 때만 알린다.
 - 잠금 화면에는 "14:00 약속이 있어요"까지만 보인다. 알림 통로는 "이음 약속".
-- 하트비트 `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, changedAfter, missed{inCall, late}}`(누계): `would` 알렸을(알린) 알림 수, `late` 정한 때보다 10분 넘게 늦은 수, `capped` 하루 5번을 넘어 뺀 수, `inexact` 정확한 알람이 거절된 수, `blocked` 알림이 꺼져 있어 못 보인(`count`에서는 못 보였을) 수, `fired` 알람이 직접 깨운 수, `short` 20분 이하로 남아 처음 알아 넘긴 수, `changedAfter` 알린 뒤 약속 시각 전에 바뀌거나 취소되거나 끝난 수, `missed` 미리 알고도 못 알린 약속(`inCall` 통화가 끝나지 않아, `late` 폰이 깨어나지 않아).
-- 켤 조건: `count`로 `would` 10 이상, `late`가 그 20% 이하, `capped` 0. 넘으면 켜지 않고 v6.3의 시각 규칙을 본다.
+- 하트비트 `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, afterHour, changedAfter, missed{inCall, late}}`(누계): `would` 알렸을(알린) 알림 수, `late` 정한 때보다 10분 넘게 늦은 수, `capped` 하루 5번을 넘어 뺀 수, `inexact` 정확한 알람이 거절된 수, `blocked` 알림이 꺼져 있어 못 보인(`count`에서는 못 보였을) 수, `fired` 알람이 직접 깨운 수, `short` 20분 이하로 남아 처음 알아 넘긴 수, `afterHour` 약속 시각이 지난 뒤에야 처음 안 약속(매시간 분석이라 당일 약속에서 생긴다), `changedAfter` 알린 뒤 약속 시각 전에 바뀌거나 취소되거나 끝난 수, `missed` 미리 알고도 못 알린 약속(`inCall` 통화가 끝나지 않아, `late` 폰이 깨어나지 않아).
+- 켤 조건: `count`로 `would` 10 이상, `late`가 그 20% 이하, `capped` 0, `missed`의 둘을 더한 값이 `would`+`missed`의 10% 이하, `blocked` 0(0이 아니면 알림 권한과 통로부터 본다). `short`+`afterHour`가 `would`보다 많으면 알려 줄 수 있는 약속이 적다는 뜻이니 켜는 것보다 분석을 앞당기는 것을 먼저 본다. 넘으면 켜지 않고 v6.3의 시각 규칙을 본다.
+- 켜기 전까지 고칠 것: 묶은 알림에서 약속 하나가 바뀌면 남은 약속을 다시 알리기.

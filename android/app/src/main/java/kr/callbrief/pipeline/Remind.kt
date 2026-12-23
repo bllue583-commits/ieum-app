@@ -33,7 +33,7 @@ internal object Remind {
     /** Settings: {known[], told[], passed[], held[], at, day, n} (item ids with a date and time, no words), the counts [COUNTS] and
      * missed{[MISSED]}. passed: not to be told any more (too short, missed, over the day's number). */
     const val STATE="remindState"
-    val COUNTS=listOf("would","shown","late","inCall","capped","inexact","blocked","fired","short","changedAfter")
+    val COUNTS=listOf("would","shown","late","inCall","capped","inexact","blocked","fired","short","afterHour","changedAfter")
     /** Appointments known in time whose hour came untold: the phone was in a call, or did not wake. */
     val MISSED=listOf("inCall","late")
     val LEADS=listOf(30,60,90)
@@ -145,6 +145,8 @@ internal object Remind {
         val step=step(list,told+passed,known,now,lead)
         val telling=step.groups.flatten().map { it.key }.toSet()
         list.filter { it.atMs>now && it.atMs-now<=SHORT_MS && tellAt(it.atMs,lead)<=now && it.key !in known && it.key !in told && it.key !in passed && it.key !in telling }.forEach { passed+=it.key;add(o,"short") }
+        // Heard of only when its hour was over: said in a call and analysed after it.
+        list.filter { it.atMs<=now && it.key !in told && it.key !in passed }.forEach { passed+=it.key;add(o,"afterHour") }
         known+=list.filter { tellAt(it.atMs,lead)>now }.map { it.key }
         fun note() { mapOf("told" to told,"passed" to passed,"known" to known-told-passed,"held" to held-told-passed).forEach { (k,v) -> if(v.isEmpty()) o.remove(k) else o.put(k,JSONArray(v.sorted())) } }
         if(step.groups.isNotEmpty() && inCall()) {
@@ -215,7 +217,7 @@ internal object Remind {
     }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------
-    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, changedAfter, missed{inCall, late}}`: numbers and
+    /** `remind{mode, would, shown, late, inCall, capped, inexact, blocked, fired, short, afterHour, changedAfter, missed{inCall, late}}`: numbers and
      * the switch's word. */
     fun heartbeat(s:JSONObject):JSONObject { val o=json(s.opt(STATE));val m=o?.optJSONObject("missed")
         fun n(v:Any?)=(v as? Number)?.toLong() ?: 0L

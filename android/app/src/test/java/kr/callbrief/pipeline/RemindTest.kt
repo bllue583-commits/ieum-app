@@ -149,6 +149,10 @@ class RemindTest:ProtectedTextHostTestBase() {
         item("i1","타설 확인","16:00");check("13:15");assertEquals(1,beat().getInt("changedAfter"));assertEquals(listOf("i1@2026-11-04 14:00"),dropped)
         check("15:00");assertEquals("told at its new time",2,shown.size);check("16:05");assertEquals("past its hour: not changed",1,beat().getInt("changedAfter"));assertEquals(0 to 0,missed())
     }
+    @Test fun oneHeardOfOnlyAfterItsHourIsCountedApart() {
+        check("08:00");item("i1","타설 확인","14:00");check("14:34");check("15:34");assertEquals(1,beat().getInt("afterHour"));assertEquals(0 to 0,missed());assertEquals(0,beat().getInt("would"))
+        item("i2","계약서 작성","17:00");check("15:40");check("16:00");check("17:05");assertEquals("told in time",1,beat().getInt("afterHour"))
+    }
     @Test fun countingAlsoSaysWhetherItCouldBeShown() {
         item("i1","타설 확인","14:00");check("08:00");check("13:00");assertEquals(1,beat().getInt("blocked"))
         allow();item("i2","계약서 작성","17:00");check("14:30");check("16:00");assertEquals(1,beat().getInt("blocked"));assertEquals(2,beat().getInt("would"))
