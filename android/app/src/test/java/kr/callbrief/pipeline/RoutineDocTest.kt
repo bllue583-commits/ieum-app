@@ -112,7 +112,7 @@ class RoutineDocTest {
         assertTrue(prompt.contains("처리 N건 (통화 a, 문자 b, 처음 정리 d)"));assertTrue(prompt.contains("\"kinds\":{\"call\":0,\"sms\":0,\"selftest\":0}"))
         assertFalse(prompt.contains("\"mail\":0"));assertTrue(prompt.contains("\"종류\"가 메일인 요청은 문자와 같은 규칙으로 처리해 sms로 센다"))
         // Hand-over versions, in rule 4 and in the self-report: the two just before (v6.2, v6.3 and v6.5 go out close together).
-        val handOver="${DOC_VERSION-2}과 ${DOC_VERSION-1}는"
+        val handOver="${DOC_VERSION-2}와 ${DOC_VERSION-1}은"
         assertTrue(prompt.contains("\"promptVersion\": $handOver 폰이 업데이트되기 전의 과도기 요청"));assertTrue(prompt.contains("(과도기 버전 $handOver 제외)"))
         // v6.3 (v12): the agreed time, only when said, and an update that changes the time alone.
         listOf("\"오전 중\", \"퇴근 전\", \"점심때\", \"두세 시쯤\", \"1~2시\"","07:00~16:59 안의 시각","5시와 6시는 새벽인지 저녁인지 알 수 없으니 null","null이 아니라 \"none\"입니다","op \"done_suggested\"로 제안하고 quote에 취소한 말","dueTime을 쓰는 일의 quote에는 그 시각을 말한 부분","시각만 바뀌면 due는 null로 두고 dueTime만",
@@ -121,6 +121,18 @@ class RoutineDocTest {
         assertFalse("hourly no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
         // v3.3's rules for the merge edits stay.
         listOf("mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart").forEach { assertTrue(it,prompt.contains(it)) }
+    }
+
+    /** v6.6: both routines take the lock before they open anything, only "busy" stops them (without a self-report: the first run
+     * writes it), and the lock is dropped once the results are pushed or when the run ends early. */
+    @Test fun oneRunAtATime() {
+        fun prompt(name:String)=File(doc().parentFile,name).readText().substringAfter("\n---\n")
+        for((name,text) in mapOf("hourly" to prompt("hourly.md"),"tidy" to prompt("tidy.md"))) {
+            listOf("python3 tools/run_lock.py take $name","python3 tools/run_lock.py drop $name","`lock: busy`","자가 보고와 워치독도 하지 않는다","\"다른 실행이 처리 중\"",
+                "`lock: none`이거나 파일이 없거나 명령이 실패하면: 잠금 없이","끝내기 전에 한 번 실행한다","`status/$name.lock` 파일은 직접").forEach { assertTrue("$name: $it",text.contains(it)) }
+            assertEquals("only its own lock",0,Regex("run_lock.py \\w+ (?!$name)").findAll(text).count())
+        }
+        assertTrue("an empty run takes none",prompt("hourly.md").contains(".json 파일이 하나라도 있으면 다른 파일을 열기 전에"))
     }
 
     /** v6.2: a changed rule or format goes out under a new version (before v6.1 the rules were in the code too, so a change of one
@@ -254,14 +266,16 @@ class RoutineDocTest {
         fun rules()=block(hourly().readText(),"SYSTEM","text")
         /** The version docs/routines/hourly.md is at (v7: DESIGN_V4 3.2-3, r13-2; v8: DESIGN_V4 4.3, r14-3, same rules and format;
          * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago;
-         * v11: v6.2, the memos to the morning tidy, 36-hour fallback; v12: v6.3, tasks[].dueTime; v13: v6.5, tasks[].nature). */
-        const val DOC_VERSION=13
+         * v11: v6.2, the memos to the morning tidy, 36-hour fallback; v12: v6.3, tasks[].dueTime; v13: v6.5, tasks[].nature;
+         * v14: v6.6, the lock, same rules and format). */
+        const val DOC_VERSION=14
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
-         * v16: v6.3, the agreed time of today's items). */
-        const val TIDY_VERSION=16
+         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock). */
+        const val TIDY_VERSION=17
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
-        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00")
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00",
+            14 to "b5a261c34e24 9c10a2d63f00")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

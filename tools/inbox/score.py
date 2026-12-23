@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""이음 채점기: 우편함(ieum-inbox) 저장소의 원시 이력에서 채점표 10항목을 계산한다.
+"""이음 채점기: 우편함(ieum-inbox) 저장소의 원시 이력에서 채점표 항목을 계산한다.
 
     python3 tools/inbox/score.py --inbox /path/to/ieum-inbox [--asof 2026-11-10] [--json out.json]
 
@@ -8,7 +8,7 @@
   report/*.json의 head 숫자, status/calllog.txt 이력의 시각·길이·상태 칸(이름·번호 칸은 읽어서 버림),
   app/version.json, 있으면 status/gold-commit.json·status/gold-transcript.json·status/survey.json·status/secrets-scan.json.
 - 내보내는 것: 숫자와 통과 여부뿐. 통화 내용·이름·번호는 출력하지 않는다.
-- 점수 = 통과한 항목 수(10점 만점). 관측 일수가 모자라면 통과가 아니다(이유에 적는다).
+- 점수 = 통과한 항목 수(10점 만점; 채점표 v6부터 reference_items는 값만 내고 점수에 넣지 않는다). 관측 일수가 모자라면 통과가 아니다(이유에 적는다).
 """
 from __future__ import annotations
 
@@ -433,6 +433,65 @@ def item_use(cfg, window, asof, daily, survey):
     return result(not unmet, value, "미충족: " + ", ".join(unmet) if unmet else "")
 
 
+def morning_coverage(window, asof, daily):
+    """{보고 날짜: (하트비트, report.coverage)}: 최근 14일 중 그날 아침 것임이 확인되는 것만(coverage.day가 그날)."""
+    out = {}
+    for i in range(window["calendar_days"], 0, -1):
+        day = asof - dt.timedelta(days=i)
+        beat = daily.get(day) or {}
+        cov = (beat.get("report") or {}).get("coverage") or {}
+        if cov.get("day") == day.isoformat():
+            out[day] = (beat, cov)
+    return out
+
+
+def item_silent_mornings(cfg, window, asof, daily):
+    """11. 분석된 통화가 있는데 요약이 한 줄도 안 나간 아침(채점표 v6). 카톡을 켰는데 아무 보고도 못 간 날(source none)도 센다.
+    분석된 수는 폰이 센 analyzed(v6.6부터)만 쓴다: 전체에서 대기와 실패를 빼면 기록 없이 끝난 녹음까지 분석된 것이 된다."""
+    seen = {day: v for day, v in morning_coverage(window, asof, daily).items() if isinstance(v[1].get("analyzed"), int)}
+    silent = []
+    for day, (beat, cov) in seen.items():
+        unsent = cov.get("source") == "none" and bool((beat.get("kakao") or {}).get("on"))
+        if cov["analyzed"] > 0 and (cov.get("inReport", 0) == 0 or unsent):
+            silent.append(day.isoformat())
+    return zero_days(cfg, window, seen, silent)
+
+
+def item_untold_mornings(cfg, window, asof, daily):
+    """12. 못 한 통화가 있는데 몇 건인지 말하지 않은 아침(채점표 v6). toldPending이 없는 하트비트(v6.6 전)는 관측으로 치지 않는다."""
+    seen = {day: v for day, v in morning_coverage(window, asof, daily).items() if isinstance(v[1].get("toldPending"), bool)}
+    untold = [day.isoformat() for day, (_, cov) in seen.items() if cov.get("pending", 0) > 0 and not cov["toldPending"]]
+    return zero_days(cfg, window, seen, untold)
+
+
+def zero_days(cfg, window, seen, bad):
+    value = {"days": len(bad), "of": len(seen), "which": bad}
+    if len(bad) > cfg["max_days"]:
+        return result(False, value, f"{len(bad)}일(기준 {cfg['max_days']}일)")
+    if len(seen) < window["calendar_days"]:
+        return result(False, value, f"관측 {len(seen)}/{window['calendar_days']}일")
+    return result(True, value, "")
+
+
+def item_overlapped_runs(cfg, window, asof, hourly_runs):
+    """13. 겹친 매시간 분석(채점표 v6): 모두 이미 처리돼 있어 건너뛰기만 한 실행(skipped > 0, processed 0). v6.6의 잠금이
+    지면 자가 보고 없이 끝나므로 남는 것은 잠금이 막지 못한 겹침뿐이다."""
+    since = asof - dt.timedelta(days=window["calendar_days"])
+    days, over = set(), 0
+    for started, run in {r["startedMs"]: r for r in hourly_runs if isinstance(r.get("startedMs"), (int, float))}.items():
+        day = kst_day(int(started))
+        if not since <= day < asof:
+            continue
+        days.add(day)
+        over += (run.get("skipped") or 0) > 0 and (run.get("processed") or 0) == 0
+    value = {"runs": over, "daysSeen": len(days)}
+    if over > cfg["max_runs"]:
+        return result(False, value, f"{over}번(기준 {cfg['max_runs']}번)")
+    if len(days) < window["calendar_days"]:
+        return result(False, value, f"관측 {len(days)}/{window['calendar_days']}일")
+    return result(True, value, "")
+
+
 # ---------- 전체 ----------
 
 def score(inbox: str, asof: dt.date, card: dict) -> dict:
@@ -451,6 +510,7 @@ def score(inbox: str, asof: dt.date, card: dict) -> dict:
     gold_commit = read_json(inbox, "status/gold-commit.json")
     gold_text = read_json(inbox, "status/gold-transcript.json")
     latest = beats[-1] if beats else {}
+    hourly_runs = json_history(inbox, "status/last-run-hourly.json")
     c4, c5 = items["4_commitments"], items["5_transcript"]
     out = {
         "1_report_coverage": item_report_coverage(items["1_report_coverage"], window, days, daily, reports, calls),
@@ -467,13 +527,18 @@ def score(inbox: str, asof: dt.date, card: dict) -> dict:
         "7_storage": item_storage(items["7_storage"], asof, daily),
         "8_security": item_security(items["8_security"], read_json(inbox, "app/version.json"), latest,
                                     read_json(inbox, "status/secrets-scan.json")),
-        "9_operations": item_operations(items["9_operations"], window, asof,
-                                        json_history(inbox, "status/last-run-hourly.json"),
+        "9_operations": item_operations(items["9_operations"], window, asof, hourly_runs,
                                         json_history(inbox, "status/last-run-tidy.json"), daily),
         "10_use_and_satisfaction": item_use(items["10_use_and_satisfaction"], window, asof, daily, survey),
+        "11_silent_mornings": item_silent_mornings(items["11_silent_mornings"], window, asof, daily),
+        "12_untold_mornings": item_untold_mornings(items["12_untold_mornings"], window, asof, daily),
+        "13_overlapped_runs": item_overlapped_runs(items["13_overlapped_runs"], window, asof, hourly_runs),
     }
+    for name in card.get("reference_items", []):
+        out[name]["reference"] = True
+    scored = [v for v in out.values() if not v.get("reference")]
     return {"asof": asof.isoformat(), "scorecardVersion": card["version"],
-            "score": sum(1 for v in out.values() if v["pass"]), "of": len(out), "items": out}
+            "score": sum(1 for v in scored if v["pass"]), "of": len(scored), "items": out}
 
 
 def table(report: dict) -> str:
@@ -483,7 +548,7 @@ def table(report: dict) -> str:
         value = json.dumps(item["value"], ensure_ascii=False)
         if len(value) > 160:
             value = value[:157] + "..."
-        lines.append(f"| {name} | {'통과' if item['pass'] else '실패'} | {value} | {item['reason']} |")
+        lines.append(f"| {name} | {('통과' if item['pass'] else '실패') + ('(참고)' if item.get('reference') else '')} | {value} | {item['reason']} |")
     return "\n".join(lines)
 
 

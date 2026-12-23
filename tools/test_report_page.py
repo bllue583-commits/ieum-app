@@ -76,6 +76,10 @@ class ReportPageTest(unittest.TestCase):
 
     def test_failed_calls_line_only_when_there_are_some(self):
         # v4.0 r21 review L9: head.failedCalls (the phone's webData) shows one line, only when it is above 0.
+        # v6.6: the calls without a text and those without an analysis are told apart; not known which: the words true of both.
+        self.assertIn('var untold=h.pendingCalls||0,texting=Math.min(h.untranscribedCalls||0,untold);', page())
+        self.assertIn('if(texting>0)p.appendChild(el("p","note","어제 통화 "+texting+"건은 아직 글자로 바꾸는 중이에요"));', page())
+        self.assertIn('if(untold>texting)p.appendChild(el("p","note","어제 통화 "+(untold-texting)+"건은 아직 정리하지 못했어요"));', page())
         self.assertIn('if(h.failedCalls>0)p.appendChild(el("p","note","어제 글자로 못 바꾼 통화가 "+h.failedCalls+"건 있어요"));', page())
 
     def test_board_blocks_in_order(self):

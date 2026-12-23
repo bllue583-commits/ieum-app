@@ -13,7 +13,9 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kr.callbrief.SecureSettings
 import kr.callbrief.pipeline.CallPipelineStartup
+import kr.callbrief.pipeline.CallRecord
 import kr.callbrief.pipeline.CallRecordStore
+import kr.callbrief.pipeline.CallUi
 import kr.callbrief.pipeline.OpenItem
 import kr.callbrief.pipeline.PipelineSettingsKeys
 import kr.callbrief.pipeline.TaskActions
@@ -34,7 +36,7 @@ import java.util.concurrent.TimeUnit
  * v3.5 (DESIGN_V5 2.1-2): the morning report's way in. The unique work [NAME] runs at 05:30 KST, reads the inbox's
  * `report/<today>.json` (an ETag read: unchanged costs no download) and hands it to [KakaoReport.send]. When it is not there
  * yet (404) it tries again at 05:35, 05:45 and 06:00; at 06:00 the phone sends its own short report (the open to-dos, the
- * home rule) with `report.source="phone"`. Waits for a network (WorkManager), and after 09:00 sends nothing. Each day's
+ * home rule, and from v6.6 what it already knows of yesterday's calls) with `report.source="phone"`. Waits for a network (WorkManager), and after 09:00 sends nothing. Each day's
  * chain ends by queueing the next day's 05:30.
  */
 object ReportFetch {
@@ -209,19 +211,31 @@ object ReportFetch {
     /** The open to-dos as the home screen ranks them ("먼저 볼 체크할 일" first: asked today or to check, then the newest). */
     fun phoneReport(app:Context,day:LocalDate):JSONObject {
         val open=runCatching { kr.callbrief.IeumApplication.store(app).openItems() }.getOrDefault(emptyList())
-        return phoneReport(day,open)
+        val done=runCatching { kr.callbrief.IeumApplication.store(app).analyzedCalls(day.minusDays(1)) }.getOrDefault(emptyList())
+        return phoneReport(day,open,done)
     }
-    internal fun phoneReport(day:LocalDate,open:List<OpenItem>):JSONObject {
+    /** v6.6: at most this many of yesterday's calls in the phone's own report. */
+    const val PHONE_YESTERDAY=5
+    /** [done]: yesterday's analysed work calls, newest first ([CallRecordStore.analyzedCalls]). A call that is not analysed yet
+     * is told as a count only (head.pendingCalls, put in right before the send): no name, time or length, since nobody knows yet
+     * whether it is personal. head.calls is how many were analysed, head.todayChecks the lines carried. */
+    internal fun phoneReport(day:LocalDate,open:List<OpenItem>,done:List<CallRecord> =emptyList()):JSONObject {
         val first=kr.callbrief.pipeline.HomeScreen.firstLook(open,day)
         val ranked=(first+TaskActions.ordered(open).filter { it !in first }).take(KakaoReport.TODAY_MAX)
         val today=JSONArray()
         ranked.forEach { i -> val confirm=i.status=="needs_confirmation" || i.tentative
             today.put(JSONObject().put("id",i.id).put("what",i.title).put("who",i.company ?: i.counterpart ?: "")
             .put("since",since(i.createdMs,day)).put("status",if(confirm) "확인 필요" else "").put("check",false).put("tag",tag(i,day,confirm))) }
+        val yesterday=JSONArray()
+        done.mapNotNull { c -> CallUi.firstSentence(c.summary.orEmpty()).takeIf { it.isNotBlank() }?.let { JSONObject().put("who",who(c)).put("what",it) } }
+            .take(PHONE_YESTERDAY).forEach { yesterday.put(it) }
         return JSONObject().put("day",day.toString()).put("generatedMs",clock())
-            .put("head",JSONObject().put("calls",0).put("newChecks",0).put("todayChecks",open.size).put("issues",0))
-            .put("yesterday",JSONArray()).put("today",today).put("inProgress",JSONArray()).put("check",JSONArray())
+            .put("head",JSONObject().put("calls",done.size).put("newChecks",0).put("todayChecks",today.length()).put("issues",0))
+            .put("yesterday",yesterday).put("today",today).put("inProgress",JSONArray()).put("check",JSONArray())
     }
+    /** The company, else the other person; "" when only a number is known. */
+    private fun who(c:CallRecord):String = listOf(c.analysis?.counterpartCompany,c.linkedPerson,c.analysis?.counterpartName,c.counterpart)
+        .firstOrNull { n -> n?.any { it.isLetter() }==true }.orEmpty()
     /** r18: the phone's own tag (it has no record to read): important when the due day is today or past, confirm for a to-do
      * to check, else request (the tidy's other tags need the calls). */
     internal fun tag(i:OpenItem,day:LocalDate,confirm:Boolean):String {

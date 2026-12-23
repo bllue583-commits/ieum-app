@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, tempfile, unittest
+import datetime, json, os, subprocess, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 import watchdog as w
 
@@ -620,6 +620,49 @@ class V34RoutineTest(unittest.TestCase):
             w.apply_plan("o/r", problems, gh3)
         self.assertEqual(1, len(gh3.calls))
 
+    def watch_gh(self, runs=None, created=None, code=0):
+        """The Actions API's answers about the outside watch; everything else as FakeGh."""
+        fake = self.FakeGh([])
+
+        def gh(args):
+            if "/actions/workflows/" not in args[-1]:
+                return fake(args)
+            fake.calls.append(args)
+            if code:
+                return code, '{"message":"Not Found"}'
+            return 0, json.dumps({"workflow_runs": [{"created_at": t} for t in runs]} if "/runs?" in args[-1] else {"created_at": created})
+        gh.calls = fake.calls
+        return gh
+
+    def test_the_outside_watch_v66(self):
+        iso = "2026-12-22T21:41:07Z"
+        t = w.iso_ms(iso)
+        self.assertEqual(t, w.watch_last_ms(self.watch_gh([iso])))
+        self.assertEqual(t, w.watch_last_ms(self.watch_gh([], created=iso)), "not run yet: since it is there")
+        self.assertIsNone(w.watch_last_ms(self.watch_gh(code=1)), "not on main yet, or not readable from the routine")
+        self.assertIsNone(w.watch_last_ms(self.watch_gh([None])))
+
+        def titles(at_ms):
+            return [p["title"] for p in w.evaluate(NOW, phone(), None, None, 0, watch_ms=at_ms)]
+        self.assertNotIn(w.T_WATCH_STOPPED, titles(None))
+        self.assertNotIn(w.T_WATCH_STOPPED, titles(NOW - 26 * H))
+        self.assertIn(w.T_WATCH_STOPPED, titles(NOW - 26 * H - 1))
+
+    def test_an_unread_watch_does_not_close_its_issue(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, "status/phone.json", phone())
+            for runs, closes in ((None, []), (["2026-01-01T00:00:00Z"], []), ([dt_iso(NOW - H)], [5])):
+                inner = self.watch_gh(runs, code=1 if runs is None else 0)
+
+                def gh(args):
+                    if args[:2] == ["-X", "GET"] and args[2].endswith("/issues"):
+                        return 0, json.dumps([{"number": 5, "title": w.T_WATCH_STOPPED}])
+                    return inner(args)
+                out = os.path.join(root, "plan.json")
+                self.assertEqual(0, w.main(["--root", root, "--now-ms", str(NOW), "--apply", "o/r", "--out", out], gh=gh))
+                with open(out, encoding="utf-8") as f:
+                    self.assertEqual(closes, json.load(f)["close"], runs)
+
     def test_cli_apply_in_a_repository(self):
         with tempfile.TemporaryDirectory() as root:
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
@@ -654,6 +697,10 @@ def kakao(linked=True, last=None, sent=0, failed=0, error=None, on=None):
     if on is not None:
         k["on"] = on
     return k
+
+
+def dt_iso(at_ms):
+    return datetime.datetime.fromtimestamp(at_ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class V35ReportTest(unittest.TestCase):

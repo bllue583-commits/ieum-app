@@ -227,13 +227,23 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 | 자막 조각이 버려지고 있어요 (v3.6) | `power.today`와 `power.prev` 모두 `killedChunkMs + deadlineMs`가 실행 ms(`battery.ms + plugged.ms`, 없으면 분 × 60,000)의 20% 넘음 |
 | 받아쓰기가 헛돌고 있어요 (12/11) | `power.today`의 `…Skips` 합(`levelFallingSkips` 빼고)이 300 초과, `wakeBurstMin` ≥ 3, 또는 `plugStale` ≥ 300(12/12, 수리 뒤 하루 약 100이라 올림). 본문은 숫자만(끊은 분 `wakeBurstCut`, 시스템 충전 여부 `plugStaleSysCharging`·`plugStaleSysNot`). 기준은 지난 한 달 하루 최대 101번 |
 | 아침 보고에 빠진 통화가 많아요 (v3.7) | 하트비트 `report.coverage`·`report.recent[]`(와 지난 하트비트)로 본 가장 최근 보고와 그 앞 평일 보고가 모두 `inReport / yesterdayCalls` < 80%(통화 날짜 기준 평일 이틀 연속, 주말은 건너뜀). 가장 최근 보고가 어제 보고보다 오래됐으면 건너뜀 |
+| Claude 밖 감시가 멈췄어요 (v6.6) | 앱 저장소 `inbox-watch.yml`의 마지막 예약 실행이 26시간 넘음(한 번도 안 돌았으면 파일이 올라온 때부터). `--apply`일 때만 보고, 읽지 못하면(아직 `main`에 없음, 예약 작업 환경에 권한 없음) 건너뛰고 출력에 "outside watch not readable"이라고 찍는다 |
 
-위가 `tools/inbox/watchdog.py`의 규칙 전부다(11/13, v3.5 규칙 3개, v3.6 규칙 3개, v3.7 규칙 2개, v3.8 규칙 1개 포함 이슈 제목 34개; v3.6.1에서 카드 규칙 제목이 바뀜).
+위가 `tools/inbox/watchdog.py`의 규칙 전부다(11/13, v3.5 규칙 3개, v3.6 규칙 3개, v3.7 규칙 2개, v3.8 규칙 1개 포함 이슈 제목 34개; v6.6에서 1개 더함; v3.6.1에서 카드 규칙 제목이 바뀜).
 
 토큰 이슈가 열리면: 새 토큰을 만들어 앱 저장소 비밀 `IEUM_INBOX_TOKEN`을 바꾸고 배포한다. 만료 뒤에는 폰이 업데이트도 못 받으므로 만료 전에 해야 한다. **키 교체(5절 "서명 키 교체")를 끝내기 전에는 토큰을 바꾸지 않는다**: 그 전에는 서명 키가 토큰에서 나오므로(`IEUM_SIGNING_SEED`는 비어 있음) 토큰을 바꾸면 서명이 바뀌어 업데이트가 막힌다. 교체가 끝난 뒤(`app/version.json`의 `seedIndependent=true`를 폰이 설치)에는 서명이 토큰과 무관하다. 폰이 새 버전을 받고 다음 하트비트를 올리면 이슈는 저절로 닫힌다.
 
+### Claude 밖 감시와 실행 잠금 (v6.6)
+워치독은 두 예약 작업 안에서 돌아 Claude가 멈추면 함께 멈춘다. 그래서 이 저장소의 `.github/workflows/inbox-watch.yml`이 GitHub의 예약으로 하루 다섯 번(06:40, 09:10, 13:10, 17:10, 21:10) 우편함의 `status/last-run-hourly.json`과 `last-run-tidy.json`을 본다. 예약은 기본 가지에서만 돌므로 **`main`에 있는 사본이 실제로 도는 것**이고, 원본과 시험(`tools/inbox/test_inbox_watch.py`)은 `feature/lean-calls`에 있다. 고치면 두 곳을 같게 올린다.
+- 실패 조건: 매시간 분석이 그 확인 예정 시각 기준 3시간 넘게 없음(06:40만 4시간: 04:34 실행 하나가 빠진 것으로는 울리지 않고 03:34까지 둘이 빠져야 울림), 06:40에는 오늘 새벽 정리가 없거나 보고서를 못 씀, 우편함을 세 번 읽어도 못 읽음.
+- 알림: 이 저장소에 라벨 `inbox-watch` 이슈를 하나만 열고(저장소 주인에게 배정) 계속되면 댓글을 단다. 분석과 오늘 새벽 정리가 모두 정상이면 닫는다. 로그와 이슈는 공개라서 시간 수, 참·거짓, 응답 번호만 적는다.
+- 일부러 한 번 실패: 예약 실행이 저장소 변수 `WATCH_FAIL_ONCE`(없으면 `v6.6`)의 값마다 정상인 날 한 번 실패한다. 다시 시험하려면 새 값을, 끄려면 `off`를 넣는다. 낸 적이 있는지는 이슈 본문의 표시로 안다.
+- 이 감시가 멈춘 것은 위 표의 "Claude 밖 감시가 멈췄어요"가 본다.
+
+`tools/run_lock.py`(원본 `tools/inbox/run_lock.py`, 시험 `test_run_lock.py`)는 같은 예약 작업이 둘 겹치지 않게 한다. 처리할 것이 있는 실행만 `status/hourly.lock`(새벽 정리는 `status/tidy.lock`)을 올리고, 30분이 안 된 남의 잠금이 있으면 자가 보고 없이 "다른 실행이 처리 중"으로 끝난다. 결과를 올린 뒤 지운다. 죽은 실행의 잠금은 30분 뒤 다음 실행이 넘겨받으므로 매시간 분석은 손댈 일이 없다. **새벽 정리가 중간에 죽은 뒤 30분 안에 손으로 다시 돌리면 "다른 실행이 처리 중"으로 끝난다.** 30분을 기다리거나, 먼저 돌던 실행이 정말 끝난 것을 확인하고 우편함의 `status/tidy.lock`을 지운 뒤 돌린다. 잠금을 걸 수 없으면(네트워크, 스크립트 없음) 예전처럼 그냥 돈다. 우편함 이력의 "lock on", "lock off" 커밋이 이것이다.
+
 설치와 확인(배포 때, 개발 세션):
-1. 복사는 release-apk가 한다(`tools/inbox/watchdog.py` → `tools/watchdog.py`, `docs/routines/hourly.md`·`tidy.md` → `routines/`, 바뀐 것만, version.json보다 먼저). 배포 없이 급히 바꿀 때만 손으로 ieum-inbox에 커밋한다.
+1. 복사는 release-apk가 한다(`tools/inbox/watchdog.py` → `tools/watchdog.py`, `tools/inbox/run_lock.py` → `tools/run_lock.py`, `docs/routines/hourly.md`·`tidy.md` → `routines/`, 바뀐 것만, version.json보다 먼저). 배포 없이 급히 바꿀 때만 손으로 ieum-inbox에 커밋한다.
 2. 예약 작업 환경에 ieum-inbox 이슈 쓰기 권한(gh 인증)이 있는지 본다. 없으면 워치독 단계만 건너뛰고 루틴은 계속 돈다.
 3. 수동 확인: ieum-inbox를 받은 폴더에서 `--apply` 없이 `python3 tools/watchdog.py --root . --out /tmp/ieum-watchdog-plan.json`을 돌리면 이슈를 열지 않고 지금 보이는 문제 목록만 쓴다. 실제 반영은 예약 작업 실행 기록의 마지막 줄 "watchdog: n opened, m closed"와 `gh issue list -R <owner>/ieum-inbox -l ieum-watch`로 본다.
 4. 이슈 본문은 고정 문장과 시각, 개수, 참거짓뿐이다. 우편함 파일 내용은 읽지 않는다.

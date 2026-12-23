@@ -29,7 +29,7 @@ on:
   push:
     branches: ['feature/lean-calls']
     paths: ['android/**', 'ops/update-key.pub', 'run_gradle.py', 'third_party/**', 'tools/build_android_whisper.py', 'tools/audio/**',
-            'docs/routines/**', 'tools/inbox/watchdog.py', 'tools/report_check.py', 'docs/VERSION', 'docs/UPDATE_NOTE.txt',
+            'docs/routines/**', 'tools/inbox/watchdog.py', 'tools/inbox/run_lock.py', 'tools/report_check.py', 'docs/VERSION', 'docs/UPDATE_NOTE.txt',
             '.github/workflows/release-apk.yml']
   workflow_dispatch:
     inputs:
@@ -419,7 +419,7 @@ jobs:
           fi
           # v3.4: the scheduled tasks read their instructions and the watchdog from the inbox, so the copies go up with the app
           # (before version.json, so a routine never meets a newer app with older instructions).
-          for pair in "docs/routines/hourly.md:routines/hourly.md" "docs/routines/tidy.md:routines/tidy.md" "tools/inbox/watchdog.py:tools/watchdog.py" "tools/report_check.py:tools/report_check.py"; do
+          for pair in "tools/inbox/run_lock.py:tools/run_lock.py" "docs/routines/hourly.md:routines/hourly.md" "docs/routines/tidy.md:routines/tidy.md" "tools/inbox/watchdog.py:tools/watchdog.py" "tools/report_check.py:tools/report_check.py"; do
             src=${pair%%:*}; dst=${pair#*:}
             prev=$(gh api "repos/$INBOX/contents/$dst" --jq .sha 2>/dev/null || true)
             if [ -n "$prev" ] && [ "$(git hash-object "$src")" = "$prev" ]; then continue; fi
