@@ -67,6 +67,8 @@ internal object CallDigestText {
     private const val CONFIRM="needs_confirmation"
     /** The title of a morning with nothing to do ([morning]). */
     const val NOTHING_TITLE="오늘 새로 챙길 일은 없어요"
+    /** Its body when only items that look finished are left: told, not listed and not asked about. */
+    const val ONLY_FINISHED="끝난 것으로 보이는 일만 남아 있어요"
     /** Every open check item in [ranked] order, with when it was asked for. No deadlines, no "지남" (user rule;
      * round 2: before, items without a date never reached this report). An item that may hold a misheard number ends in ", 확인 필요".
      * v6.7: the title is the first thing to do itself (never one that looks finished; none: [NOTHING_TITLE]), the body the next one. */
@@ -78,7 +80,7 @@ internal object CallDigestText {
         val itemLines=order.map { name(it)+CallUi.requested(it.createdMs).let { r -> if(r.isEmpty()) "" else ", $r" }+(if(it.tentative) ", ${CallUi.UNSURE}" else "") }
         // v3.3 (DESIGN_V4 3.3-4): the issues under way follow the check items (they always fit: the items give way to them).
         val lines=(if(issueLines.isEmpty()) more(itemLines) else moreIn(itemLines,MAX_LINES-issueLines.size))+issueLines
-        val first=order.firstOrNull()?.takeIf { it.status!=CONFIRM } ?: return Message(NOTHING_TITLE,itemLines.firstOrNull() ?: "체크할 일이 없어요",lines)
+        val first=order.firstOrNull()?.takeIf { it.status!=CONFIRM } ?: return (if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED).let { Message(NOTHING_TITLE,it,if(items.isEmpty()) issueLines else listOf(it)+issueLines) }
         return Message(name(first),itemLines.getOrNull(1) ?: listOfNotNull(CallUi.requested(first.createdMs).ifEmpty { null },CallUi.UNSURE.takeIf { first.tentative }).joinToString(", ").ifEmpty { itemLines[0] },lines)
     }
     /** v6.7: the title of the notice a locked screen shows: the morning report's own title is an item's words now. */
