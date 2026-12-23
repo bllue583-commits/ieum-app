@@ -174,7 +174,12 @@ internal object AutoClose {
             // The title and the quote in the store are the last change's: they hold from there on, from the making when there was none.
             val changed=later.lastOrNull { i -> events[i].ops.any { it.itemId==item.id && it.op=="update" && it.applied } }
             val said=linkedSetOf(first.title)
-            fun held(index:Int)=keys.isEmpty() || guarded(said.joinToString("\n")+if(changed==null || index>=changed) "\n"+item.title+"\n"+item.quote else "")
+            // Looked at again only when a title came in or the store's words begin to hold: there is a step for every call of the same people.
+            var words=0 to false;var guard=false
+            fun held(index:Int):Boolean { if(keys.isEmpty()) return true
+                val own=changed==null || index>=changed;val w=said.size to own
+                if(w!=words) { words=w;guard=guarded(said.joinToString("\n")+if(own) "\n"+item.title+"\n"+item.quote else "") }
+                return guard }
             val steps=ArrayList<Step>();steps+=Step(birth.knownMs,last,due,end,done,held(at))
             val heard=later.map { index ->
                 val e=events[index];val mine=e.ops.filter { it.itemId==item.id }

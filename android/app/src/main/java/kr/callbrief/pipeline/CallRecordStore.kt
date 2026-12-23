@@ -2149,8 +2149,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     }
     private fun closeEvents(check:()->Unit):List<AutoClose.Event> {
         val events=ArrayList<AutoClose.Event>();var after=""
-        val seen=HashMap<String,String>() // name -> company key, "" for none: the same few names come in every call
-        val company={ n:String -> seen.getOrPut(n) { findCompany(n)?.let(AutoClose::companyKey).orEmpty() }.takeIf { it.isNotEmpty() } }
+        // As [findCompany] does, read at once: a query for each name could wait each time for a write of the whole store.
+        val byName=HashMap<String,String>()
+        rows("SELECT a.name_key,a.company_id AS id FROM company_aliases a JOIN companies c ON c.id=a.company_id").forEach { byName[it.str("name_key").orEmpty()]=it.str("id")!! }
+        rows("SELECT name_key,id FROM companies ORDER BY updated_ms").forEach { byName[it.str("name_key").orEmpty()]=it.str("id")!! }
+        val company={ n:String -> byName[companyKey(n)]?.let(AutoClose::companyKey) }
         while(true) {
             check()
             val page=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id>? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL AND c.analyzed_ms IS NOT NULL ORDER BY c.record_id LIMIT $AUTO_CLOSE_PAGE",after)
