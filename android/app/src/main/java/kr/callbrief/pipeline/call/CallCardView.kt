@@ -44,7 +44,9 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                         * DESIGN_V8 6-3): the open check items in the card's order, at most [NOTICE_TASKS] ([noticeTasks], each
                         * with where it stands), how many more there are ([noticeMore]), the last call's line with its day
                         * ([lastCall]: "11/20 통화: …") and the person the notice opens ([personId]). */
-                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null) {
+                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null,
+                       /** v7.0: the item's own words at the head of each of [noticeTasks], set in bold by [noticeBig]. */
+                       val noticeNames:List<String> =emptyList()) {
         /** There is a summary or a piece of work to keep in view during the call: without one the card goes at OFFHOOK
          * instead of folding into a strip (4.2-2). */
         val hasBody:Boolean get()=rank in RANK_DUE..RANK_ONGOING
@@ -71,6 +73,8 @@ internal class CallCardView(context:Context):LinearLayout(context) {
             noticeTasks.isEmpty() && lastCall!=null -> listOfNotNull(lastCall,issue?.let { "진행 중인 일: $it" })
             else -> (noticeTasks+listOfNotNull(lastCall)).ifEmpty { noticeLines() }
         }.distinct()
+        /** v7.0: [noticeBody] as the notice draws it: the item in bold, when it was asked for in the regular weight. */
+        fun noticeBig():CharSequence = noticeBody().let { lines -> CallUi.noticeLines(lines,lines.map { noticeNames.getOrNull(noticeTasks.indexOf(it)) }) }
         /** v4.3 r24-1: under the title of the open notice, "체크할 일 외 2개" when there are more than [NOTICE_TASKS]. */
         fun noticeSummary():String? = if(noticeMore>0) "체크할 일 외 ${noticeMore}개" else null
         /** What the locked screen may show when the user allows it ("잠금 화면에서도 이름과 한 줄 보기", DESIGN_V4 3.1-5): the name
@@ -175,10 +179,10 @@ internal class CallCardView(context:Context):LinearLayout(context) {
             /** An item's words: the title and where it stands ([statusWords]: "견적서 보내기, 메일에서 끝난 것으로 보여요",
              * "견적서 보내기, 어제 요청"), within [max]. v3.5 r15-0: never a deadline. */
             private fun taskWords(t:ContactCard.Task,now:Long,max:Int):String {
-                val title=safe(CallUi.clean(t.title))!!
-                val status=statusWords(t,now)
-                return cut(title,(max-status.length-2).coerceAtLeast(LINE_CHARS/2))+", "+status
+                return taskName(t,now,max)+", "+statusWords(t,now)
             }
+            private fun taskName(t:ContactCard.Task,now:Long,max:Int):String =
+                cut(safe(CallUi.clean(t.title))!!,(max-statusWords(t,now).length-2).coerceAtLeast(LINE_CHARS/2))
 
             /** The card of [card] at [now] (KST), 4.2-3. The first line is, in this order: ① an open item due from yesterday to 7 days
              * ahead, ② an item marked "확인 필요" (the badge goes in front), ③ the first sentence of the last call's summary when that
@@ -225,7 +229,8 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 // The badge takes the room of about four letters.
                 return Content(name,first,rank,who,unsure,next?.let { cut(safe(CallUi.clean(it.title))!!,if(unsure(it)) ROW_CHARS-4 else ROW_CHARS) },next?.let(::unsure)==true,
                     (rest.size-1).coerceAtLeast(0),issue,companyName.takeIf { person!=null },tasks.firstOrNull()?.takeIf { leads(it,now) }?.let { safe(it.title) },
-                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId)
+                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId,
+                    noticeNames=tasks.take(NOTICE_TASKS).map { taskName(it,now,NOTICE_CHARS) })
             }
             /** A number without a card (only when the user asked for those): what the phone's call log says of it, if anything. */
             fun unknown(logLine:String?)=Content(UNKNOWN,UNKNOWN,RANK_UNKNOWN,safe(logLine) ?: "통화기록에 없는 번호예요",unknown=true)

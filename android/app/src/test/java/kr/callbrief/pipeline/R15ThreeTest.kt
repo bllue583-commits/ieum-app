@@ -185,7 +185,7 @@ class R15ThreeTest:ProtectedTextHostTestBase() {
         assertEquals(listOf("unsure","now","yes","mid","old","chk"),CallDigestText.ranked(items,today).map { it.id })
         val m=CallDigestText.morning(items,today)
         assertEquals("숫자 확인",m.title)
-        assertTrue(m.lines[2],m.lines[2].startsWith("[△△철강] 어제 요청"));assertTrue(m.lines.last(),m.lines.last().startsWith("확인할 일, "))
+        assertTrue(m.lines[2],m.lines[2].startsWith("어제 요청, △△철강, "));assertTrue(m.lines.last(),m.lines.last().startsWith("확인할 일, "))
     }
 
     // ---- 3. the 알림 light and the evening self-check ----

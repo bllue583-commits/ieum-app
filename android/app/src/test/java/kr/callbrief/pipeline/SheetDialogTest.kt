@@ -184,8 +184,8 @@ class SheetDialogTest:ProtectedTextHostTestBase() {
         val d=CallUi.sheetDialog(a,"속도 측정 결과",message="녹음 40초를 처리했어요.",secondary="확인")
         assertTrue(CallUi.night)
         val frame=d.find("sheet_root").parent.parent as View
-        assertEquals(android.graphics.Color.parseColor("#1A1F26"),(frame.background as android.graphics.drawable.GradientDrawable).color!!.defaultColor)
-        assertEquals(android.graphics.Color.parseColor("#F2F4F6"),(d.find("sheet_title") as TextView).currentTextColor)
+        assertEquals(android.graphics.Color.parseColor("#1E2531"),(frame.background as android.graphics.drawable.GradientDrawable).color!!.defaultColor)
+        assertEquals(android.graphics.Color.parseColor("#F1F4F8"),(d.find("sheet_title") as TextView).currentTextColor)
         assertNull("one button only",d.window!!.decorView.findViewWithTag<View>("sheet_primary"))
         d.find("sheet_secondary").performClick();assertFalse(d.isShowing)
     }

@@ -472,10 +472,6 @@ internal object CallUi {
         background=sheet(a,fill,radius=8);setPadding(dp(a,10),dp(a,3),dp(a,10),dp(a,3));gravity=Gravity.CENTER
         layoutParams=LinearLayout.LayoutParams(-2,-2).apply { topMargin=dp(a,6) }
     }
-    /** Neutral badge for a company inside a row. */
-    fun chip(a:Context,value:String)=badgeText(a,value,SUBTLE).apply {
-        background=sheet(a,CHIP,radius=8);setPadding(dp(a,8),dp(a,2),dp(a,8),dp(a,2));gravity=Gravity.CENTER;setLineSpacing(0f,1.1f)
-    }
     fun gap(a:Context,h:Int=12)=View(a).apply { layoutParams=LinearLayout.LayoutParams(-1,dp(a,h)) }
     fun divider(a:Context)=View(a).apply { setBackgroundColor(LINE);layoutParams=LinearLayout.LayoutParams(-1,dp(a,1)).apply { topMargin=dp(a,12);bottomMargin=dp(a,12) } }
     /** A grey hairline inside a grouped list, inset by [inset] dp on the left. */
@@ -484,6 +480,18 @@ internal object CallUi {
     /** "오늘 요청", "어제 요청", "10월 28일 요청". */
     fun requested(ms:Long)=if(ms<=0) "" else when(val d=CallRecordStore.kstDay(ms)) {
         today() -> "오늘 요청";today().minusDays(1) -> "어제 요청";else -> DateTimeFormatter.ofPattern("M월 d일",Locale.KOREAN).format(d)+" 요청" }
+
+    /** v7.0: the open text of a notice, one item per line: the item's own words ([names], at the head of its line) in bold, and each
+     * word group after them ("어제 요청", "확인 필요") kept together where the line wraps. A line without a name stays as it is. A
+     * notice's letters and colours are the phone's own, so weight and line breaks are all there is to shape. */
+    fun noticeLines(lines:List<String>,names:List<String?>):CharSequence = android.text.SpannableStringBuilder().apply {
+        lines.forEachIndexed { i,line ->
+            if(i>0) append('\n')
+            val name=names.getOrNull(i)?.takeIf { it.isNotEmpty() && line.startsWith(it) } ?: run { append(line);return@forEachIndexed }
+            append(name,android.text.style.StyleSpan(Typeface.BOLD),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(line.substring(name.length).split(", ").joinToString(", ") { it.replace(' ','\u00A0') })
+        }
+    }
 
     /** A horizontal row that stacks itself when it is too narrow, so no text is ever squeezed into a column of single letters.
      * Child [flex] takes the room left by the others; the row stays side by side while that room is at least
@@ -953,12 +961,6 @@ internal object CallUi {
     // ---- "확인 필요" (DESIGN_V4 3.1-2; moved here from the check rows in v3.3 r13-3) ----------------------------------------
     /** An item whose numbers or date may have been misheard (tentative). */
     const val UNSURE="확인 필요"
-    /** Letters of the badge: the same dark ink on the amber of both themes (well above 4.5:1). */
-    private const val BADGE_INK=0xFF191F28.toInt()
-    /** "확인 필요": 18sp bold, dark letters on [AMBER_RAIL]; the words themselves carry the meaning, not the colour. */
-    fun unsureBadge(a:Context)=text(a,UNSURE,18f,true,BADGE_INK).apply {
-        tag="task_unsure";background=sheet(a,AMBER_RAIL,radius=8);setPadding(dp(a,10),dp(a,2),dp(a,10),dp(a,2))
-        gravity=Gravity.CENTER;contentDescription="숫자나 날짜를 확인해 주세요" }
     /** The pill of a check item's state: "끝났는지 확인" for an item the AI thinks is finished (so it is not mixed up with [UNSURE]). */
     fun stateWords(status:String)=if(status=="needs_confirmation") "끝났는지 확인" else taskStatus(status)
     /** [title] without a leading "김민수 님께" / "김민수 과장에게" when it names [person], the one the META line shows (DESIGN_V4 3.1-4,

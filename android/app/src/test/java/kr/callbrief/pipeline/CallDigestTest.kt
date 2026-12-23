@@ -102,8 +102,8 @@ class CallDigestTest:ProtectedTextHostTestBase() {
         val today=LocalDate.of(2026,11,7);val at=kst("2026-11-06T10:00:00")
         fun item(id:String,title:String,status:String="open",company:String?=null,tentative:Boolean=false,ms:Long=at)=CallTodoItem(id,title,"",status,1,company,ms,null,tentative)
         val m=CallDigestText.morning(listOf(item("a","끝난 듯한 일","needs_confirmation",ms=at+2),item("b","견적서 보내기",company="가나건설",ms=at+1),item("c","도면 받기")),today)
-        assertEquals("[가나건설] 견적서 보내기",m.title);assertEquals("도면 받기, 어제 요청",m.text)
-        assertEquals(listOf("[가나건설] 견적서 보내기, 어제 요청","도면 받기, 어제 요청","끝난 듯한 일, 어제 요청"),m.lines)
+        assertEquals("견적서 보내기, 가나건설",m.title);assertEquals("도면 받기, 어제 요청",m.text)
+        assertEquals(listOf("어제 요청","도면 받기, 어제 요청","끝난 듯한 일, 어제 요청"),m.lines)
         assertEquals("오늘 챙길 일이 있어요",CallDigestText.publicTitle(CallDigestSchedule.MORNING,m))
         val one=CallDigestText.morning(listOf(item("b","30톤 반입 확인",tentative=true)),today)
         assertEquals("30톤 반입 확인",one.title);assertEquals("어제 요청, 확인 필요",one.text)
@@ -113,6 +113,23 @@ class CallDigestTest:ProtectedTextHostTestBase() {
         assertEquals("오늘 새로 챙길 일은 없어요",none.title);assertEquals("체크할 일이 없어요",none.text);assertTrue(none.lines.isEmpty())
         assertEquals(none.title,CallDigestText.publicTitle(CallDigestSchedule.MORNING,none))
         assertEquals("the evening's is a count","녹음 3개",CallDigestText.publicTitle(CallDigestSchedule.EVENING,CallDigestText.Message("녹음 3개","가")))
+    }
+
+    /** v7.0: a title too long for the phone's one line is said whole in the first line; what to do is bold, never the company, the
+     * day, "외 n개" or the work under way; the words of one group stay on one line. */
+    @Test fun theMorningNoticeSetsWhatToDoInBold() {
+        val today=LocalDate.of(2026,11,7);val at=kst("2026-11-06T10:00:00")
+        fun item(id:String,title:String,company:String?=null,tentative:Boolean=false,ms:Long)=CallTodoItem(id,title,"","open",1,company,ms,null,tentative)
+        fun bold(c:CharSequence)=(c as android.text.Spanned).let { s -> s.getSpans(0,s.length,android.text.style.StyleSpan::class.java).sortedBy(s::getSpanStart).map { s.substring(s.getSpanStart(it),s.getSpanEnd(it)) } }
+        val long="지하 2층 분전반 도면 수정본 받기"
+        val m=CallDigestText.morning(listOf(item("a",long,"가나건설",ms=at+2),item("b","30톤 반입 확인","다라철강",ms=at+1)),today,listOf(Issue("철근 단가","회신 대기",emptyList())))
+        assertEquals("$long, 가나건설",m.title)
+        assertEquals(listOf("$long, 가나건설, 어제 요청","30톤 반입 확인, 다라철강, 어제 요청","진행 중, 철근 단가: 회신 대기"),m.lines)
+        assertEquals(listOf(long,"30톤 반입 확인"),bold(m.big()))
+        assertEquals("$long, 가나건설, 어제\u00A0요청",m.big().lines().first())
+        val short=CallDigestText.morning(List(9) { item("i$it","일 $it",ms=at-it) },today)
+        assertEquals("어제 요청",short.big().lines().first());assertEquals((1..5).map { "일 $it" },bold(short.big()));assertTrue(short.lines.last().startsWith("외 "))
+        val updated=CallDigestText.withUpdate(short,true);assertEquals(CallDigestText.UPDATE_LINE,updated.big().lines().last());assertEquals((1..5).map { "일 $it" },bold(updated.big()))
     }
 
     @Test fun nextRunIsTheNextKstHour() {

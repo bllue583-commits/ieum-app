@@ -153,11 +153,11 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
 
     @Test fun chipWordsAreFactsAndShort() {
         val base=CallCardView.Content.of(card(),now)
-        assertEquals("할 일 2건",CallCardOverlay.chipText(base))
+        assertEquals("체크 2건",CallCardOverlay.chipText(base))
         val many=base.copy(noticeTasks=List(3) { "x" },noticeMore=9)
-        assertEquals("할일 12건",CallCardOverlay.chipText(many))
-        assertEquals("할일 99+",CallCardOverlay.chipText(base.copy(noticeTasks=List(3) { "x" },noticeMore=200)))
-        assertEquals("할 일 1건",CallCardOverlay.chipText(base.copy(noticeTasks=listOf("x"),noticeMore=0)))
+        assertEquals("체크 12건",CallCardOverlay.chipText(many))
+        assertEquals("체크 99+",CallCardOverlay.chipText(base.copy(noticeTasks=List(3) { "x" },noticeMore=200)))
+        assertEquals("체크 1건",CallCardOverlay.chipText(base.copy(noticeTasks=listOf("x"),noticeMore=0)))
         val none=base.copy(noticeTasks=emptyList(),noticeMore=0)
         // No open item: no words (the icon alone).
         assertNull(CallCardOverlay.chipText(none))
