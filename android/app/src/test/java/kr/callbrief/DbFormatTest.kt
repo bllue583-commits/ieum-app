@@ -91,24 +91,25 @@ class DbFormatTest : ProtectedTextHostTestBase() {
         assertEquals("and format 1 when that is stored",1,st.last)
     }
 
-    /** v5.7: a store proved under [DbFormat.PROOF_TAG] by an earlier build (the phone's v5.6) is written in format 2 without a
+    /** v5.7: a store proved under [DbFormat.PROOF_TAG] by an earlier build is written in format 2 without a
      * new proof; one proved under another tag is proved once. */
     @Test fun aStoreAlreadyProvedUnderTheTagIsNotProvedAgain() {
         SecureSettings(app).update { it.put(DbFormat.KEY,2) }
         val tag=java.io.File(ProtectedDatabase.file(app,GeneralLocalStore.DATABASE).path+".lean-proved")
         fun write(x:Int) { st.last=0;GeneralLocalStore.openPort(app).use { it.execute("CREATE TABLE IF NOT EXISTS tag_probe(x)");it.execute("INSERT INTO tag_probe VALUES($x)") } }
-        write(1);assertEquals(2,st.last);assertEquals("v1082",tag.readText())
+        write(1);assertEquals(2,st.last);assertEquals(DbFormat.PROOF_TAG,tag.readText())
         val proved=st.proved
         write(2);assertEquals(2,st.last);assertEquals("the store opened again: no new proof",proved,st.proved)
-        tag.writeText("v1081");write(3)
-        assertEquals("another tag: proved once",proved+1,st.proved);assertEquals(2,st.last);assertEquals("v1082",tag.readText())
+        tag.writeText("v1082");write(3)
+        assertEquals("another tag: proved once",proved+1,st.proved);assertEquals(2,st.last);assertEquals(DbFormat.PROOF_TAG,tag.readText())
     }
 
     /** v5.7: the proof's tag and the snapshot and restore code it was proved with, every pair so far, the present one last.
      * Never edit a line: after a change to ProtectedDatabase.java, give [DbFormat.PROOF_TAG] a value not in this list and add
      * the new pair, so the phone proves the new code. */
     private val proofPairs=listOf(
-        "v1082" to "434416d26bc226b4f8eaf7850b7ffcce463bd888082ac8a176a06ab102b3debf")
+        "v1082" to "434416d26bc226b4f8eaf7850b7ffcce463bd888082ac8a176a06ab102b3debf",
+        "v5.7-buffered" to "16c48d706b6c66aa69974096bfd30b2672387d880707780bbc1f90f0d6cedcc0")
     @Test fun theProofTagChangesWithTheSnapshotCode() {
         val path="call-core-android/src/main/java/kr/co/callsummary/core/android/ProtectedDatabase.java"
         val file=listOf("../$path","android/$path").map { java.io.File(it) }.first { it.isFile }

@@ -94,6 +94,8 @@ public final class DiscoveryTypes {
         default void endDecisions(Selection selected) {}
         Metadata stat(Selection selected,String documentId) throws Exception;
         InputStream open(Selection selected,String documentId) throws Exception;
+        /** v5.7: when the recording was made (wall time; 0: not known), for how often a failed file is tried again. */
+        default long recordedAtMs(Metadata metadata) { return metadata.modifiedMs==null?0:metadata.modifiedMs; }
     }
     public static final class Decision {
         public final Permission permission; public final long revision; public final String subjectRef;

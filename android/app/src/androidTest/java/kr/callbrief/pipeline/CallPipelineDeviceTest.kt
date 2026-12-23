@@ -80,6 +80,42 @@ class CallPipelineDeviceTest {
         report("t0_bench",JSONObject().put("ok",true).put("numbers",r.count { it.isDigit() }))
     }
 
+    /** v5.7: writing a sealed store of 32,000 rows in format 2 takes at most half again as long as in format 1 (12/22: 17 s
+     * against 2-5 s on the phone, unseen because no test had a store of that size on a real Android). `writerMs` is the same run
+     * of small writes through a bare OutputStreamWriter and a buffered one, for the cause. */
+    @Test fun t0_formatTwoWritesAsFastAsFormatOne() {
+        val name="speed-probe.db";val file=kr.co.callsummary.core.android.ProtectedDatabase.file(context,name)
+        fun clear() { file.parentFile?.listFiles()?.filter { it.name.startsWith(name) }?.forEach { it.delete() } }
+        clear()
+        try {
+            kr.co.callsummary.core.android.AndroidSqlPort(context,name,"CREATE TABLE w(id INTEGER PRIMARY KEY,a INTEGER,b INTEGER,c INTEGER,d TEXT,e TEXT,f TEXT,g TEXT,h TEXT,i INTEGER)".byteInputStream()).use { p ->
+                p.requireProtectedPersistence()
+                fun write(lean:Boolean,n:Int):List<Long> {
+                    kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(if(lean) setOf(name) else emptySet(),"speed")
+                    kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name)
+                    repeat(n) { p.execute("UPDATE w SET a=a+1 WHERE id=1") }
+                    assertEquals(if(lean) 2 else 1,kr.co.callsummary.core.android.ProtectedDatabase.leanStats(name).last)
+                    return kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name).map { it[1] }.also { assertEquals(n,it.size) }
+                }
+                kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(emptySet(),"speed")
+                p.execute("INSERT INTO w WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<32000) "+
+                    "SELECT x,x*7919,1766000000000+x,NULL,hex(randomblob(16)),hex(randomblob(32)),'STORED','a/b '||x,'통화 '||x,x%5 FROM n")
+                write(true,1);write(false,1) // the proof, and both paths warm
+                val one=ArrayList<Long>();val two=ArrayList<Long>()
+                repeat(3) { one+=write(false,2);two+=write(true,2) }
+                fun mid(l:List<Long>)=l.sorted()[l.size/2]
+                fun small(buffered:Boolean):Long { val t=System.nanoTime();val out=java.io.ByteArrayOutputStream(1 shl 20)
+                    val w=java.io.OutputStreamWriter(out,Charsets.UTF_8);val j=android.util.JsonWriter(if(buffered) java.io.BufferedWriter(w,1 shl 16) else w)
+                    j.beginArray();repeat(320_000) { j.value("v$it") };j.endArray();j.flush();return (System.nanoTime()-t)/1_000_000L }
+                small(false);small(true)
+                report("t0_store_write",JSONObject().put("rows",32000).put("oneMs",JSONArray(one)).put("twoMs",JSONArray(two)).put("oneMid",mid(one)).put("twoMid",mid(two))
+                    .put("twoBytes",kr.co.callsummary.core.android.ProtectedDatabase.leanStats(name).plainBytes)
+                    .put("writerMs",JSONObject().put("bare",small(false)).put("buffered",small(true))))
+                assertTrue("format 2 ${mid(two)} ms, format 1 ${mid(one)} ms",mid(two)<=mid(one)*3/2)
+            }
+        } finally { kr.callbrief.DbFormat.loadFrom(context);clear() }
+    }
+
     @Test fun t1_modelDownloadsAndVerifies() {
         val model=model()
         val started=System.currentTimeMillis()

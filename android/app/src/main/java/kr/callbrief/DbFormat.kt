@@ -30,10 +30,10 @@ internal object DbFormat {
         ProtectedDatabase.leanWrites(if(lean) setOf(GeneralLocalStore.DATABASE) else emptySet(),PROOF_TAG)
     }
     /** v5.7: what the round-trip proof is proved for. Not the build number any more: the proof runs inside the store's lock (17 s
-     * on the phone) and has nothing new to show while the snapshot and restore code is the same. This is the tag v5.6 left on
-     * the phone. It changes whenever ProtectedDatabase.java changes (DbFormatTest holds the pair), to a value never used
+     * on the phone) and has nothing new to show while the snapshot and restore code is the same. v5.6 left "v1082" on
+     * the phone; v5.7 made the writing of format 2 faster and proves it once more. It changes whenever ProtectedDatabase.java changes (DbFormatTest holds the pair), to a value never used
      * before; the phone then proves once more. A proof that failed under a tag also stays failed until the tag changes. */
-    const val PROOF_TAG="v1082"
+    const val PROOF_TAG="v5.7-buffered"
     /** Called where the store opens: the stored format before the first write. Never throws. The proof's tag is named first, so a
      * process whose settings cannot be read still knows it (P6 needs it; v5.2 M1). */
     fun loadFrom(context:Context) {

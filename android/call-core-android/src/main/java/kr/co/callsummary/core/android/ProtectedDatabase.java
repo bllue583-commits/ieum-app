@@ -379,12 +379,12 @@ public final class ProtectedDatabase implements AutoCloseable {
                 // the whole-store snapshot is skipped (r8-1). Any change, even one rolled back, takes the snapshot as before.
                 changesAfter=changes();schemaAfter=schemaVersion();
                 boolean unchanged=changesAfter==sealedChanges&&schemaAfter==sealedSchema&&changesAfter>=0;
-                if(outer&&!unchanged){plain=writeSnapshot();if(!Arrays.equals(lastPlain,plain)){
+                if(outer&&!unchanged){long s0=System.nanoTime();plain=writeSnapshot();if(!Arrays.equals(lastPlain,plain)){
                     SecretKey key;try{key=existingKey();}catch(Exception e){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     if(key==null){verified=false;throw error("TEXT_STORE_KEY_UNAVAILABLE");}
                     try{persist(plain,key);}catch(CoreException e){if(e.code.startsWith("TEXT_STORE_KEY")||e.code.equals("TEXT_STORE_AUTHENTICATION_FAILED"))verified=false;throw e;}
                     durable=true;
-                }}
+                }noteSeal(storeName(path),(System.nanoTime()-s0)/1_000_000L);}
                 db.setTransactionSuccessful();if(outer&&plain!=null){if(lastPlain!=null)Arrays.fill(lastPlain,(byte)0);lastPlain=plain.clone();sealedChanges=changesAfter;sealedSchema=schemaAfter;}
                 done.addAll(pendingDone);return result;
             }catch(CoreException e){noteCapacity(e,path);throw e;}catch(RuntimeException e){if(durable)held=true;throw e;}
@@ -438,6 +438,18 @@ public final class ProtectedDatabase implements AutoCloseable {
      * the store was read in when this process opened it (0: not opened), the plain bytes of the last seal or open (-1: none)
      * and the writes made in format 2 because format 1 was over the 16 MiB line (P6). */
     public static final class LeanStats{public volatile int last,opened,proved,mismatches,errors,forced;public volatile long proofMs=-1,plainBytes=-1;}
+    /** v5.7, measurement only: how long each whole-store write took (snapshot, encryption and file; a first format-2 proof in it
+     * too), per store name. A snapshot that came out as the file already is counts as well: it costs nearly the same. */
+    private static final class Seals{long count;final ArrayDeque<long[]> kept=new ArrayDeque<>();}
+    private static final Map<String,Seals> SEALS=new HashMap<>();
+    private static final int SEALS_KEPT=4096;
+    private static void noteSeal(String name,long ms){synchronized(SEALS){Seals s=SEALS.computeIfAbsent(name,k->new Seals());s.count++;
+        if(s.kept.size()>=SEALS_KEPT)s.kept.removeFirst();s.kept.addLast(new long[]{System.currentTimeMillis(),ms});}}
+    /** Whole-store writes of [name] in this process so far. */
+    public static long sealCount(String name){synchronized(SEALS){Seals s=SEALS.get(name);return s==null?0:s.count;}}
+    /** The writes of [name] since the last call, oldest first: {wall time, milliseconds} each. */
+    public static List<long[]> takeSeals(String name){synchronized(SEALS){Seals s=SEALS.get(name);if(s==null)return new ArrayList<>();
+        List<long[]> r=new ArrayList<>(s.kept);s.kept.clear();return r;}}
     private static final Map<String,LeanStats> LEAN=new java.util.concurrent.ConcurrentHashMap<>();
     public static LeanStats leanStats(String name){return LEAN.computeIfAbsent(name,k->new LeanStats());}
     /** Proof tries per build before that build writes format 1 (design v5.2 P1: the first try and one more). */
@@ -527,7 +539,9 @@ public final class ProtectedDatabase implements AutoCloseable {
     private static byte[] snapshotLean(SQLiteDatabase db){
         Buffer bytes=new Buffer(1<<20);
         try{
-            android.util.JsonWriter w=new android.util.JsonWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8));
+            // v5.7: buffered. JsonWriter hands on every quote, comma and value by itself, and a bare OutputStreamWriter ran its
+            // encoder for each: millions of calls for a store of 30,000 rows (about 17 s a write on the phone, 12/22).
+            android.util.JsonWriter w=new android.util.JsonWriter(new BufferedWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8),1<<16));
             w.beginObject().name("format").value(2).name("objects").beginArray();
             try(Cursor c=db.rawQuery("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,name",null)){
                 while(c.moveToNext())w.beginObject().name("type").value(c.getString(0)).name("name").value(c.getString(1)).name("sql").value(c.getString(2)).endObject();

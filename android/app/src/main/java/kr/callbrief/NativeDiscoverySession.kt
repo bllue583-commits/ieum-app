@@ -71,6 +71,7 @@ internal class NativeDiscoverySession(
             val accepted=page.documents.map { m->checkNotNull(lastDocuments[m.documentId]).also{check(metadata(it)==m) { "SOURCE_METADATA_CHANGED" }} }
             store.rememberDiscoveryDocuments(selection,accepted.filter { !skipped(it) })
         }
+        override fun recordedAtMs(m:Metadata):Long=DiscoveryCutoff.startedAtMs(m.displayName) ?: m.modifiedMs ?: 0L
         override fun stat(s:Selection,id:String):Metadata {
             check(s==selection);val d=lastDocuments[id] ?: store.discoveryDocumentById(selection,id,queue.snapshot())
             val current=source.stat(d);check(current.documentId==id && current.uri==d.uri) { "SOURCE_IDENTITY_CHANGED" };return metadata(current)
