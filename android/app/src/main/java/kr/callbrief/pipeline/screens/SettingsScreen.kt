@@ -5,7 +5,10 @@ import android.view.View
 import android.widget.*
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kr.callbrief.SecureSettings
 import kr.callbrief.pipeline.report.KakaoReport
@@ -275,9 +278,10 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
     }
 
     /** Reads everything and draws the page; with [full] false only the status lights are drawn again (after a switch or a slider,
-     * whose own state is already on the screen). */
+     * whose own state is already on the screen). One at a time, in the order asked (v6.1): two at once could end the other way
+     * round, and what was read before a save was drawn over what was read after it, for good. */
     private fun refresh(full:Boolean=true) {
-        a.lifecycleScope.launch {
+        a.lifecycleScope.launch { refreshing.withLock {
             val result=runCatching { withContext(Dispatchers.IO) {
                 val snap=runCatching { settings().snapshot() }
                 val s=snap.getOrDefault(JSONObject())
@@ -306,16 +310,18 @@ internal class SettingsScreen(a:MainActivity):AppScreen(a) {
                 if(!drawn) { page.removeAllViews();CallUi.band(page,"설정");CallUi.retryCard(page,"설정을 읽지 못했어요. 다시 불러와 주세요.") { page.removeAllViews();enter() } }
                 else Toast.makeText(a,"설정을 새로 읽지 못했어요.",Toast.LENGTH_SHORT).show()
             }
-        }
+        } }
     }
+    private val refreshing=Mutex()
 
     /** Runs a settings write off the main thread. [redraw]: the page is read and drawn again after it (its place kept); without,
-     * only the status lights are. A failed write always draws the page again, so a switch shows what is really saved. */
+     * only the status lights are. A failed write always draws the page again, so a switch shows what is really saved. The write and
+     * what follows from it (the alarms of a new hour) are not cut off when the page closes right after ([leave]'s last save). */
     private fun save(hoursChanged:Boolean=false,redraw:Boolean=true,done:()->Unit={},block:(JSONObject)->Unit) {
         a.lifecycleScope.launch {
-            val ok=withContext(Dispatchers.IO) { runCatching { settings().update(block) }.isSuccess }
+            val ok=withContext(NonCancellable) { withContext(Dispatchers.IO) { runCatching { settings().update(block) }.isSuccess }
+                .also { if(it) CallPipelineStartup.settingsChanged(a,hoursChanged) } }
             if(!ok) Toast.makeText(a,"설정을 저장하지 못했어요.",Toast.LENGTH_LONG).show()
-            else CallPipelineStartup.settingsChanged(a,hoursChanged)
             done()
             if(live()) refresh(full=redraw || !ok)
         }

@@ -37,8 +37,8 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
     private fun tagged(a:android.app.Activity,prefix:String)=views(a.window.decorView).filter { (it.tag as? String)?.startsWith(prefix)==true }
     // A wall-clock deadline, not a count of tries: the saves and the page load run on the IO thread, and on a busy CI
     // runner 400 tries of 10 ms (4 s) ran out twice (12/7) while the code under test was unchanged.
-    private fun settle(check:()->Boolean) { val end=System.nanoTime()+15_000_000_000L
-        while(System.nanoTime()<end) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle in 15 s") }
+    private fun settle(what:String="",check:()->Boolean) { val end=System.nanoTime()+15_000_000_000L
+        while(System.nanoTime()<end) { shadowOf(Looper.getMainLooper()).idle();if(check())return;Thread.sleep(10) };fail("UI did not settle in 15 s: $what") }
     private val app get()=RuntimeEnvironment.getApplication()
     private fun title(a:MainActivity)=(tag(a,"page_title") as? TextView)?.text?.toString()
     private fun sheet():Dialog=ShadowDialog.getLatestDialog().also { assertTrue(it.isShowing) }
@@ -168,7 +168,7 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
         PreviewSeed.ensure(app)
         val key=PipelineSettingsKeys.EVENING_HOUR
         val a=launchMain(Screen.SETTINGS)
-        settle { tag(a,"hour_bar_$key")!=null && tag(a,"report_problem")!=null }
+        settle("the page is drawn") { tag(a,"hour_bar_$key")!=null && tag(a,"report_problem")!=null }
         val bar=tag(a,"hour_bar_$key") as SeekBar
         val listener=shadowOf(bar).onSeekBarChangeListener
         val start=SecureSettings(app).snapshot().optInt(key,19)
@@ -178,17 +178,44 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
         pause(300)
         assertEquals(start,SecureSettings(app).snapshot().optInt(key,19))
         pause(500)
-        settle { SecureSettings(app).snapshot().optInt(key,19)==22 }
-        settle { tag(a,"settings_status")!=null }
+        settle("the hour is saved") { SecureSettings(app).snapshot().optInt(key,19)==22 }
+        settle("the lights are there") { tag(a,"settings_status")!=null }
         assertSame("the slider was not drawn again",bar,tag(a,"hour_bar_$key"))
         // A switch: its words change and it stays the same view.
         val consent=tag(a,"consent_switch") as android.widget.Switch
         consent.isChecked=false
         assertEquals("꺼짐: 정리하지 않아요",consent.text.toString())
-        settle { !SecureSettings(app).snapshot().optBoolean(PipelineSettingsKeys.CONSENT_GRANTED,true) }
+        settle("the switch is saved") { !SecureSettings(app).snapshot().optBoolean(PipelineSettingsKeys.CONSENT_GRANTED,true) }
         // The lights follow (consent off is amber); the switch is the same view.
-        settle { views(tag(a,"status_analyze")).filterIsInstance<TextView>().any { it.text.toString().contains("정리 동의가 꺼져 있어요") } }
+        settle("the lights follow the switch") { views(tag(a,"status_analyze")).filterIsInstance<TextView>().any { it.text.toString().contains("정리 동의가 꺼져 있어요") } }
         assertSame(consent,tag(a,"consent_switch"))
+    }
+
+    /** v6.1: the page read for one save takes long and another save comes meanwhile: what was read last is what stays. Before,
+     * the slow one was drawn over it (the wait of the test above that ended a CI run now and then). */
+    @Test fun aSlowReadDoesNotDrawOverANewerOne() {
+        PreviewSeed.ensure(app)
+        val key=PipelineSettingsKeys.EVENING_HOUR
+        val a=launchMain(Screen.SETTINGS)
+        settle("the page is drawn") { tag(a,"hour_bar_$key")!=null && tag(a,"settings_status")!=null }
+        fun off()=views(tag(a,"status_analyze")).filterIsInstance<TextView>().any { it.text.toString().contains("정리 동의가 꺼져 있어요") }
+        val began=java.util.concurrent.CountDownLatch(1);val go=java.util.concurrent.CountDownLatch(1);val reads=java.util.concurrent.atomic.AtomicInteger()
+        // The settings are read before this hook: the first read holds the switch as it was.
+        SettingsScreen.firstPassHook={ if(reads.incrementAndGet()==1) { began.countDown();go.await(60,java.util.concurrent.TimeUnit.SECONDS) };null }
+        try {
+            val bar=tag(a,"hour_bar_$key") as SeekBar
+            bar.progress=21;shadowOf(bar).onSeekBarChangeListener.onProgressChanged(bar,21,true);pause(800)
+            settle("the slow read began") { began.count==0L }
+            (tag(a,"consent_switch") as android.widget.Switch).isChecked=false
+            settle("the switch is saved") { !SecureSettings(app).snapshot().optBoolean(PipelineSettingsKeys.CONSENT_GRANTED,true) }
+            // Time for the newer read to come and be drawn first, as it was before.
+            val end=System.nanoTime()+2_000_000_000L
+            while(System.nanoTime()<end && !off()) { shadowOf(Looper.getMainLooper()).idle();Thread.sleep(10) }
+            go.countDown()
+            settle("both were read") { reads.get()>=2 }
+            repeat(50) { shadowOf(Looper.getMainLooper()).idle();Thread.sleep(10) }
+            settle("the newer one stays") { off() }
+        } finally { go.countDown();SettingsScreen.firstPassHook=null }
     }
 
     @Test fun anEmptyRecordingIsNoFailureAndALightGoesToItsGroup() {
