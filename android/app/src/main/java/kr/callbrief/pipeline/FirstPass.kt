@@ -173,6 +173,8 @@ internal object FirstPass {
     private const val OUTSIDE_WINDOW=500.0
     /** The usual window: the entry placed from 2 minutes before to 1 minute after the recording started. */
     fun inWindow(recordingMs:Long,entryMs:Long)=entryMs>=recordingMs-120_000L && entryMs<=recordingMs+60_000L
+    /** Outside the usual window, but "file time - length" is inside it: the file was named by the end of the call (r12-4). */
+    fun namedByEnd(r:RecordForMatch,e:LogEntry)=!inWindow(r.startedMs,e.startMs) && r.durationMs>0 && inWindow(r.startedMs-r.durationMs,e.startMs)
     /** The lengths agree within 20% or 15 s (an unknown recording length agrees with any). */
     fun lengthFits(recordingMs:Long,entryMs:Long):Boolean { if(recordingMs<=0) return true
         return kotlin.math.abs(recordingMs-entryMs)<=maxOf(15_000L,maxOf(recordingMs,entryMs)/5) }
@@ -192,8 +194,9 @@ internal object FirstPass {
     /** Each recording to its call-log entry (design: 처음 정리, 대조; r12-7).
      * 1. The file name says who (a number, or a phone-book name): that person's answered calls within [PARTY_RANGE_MS] of the
      *    file name's time, on the same KST day (or in the usual window), whose length agrees (20% or 15 s) are the candidates,
-     *    outside the usual window too. One is taken; of several, those in the usual window go on to the scoring below; several
-     *    and none in the window: left unpaired ("several": time and length cannot pick one).
+     *    outside the usual window too, unless that very person has a call in the usual window (v7.0.1). One is taken; of
+     *    several, those in the usual window go on to the scoring below; several and none in the
+     *    window: left unpaired ("several": time and length cannot pick one).
      * 2. Otherwise the usual window (the recording may start up to 1 minute early or 2 minutes late against the log time) and
      *    the length: a number in the file name that is not the entry's never pairs; a name not in the log pairs by time and
      *    length alone when exactly one entry fits (design 3.4); a recording with neither pairs only when exactly one entry
@@ -202,7 +205,9 @@ internal object FirstPass {
      * pair by time alone after the named ones, a pair outside the window after both), and the best pairs are taken first
      * across all recordings and entries, each recording and each entry once (review B14). [stats] gets why each recording did
      * or did not pair. */
-    fun match(records:List<RecordForMatch>,log:List<LogEntry>,now:Long=System.currentTimeMillis(),stats:((MatchStats)->Unit)?=null):Map<String,LogEntry> {
+    fun match(records:List<RecordForMatch>,log:List<LogEntry>,now:Long=System.currentTimeMillis(),
+              /** v7.0.1: the entries paired in an earlier pass: never given again, only looked at (step 1). */ taken:List<LogEntry> =emptyList(),
+              stats:((MatchStats)->Unit)?=null):Map<String,LogEntry> {
         class Fit(val r:RecordForMatch,val e:LogEntry,val score:Double)
         val answeredLog=log.filter { answered(it) }.sortedBy { it.startMs }
         val starts=LongArray(answeredLog.size) { answeredLog[it].startMs }
@@ -220,8 +225,14 @@ internal object FirstPass {
             // 1. The person the file name names, first.
             if(key!=null) {
                 val day=CallRecordStore.kstDay(r.startedMs)
-                val party=between(r.startedMs-PARTY_RANGE_MS,r.startedMs+PARTY_RANGE_MS).filter { e -> sameParty(r,e) && lengthFits(r.durationMs,e.durationMs) &&
+                val near=between(r.startedMs-PARTY_RANGE_MS,r.startedMs+PARTY_RANGE_MS).filter { e -> sameParty(r,e) && lengthFits(r.durationMs,e.durationMs) &&
                     (inWindow(r.startedMs,e.startMs) || CallRecordStore.kstDay(e.startMs)==day) }
+                // v7.0.1 (12/23): a call of exactly that person right at this time, whatever its length, is what the recording is of:
+                // a call minutes away belongs to another recording, also to one not yet turned into text (it comes in a later
+                // pass). Kept: the call the file is named by the end of ([namedByEnd]).
+                val own=between(r.startedMs-120_000L,r.startedMs+60_000L).any { exactParty(r,it) }
+                val party=if(!own && taken.none { answered(it) && inWindow(r.startedMs,it.startMs) && exactParty(r,it) }) near
+                    else near.filter { inWindow(r.startedMs,it.startMs) || namedByEnd(r,it) }
                 val pick=if(party.size<=1) party else party.filter { inWindow(r.startedMs,it.startMs) }
                 if(pick.isNotEmpty()) { pick.forEach { fits+=Fit(r,it,score(r,it)) };continue }
                 if(party.size>1) { why[r.recordId]="several";continue }
@@ -232,6 +243,8 @@ internal object FirstPass {
                 val sameInWindow=between(r.startedMs-120_000L,r.startedMs+60_000L).filter { e -> exactParty(r,e) &&
                     (r.durationMs<=0 || kotlin.math.abs(r.durationMs-e.durationMs)<=PARTY_LENGTH_GAP_MS) }
                 if(sameInWindow.size==1) { fits+=Fit(r,sameInWindow[0],score(r,sameInWindow[0])+1_500.0);lengthOnly+=r.recordId;continue }
+                // Not another person's call by time and length either: left for the user to see as it is.
+                if(party.size<near.size) { why[r.recordId]=if(own) "length" else "several";continue }
             }
             // 2. The usual window.
             val inTime=between(r.startedMs-120_000L,r.startedMs+60_000L)
@@ -260,8 +273,6 @@ internal object FirstPass {
         if(stats!=null) {
             // With fits but every entry went to a closer recording: "several".
             val counts=records.filter { it.recordId !in out }.groupingBy { why[it.recordId] ?: "several" }.eachCount()
-            // A pair outside the usual window whose "file time - length" is inside it: the file was named by the end of the call (r12-4).
-            fun byEnd(r:RecordForMatch,e:LogEntry)=!inWindow(r.startedMs,e.startMs) && r.durationMs>0 && inWindow(r.startedMs-r.durationMs,e.startMs)
             val gaps=HashMap<Int,Int>()
             for(r in records) { val e=out[r.recordId] ?: continue
                 if(!inWindow(r.startedMs,e.startMs)) continue // the start-gap bins describe the usual window only
@@ -308,7 +319,7 @@ internal object FirstPass {
             }
             stats(MatchStats(noCandidate=counts["noCandidate"] ?: 0,length=counts["length"] ?: 0,nameNull=counts["nameNull"] ?: 0,nameDiffers=counts["nameDiffers"] ?: 0,
                 numberDiffers=counts["numberDiffers"] ?: 0,several=counts["several"] ?: 0,matched=out.size,gapSec=gaps,missGapMin=miss,
-                byEnd=records.count { r -> out[r.recordId]?.let { byEnd(r,it) }==true },missGapHour=hours,
+                byEnd=records.count { r -> out[r.recordId]?.let { namedByEnd(r,it) }==true },missGapHour=hours,
                 byParty=records.count { r -> out[r.recordId]?.let { !inWindow(r.startedMs,it.startMs) }==true },
                 byPartyLength=records.count { it.recordId in out && it.recordId in lengthOnly },lengthGapSec=lengthGaps,
                 lengthRecLenSec=binsOf("length") { recLenBin(it.durationMs) },lengthAgeDays=binsOf("length",ageOf),noCandidateAgeDays=binsOf("noCandidate",ageOf),
