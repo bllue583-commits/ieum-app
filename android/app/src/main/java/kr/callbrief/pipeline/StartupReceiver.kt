@@ -11,6 +11,8 @@ class StartupReceiver : BroadcastReceiver() {
         // v3.7 (user 11/12): an install the open app started has ended: the new version opens again (or its notification).
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) runCatching { OpenUpdate.afterReplaced(context) }
         val pending = goAsync()
-        CallPipelineStartup.init(context) { pending.finish() }
+        // v6.4: a restart takes every alarm away: the line before an agreed time is set again. Only here, not at every start of
+        // the process: this opens the store.
+        CallPipelineStartup.init(context) { try { Remind.check(context) } finally { pending.finish() } }
     }
 }

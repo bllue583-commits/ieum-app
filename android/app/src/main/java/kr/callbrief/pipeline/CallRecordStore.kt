@@ -1090,6 +1090,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO' $tail""",*args)
         .map { OpenItem(it.str("id")!!,it.str("title")!!,it.str("due_text").orEmpty().trim(),it.str("status")!!,it.long("revision")!!,it.str("edition").orEmpty(),it.str("counterpart"),it.str("cname"),it.long("created_ms") ?: 0,it.str("ai_note"),it.long("tentative")==1L,
             it.str("recording_id"),it.str("call_id"),it.long("call_ms"),it.str("due_time")) }
+    /** v6.4: the open, shown items agreed for a time from [today] on ([Remind]). */
+    fun appointments(today:String):List<OpenItem> = openRows("AND i.due_time IS NOT NULL AND i.due_text>=? ORDER BY i.due_text,i.due_time LIMIT 100",today)
     /** v6.3: open items with an agreed time, a count for the heartbeat ([DueTime.heartbeat]). */
     fun timedOpen():Int = rows("SELECT COUNT(*) AS n FROM workflow_items WHERE status NOT IN ('done','merged','wrong') AND kind='TODO' AND due_time IS NOT NULL").firstOrNull()?.long("n")?.toInt() ?: 0
     /** The user's "완료했어요": marks one item done and records the edit so analysis never touches it again. */
