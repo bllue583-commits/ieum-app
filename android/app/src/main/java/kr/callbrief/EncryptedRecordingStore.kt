@@ -292,7 +292,9 @@ class EncryptedRecordingStore(
         private val BLOB = Regex("[0-9a-f]{64}\\.vault")
         /** The file itself is gone or changed (not the key, not a busy vault). */
         private val DAMAGED = setOf("STORAGE_MISSING", "CORRUPT_STORAGE", "INVALID_ENVELOPE", "UNSUPPORTED_ENVELOPE_VERSION", "BINDING_MISMATCH",
-            "AUTHENTICATION_FAILED", "PLAINTEXT_BINDING_MISMATCH", "INVALID_DECRYPTED_LENGTH")
+            "AUTHENTICATION_FAILED", "PLAINTEXT_BINDING_MISMATCH", "INVALID_DECRYPTED_LENGTH",
+            // v5.9: a read that fails without saying why failed the same recording for good; it is sealed again (the file stays).
+            "VAULT_OPERATION_FAILED")
         /** What ends a scan of the vault whichever file it met (and any KEY_ code). */
         private val STOPS = setOf("CANCELLED", "VAULT_BUSY", "UNSAFE_VAULT_LOCK")
     }

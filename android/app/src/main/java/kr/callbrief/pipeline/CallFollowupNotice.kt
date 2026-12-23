@@ -107,7 +107,24 @@ internal object CallFollowupNotice {
     internal fun awaitIdle() { worker.submit {}.get(10,java.util.concurrent.TimeUnit.SECONDS) }
     /** v5.8: [onCallEnded] on a thread of its own. It waits for the call log (up to 2 seconds) and for the call store, which a
      * whole-store write holds for seconds; on the session's thread that held the next call's state and the card's going away. */
-    fun later(context:Context,end:CallSession.CallEnd) { if(background) worker.execute { onCallEnded(context,end) } else onCallEnded(context,end) }
+    fun later(context:Context,end:CallSession.CallEnd) {
+        if(!background) { onCallEnded(context,end);return }
+        waiting.incrementAndGet()
+        try { worker.execute { try { onCallEnded(context,end) } finally { waiting.decrementAndGet() } } } catch(e:RuntimeException) { waiting.decrementAndGet();throw e }
+    }
+    private val waiting=java.util.concurrent.atomic.AtomicInteger()
+    private val timer by lazy { java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r,"ieum-followup-timer").apply { isDaemon=true } } }
+    /** v5.9: the broadcast is told finished once the notice of the ended call is kept, at most this long after. */
+    const val KEEP_MS=2_500L
+    /** Runs [done] once: now when no notice is being worked on, else after it, or [maxMs] on. The phone may end the app
+     * right after the broadcast is finished, and the notice was then lost. Held no longer, because the system hands out the
+     * next call's state only after it. */
+    fun afterKept(maxMs:Long=KEEP_MS,done:()->Unit) {
+        if(waiting.get()==0) { done();return }
+        val once=java.util.concurrent.atomic.AtomicBoolean()
+        val run=Runnable { if(once.compareAndSet(false,true)) runCatching(done) }
+        try { timer.schedule(run,maxMs,java.util.concurrent.TimeUnit.MILLISECONDS);worker.execute(run) } catch(e:RuntimeException) { run.run() }
+    }
     /** Called by r10-1's [CallSession] through [later] when a call is over (on a background thread: it reads the store and the call log).
      * Posts "정리하고 있어요" for an answered call with a confirmed work counterpart; does nothing otherwise. */
     fun onCallEnded(context:Context,end:CallSession.CallEnd) {

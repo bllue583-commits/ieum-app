@@ -164,7 +164,7 @@ public final class RecordingDiscovery {
     private boolean triedLately(Row r,Moment now){return triedWithin(r,now,now.wallMs-docs.recordedAtMs(r.metadata)>OLD_DAILY_MS?OLDER_RETRY_MS:OLD_RETRY_MS);}
     /** Old files tried in the last 24 hours: failed again, or stored by it. */
     private int oldTries(DiscoveryStore.State s,Moment now){int n=0;
-        for(Row r:s.rows.values())if((r.error!=null||r.status==Status.STORED)&&old(r,now)&&triedWithin(r,now,OLD_RETRY_MS))n++;return n;}
+        for(Row r:s.rows.values())if((r.error!=null||r.status==Status.STORED)&&triedWithin(r,now,OLD_RETRY_MS)&&old(r,now))n++;return n;}
     /** At most one eligible local job, with a durable restart/lease epoch. No account is consulted. */
     public String processNext(){return processNext(false);}
     /** [freshOnly]: only a file never stored that has not failed yet. */

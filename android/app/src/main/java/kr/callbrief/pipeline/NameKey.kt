@@ -133,12 +133,11 @@ internal object NameKey {
     fun sameWords(a:String,b:String):Boolean { val x=bare(a);return x.isNotEmpty() && x==bare(b) }
     /** What a title is about, bare: without the [names] (people and companies), titles and action words
      * ("김민수 과장 철근 반입 일정 확인" -> "철근반입일정"). */
-    fun core(title:String,names:Collection<String> =emptyList()):String {
-        var t=bare(title)
-        val cut=(names.map { bare(it) }+names.map { canon(it) }).plus(ACTIONS).plus(TITLES).filter { it.length>=2 }.distinct().sortedByDescending { it.length }
-        for(w in cut) t=t.replace(w,"")
-        return t
-    }
+    fun core(title:String,names:Collection<String> =emptyList()):String=coreOf(title,cuts(names))
+    /** What [core] takes out of a title, longest first: made once for many titles ([AutoClose]). */
+    fun cuts(names:Collection<String>):List<String> =
+        (names.map { bare(it) }+names.map { canon(it) }).plus(ACTIONS).plus(TITLES).filter { it.length>=2 }.distinct().sortedByDescending { it.length }
+    fun coreOf(title:String,cuts:List<String>):String { var t=bare(title);for(w in cuts) if(t.indexOf(w[0])>=0) t=t.replace(w,"");return t }
     /** Near, not identical: the same numbers and at least [SAME_TITLE] of the 2-letter pieces in common, compared on
      * [core] so a shared person's name or "확인" does not make two jobs one (design 3.4). A core shorter than two letters
      * falls back to the whole titles. */
@@ -146,6 +145,22 @@ internal object NameKey {
         if(numbers(a)!=numbers(b)) return false
         val x=core(a,names);val y=core(b,names)
         return if(x.length<2 || y.length<2) jaccard2(a,b)>=SAME_TITLE else jaccard2(x,y)>=SAME_TITLE
+    }
+    /** A title taken apart once, for comparing many ([near]). */
+    class Title(raw:String,cuts:List<String>) {
+        val bare=bare(raw);val numbers=numbers(raw);val core=coreOf(raw,cuts)
+        internal val whole by lazy(LazyThreadSafetyMode.NONE) { grams(bare,2) }
+        internal val parts by lazy(LazyThreadSafetyMode.NONE) { grams(core,2) }
+    }
+    /** [sameWords] or [nearTitle] (NameKeyTest holds them equal). */
+    fun near(a:Title,b:Title):Boolean {
+        if(a.bare.isNotEmpty() && a.bare==b.bare) return true
+        if(a.numbers!=b.numbers) return false
+        val short=a.core.length<2 || b.core.length<2
+        val x=if(short) a.whole else a.parts;val y=if(short) b.whole else b.parts
+        if(x.isEmpty() || y.isEmpty()) return false
+        val both=x.count { it in y }
+        return both.toDouble()/(x.size+y.size-both)>=SAME_TITLE
     }
 
     fun trigrams(s:String)=grams(s,3)

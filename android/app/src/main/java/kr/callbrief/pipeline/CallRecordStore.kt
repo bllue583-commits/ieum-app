@@ -229,6 +229,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         /** v4.1 r22-1, pure: the file name's person ([fileParty]) is one of [entries] (number, or name by [samePrivacyName]). */
         fun namesOne(numbers:Set<String>,names:List<String>,entryNumbers:Set<String>,entryNames:List<String>):Boolean =
             numbers.any { it in entryNumbers } || names.any { n -> entryNames.any { samePrivacyName(n,it) } }
+        const val AUTO_CLOSE_PAGE=200
         const val SITE_MEMO_MAX=600;const val COMPANY_MEMO_MAX=400
         /** Raw texts and mail sent with one request for cross-checking. */
         const val RECENT_TEXT_CHARS=3000
@@ -2059,6 +2060,30 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val failed=byRecording.filterValues { v -> v.none { it.str("state")=="DONE" } && v.any { it.str("state")=="FAILED" } }
         val forGood=failed.count { (_,v) -> v.any { it.str("state")=="FAILED" && it.long("permanent")==1L } }
         return Triple(byRecording.size,failed.size,forGood)
+    }
+    /** v5.9: [AutoClose.replay] over the analyses and check items kept here. Reads only, 200 analyses at a time, so the
+     * store's lock is let go between pages; [check] may stop it. */
+    fun autoCloseCount(now:Long,check:()->Unit):JSONObject {
+        val events=ArrayList<AutoClose.Event>();var after=""
+        while(true) {
+            check()
+            val page=rows("""SELECT c.record_id,COALESCE(c.started_ms,c.created_ms) AS at,c.analyzed_ms,c.counterpart_key,c.analysis_json,l.person_id,l.company_id
+                FROM call_records c LEFT JOIN call_links l ON l.record_id=c.record_id
+                WHERE c.record_id>? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL AND c.analyzed_ms IS NOT NULL ORDER BY c.record_id LIMIT $AUTO_CLOSE_PAGE""",after)
+            page.forEachIndexed { i,r ->
+                if(i%20==19) check()
+                val keys=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
+                AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,keys,r.str("analysis_json")!!)?.let { events+=it }
+            }
+            if(page.size<AUTO_CLOSE_PAGE) break
+            after=page.last().str("record_id")!!
+        }
+        check()
+        val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,tc.company_id AS cid
+            FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.kind='TODO'""")
+            .map { AutoClose.Item(it.str("id")!!,it.str("title").orEmpty(),it.str("evidence_quote").orEmpty(),it.str("due_text").orEmpty().trim(),it.str("status").orEmpty(),it.long("done_ms"),it.str("cid")) }
+        val names=(rows("SELECT name FROM companies")+rows("SELECT name FROM people WHERE name!=''")).mapNotNull { it.str("name") }.distinct()
+        return AutoClose.replay(events,items,names,now,check)
     }
     /** Each table of the sealed store: (name, rows, characters in its text and blob columns), for `dbTables` (once a day). */
     fun tableSizes():List<Triple<String,Long,Long>> =
