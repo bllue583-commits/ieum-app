@@ -232,6 +232,32 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
         }
         return deleted
     }
+    /** Whether this file of the folder was given up ([OldIntakes]): the discovery then leaves it alone. */
+    internal fun givenUpKeys():Set<String> = OldIntakes.keys(port)
+    /** Once a day ([kr.callbrief.pipeline.VaultPruneWork]): gives up the old recordings whose intake is refused for good, then
+     * deletes the sealed copies of those given up in an earlier run (at most [OldIntakes.DROP_A_RUN]) whose original is read in
+     * the folder ([source]; null: no folder) right before. The record is committed first; no transaction is open while the
+     * original is read or the vault is locked. Cut off anywhere, the next run goes on from there. */
+    internal fun endOldIntakes(source:SelectedRecordingSource?,nowMs:Long=now()):OldIntakes.Result {
+        token.check()
+        val before=OldIntakes.keys(port)
+        val (fresh,fuse)=OldIntakes.giveUp(port,OWNER,nowMs) { encrypted.refused(it.row,it.metadata) }
+        var dropped=0;var failed=0;var held=0;val gone=ArrayList<OldIntakes.Open>()
+        try {
+            for(o in OldIntakes.ended(port,OWNER,before)) {
+                token.check();if(gone.size>=OldIntakes.DROP_A_RUN) break
+                if(o.file!=null && !OldIntakes.originalIsThere(source,o,token::check)) { held++;continue }
+                val done=runCatching { o.file!=null && encrypted.dropGivenUp(o.recording,o.file) }
+                if(done.isFailure) { failed++;continue }
+                if(done.getOrThrow()) dropped++
+                gone+=o
+            }
+        } finally { OldIntakes.end(port,OWNER,gone) }
+        val given=OldIntakes.keys(port);val (mine,others)=OldIntakes.open(port,OWNER).partition { OldIntakes.key(it.root,it.document) in given }
+        val loose=encrypted.looseBlobs();val waiting=mine.mapNotNull { it.file }.toSet();val open=others.mapNotNull { it.file }.toSet()
+        return OldIntakes.Result(given.size,fresh,fuse,dropped,failed,held,loose.count { it in waiting },loose.count { it in open && it !in waiting },
+            loose.count { it !in waiting && it !in open })
+    }
     /** v5.8: heartbeat `vault` ([EncryptedRecordingStore.blobCounts]). */
     internal fun vaultCounts():Pair<Int,Int> = encrypted.blobCounts()
     /** v3.8 r18: the finished intake ledger lines nothing reads again, in one transaction ([LedgerPrune]); [busy] is a skip
