@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.work.WorkManager
 import kr.callbrief.SecureSettings
+import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
 
@@ -18,6 +19,10 @@ internal object OldParts {
     /** Under noBackupFilesDir. */
     val FILES=listOf("bench-models","bench-samples-tmp","review-whole.wav","review-ledger.json","review-ledger.json.bad","review-ledger.json.tmp","golden")
     const val ALIAS="callbrief.golden.v1"
+
+    /** Heartbeat `oldPartsGone` (v6.2): the clean-up ended and none of its files is there now (looked at again, since two of them
+     * can hold call sound in the clear). */
+    fun gone(app:Context,s:JSONObject):Boolean = s.optBoolean(DONE_KEY,false) && FILES.none { File(app.noBackupFilesDir,it).exists() }
 
     fun clean(app:Context,cancel:(String)->Unit={ WorkManager.getInstance(app).cancelUniqueWork(it) },dropKey:(String)->Unit=::deleteKey) {
         val settings=SecureSettings(app)

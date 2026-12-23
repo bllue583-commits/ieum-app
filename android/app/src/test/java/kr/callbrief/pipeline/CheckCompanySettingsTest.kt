@@ -218,6 +218,26 @@ class CheckCompanySettingsTest:ProtectedTextHostTestBase() {
         } finally { go.countDown();SettingsScreen.firstPassHook=null }
     }
 
+    /** v6.2: the whole page is being read when a switch is pressed: it is drawn from before the save, so the read after the save
+     * draws the whole page again, not only the lights (the switch showed the opposite of what was saved). */
+    @Test fun aSwitchPressedWhileThePageIsReadShowsWhatIsSaved() {
+        PreviewSeed.ensure(app)
+        val a=launchMain(Screen.SETTINGS)
+        fun consent()=tag(a,"consent_switch") as? android.widget.Switch
+        settle("the page is drawn") { consent()?.isChecked==true }
+        val began=java.util.concurrent.CountDownLatch(1);val go=java.util.concurrent.CountDownLatch(1);val reads=java.util.concurrent.atomic.AtomicInteger()
+        SettingsScreen.firstPassHook={ if(reads.incrementAndGet()==1) { began.countDown();go.await(60,java.util.concurrent.TimeUnit.SECONDS) };null }
+        try {
+            a.tab(Screen.SETTINGS) // pressed again: the whole page is read
+            settle("the whole read began") { began.count==0L }
+            val pressed=consent()!!;pressed.isChecked=false
+            settle("the switch is saved") { !SecureSettings(app).snapshot().optBoolean(PipelineSettingsKeys.CONSENT_GRANTED,true) }
+            go.countDown()
+            settle("the page was drawn again and both were read") { reads.get()>=2 && consent().let { it!=null && it!==pressed } }
+            settle("the switch shows what is saved") { consent()?.isChecked==false }
+        } finally { go.countDown();SettingsScreen.firstPassHook=null }
+    }
+
     @Test fun anEmptyRecordingIsNoFailureAndALightGoesToItsGroup() {
         CallRecordStore(app).use { it.counts() } // the tables exist
         val now=System.currentTimeMillis()

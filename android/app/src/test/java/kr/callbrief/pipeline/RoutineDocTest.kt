@@ -48,6 +48,9 @@ class RoutineDocTest {
         listOf("siteMemo","companyMemo","companyTrade").forEach { assertFalse(it,ClaudeCallAnalyzer.SCHEMA.getJSONObject("properties").has(it)) }
         listOf("- siteMemo: 현장의 지금 상황","memo는 그 업체의 지금 상태","[공종 목록] 중 하나로","옛 형식","\"system\"을 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         assertTrue(text.contains(REPO))
+        // v6.2 (design v6.5 4-1): the memos are the morning tidy's; this task writes them only when the tidy has not for 36 hours, and says so.
+        listOf("memoMs(새벽 정리가 메모를 마지막으로 쓴 시각, ms)가 있고 지금보다 36시간 안이면 siteMemo, 업체 memo, trade는 고치지 않고","그때도 memoMs와 memoSrc는 건드리지 않는다",
+            "\"memoAgeH\":0,\"memoFallback\":false","`memoFallback`: 이번 실행이 4번의 대체 규칙으로").forEach { assertTrue(it,text.contains(it)) }
         // v2.9 (r10-3): the routine runs every 30 minutes; the line sits above "---", so it is not part of the prompt.
         val head=text.substringBefore("\n---\n")
         // 11/5: the task was made again at minute 34, 07:34 to 22:34 (a schedule cannot run more often than hourly); v3.7 r17-2
@@ -106,11 +109,20 @@ class RoutineDocTest {
         assertFalse(block(text,"SCHEMA","json").contains("메일"))
         assertTrue(prompt.contains("처리 N건 (통화 a, 문자 b, 처음 정리 d)"));assertTrue(prompt.contains("\"kinds\":{\"call\":0,\"sms\":0,\"selftest\":0}"))
         assertFalse(prompt.contains("\"mail\":0"));assertTrue(prompt.contains("\"종류\"가 메일인 요청은 문자와 같은 규칙으로 처리해 sms로 센다"))
-        // v6.1: no older app is left, so no request version is let through as a hand-over one.
-        assertFalse(prompt.contains("과도기"));assertTrue(prompt.contains("이 지시문 버전($DOC_VERSION)과 다르면"))
+        // v6.1: only the version just before is let through as a hand-over one, in rule 4 and in the self-report.
+        assertTrue(prompt.contains("\"promptVersion\": ${DOC_VERSION-1}은 폰이 업데이트되기 전의 과도기 요청"));assertTrue(prompt.contains("(과도기 버전 ${DOC_VERSION-1}은 제외)"))
+        assertFalse(prompt.contains("과도기 버전 4"));assertTrue(prompt.contains("이 지시문 버전($DOC_VERSION)과 다르면"))
         assertFalse("hourly no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
         // v3.3's rules for the merge edits stay.
         listOf("mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart").forEach { assertTrue(it,prompt.contains(it)) }
+    }
+
+    /** v6.2: a changed rule or format goes out under a new version (before v6.1 the rules were in the code too, so a change of one
+     * alone was seen). Changed on purpose: raise [DOC_VERSION] and add its line; never change the line of a version that went out. */
+    @Test fun changedRulesNeedANewVersion() {
+        fun sha(t:String)=java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
+        val text=doc().readText()
+        assertEquals("[분석 규칙] or [결과 형식] changed: raise the version",TEXTS[DOC_VERSION],sha(block(text,"SYSTEM","text"))+" "+sha(block(text,"SCHEMA","json")))
     }
 
     /** Tidy v6 on (DESIGN_V4 4.3): the tidy routine's own self-report, the failure path, the number rule for rewrites and the watchdog. */
@@ -121,6 +133,8 @@ class RoutineDocTest {
             "원래 제목의 숫자(금액, 수량, 규격, 회차, 날짜)를 하나도 바꾸거나 빼거나 더하지 않고","폰은 제목의 숫자가 달라진 다시 쓰기를 거부한다",
             "python3 tools/watchdog.py --root . --apply bllue583-commits/ieum-inbox",
             "mergePeople({\"from\",\"into\"}","unmergePeople({\"from\",\"into\"}","keepApart","한 쌍은 [남겨 둔 체크할 일 id, 비슷한 일을 냈다가 빠진 기록 key]이다").forEach { assertTrue(it,prompt.contains(it)) }
+        // v6.2: the memos, once a day, with where they came from and when.
+        listOf("메모는 이 작업이 쓴다: siteMemo(600자 안)","memoMs를 지금 시각(ms)으로 쓴다","memoSrc를 {\"site\"").forEach { assertTrue(it,prompt.contains(it)) }
         assertFalse("tidy no longer writes the shared file",prompt.contains("`status/last-run.json`을 새로 써서"))
         assertTrue(text.contains("지시문 버전 $TIDY_VERSION\n"))
     }
@@ -231,11 +245,14 @@ class RoutineDocTest {
         /** The analysis rules as the routine has them. */
         fun rules()=block(hourly().readText(),"SYSTEM","text")
         /** The version docs/routines/hourly.md is at (v7: DESIGN_V4 3.2-3, r13-2; v8: DESIGN_V4 4.3, r14-3, same rules and format;
-         * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago). */
-        const val DOC_VERSION=10
+         * v9: DESIGN_V7 3.3, r17-0, mail removed, same result keys; v10: r23-7, rule 12 on jobs finished more than 3 days ago;
+         * v11: v6.2, the memos to the morning tidy, 36-hour fallback). */
+        const val DOC_VERSION=11
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
-         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1). */
-        const val TIDY_VERSION=14
+         * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs). */
+        const val TIDY_VERSION=15
+        /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */
