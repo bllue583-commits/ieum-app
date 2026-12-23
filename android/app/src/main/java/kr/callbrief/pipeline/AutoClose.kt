@@ -342,13 +342,17 @@ internal object AutoClose {
             catch(e:Exception) { JSONObject().put("v",VERSION).put("err",FAILED) }
         return out.put("day",Telemetry.day(now)).put("ms",clock()-began)
     }
-    /** v6.7: {n, p50, max}: how long the last [MENTION_CALLS] calls would each take to look through what [PLANNED] hides tonight.
+    /** v6.7: {n, cut, p50, max}: how long the last [MENTION_CALLS] calls would each take to look through what [PLANNED] hides tonight.
+     * n: the looks that ended; cut: 1 when the time ran out, the looks after it not taken; max holds what the one stopped had taken.
      * Apart from the count's own time, within another [MAX_MS]; null when a call begins or nothing was measured. */
     fun mentionMs(store:CallRecordStore,now:Long,inCall:()->Boolean,clock:()->Long=android.os.SystemClock::elapsedRealtime):JSONObject? = runCatching {
         val began=clock();val took=ArrayList<Long>()
         val check={ if(clock()-began>MAX_MS) throw Stopped(SLOW);if(inCall()) throw Stopped(IN_CALL) }
-        try { store.autoCloseLooks(now,PLANNED,MENTION_CALLS,check) { look -> val t=clock();look();took+=clock()-t } } catch(e:Stopped) { if(e.code==IN_CALL) return null }
-        took.sort();if(took.isEmpty()) null else JSONObject().put("n",took.size).put("p50",took[took.size/2]).put("max",took.last())
+        var cut=0;var cutMs=0L
+        try { store.autoCloseLooks(now,PLANNED,MENTION_CALLS,check) { look -> val t=clock();try { look();took+=clock()-t } catch(e:Stopped) { cutMs=clock()-t;throw e } } }
+            catch(e:Stopped) { if(e.code==IN_CALL) return null;cut=1 }
+        took.sort();if(took.isEmpty() && cut==0) null else JSONObject().put("n",took.size).put("cut",cut)
+            .put("p50",took.getOrNull(took.size/2) ?: JSONObject.NULL).put("max",maxOf(took.lastOrNull() ?: 0L,cutMs))
     }.getOrNull()
     const val MENTION_CALLS=10
     /** The last count kept, null when there is none of this [VERSION]. */
@@ -385,6 +389,6 @@ internal object AutoClose {
             .put("err",o.optString("err").takeIf { it==SLOW || it==FAILED } ?: JSONObject.NULL)
         for(k in listOf("v","ms","items")) out.put(k,(o.opt(k) as? Number)?.toLong() ?: JSONObject.NULL)
         return out.put("r1",nums(o.optJSONObject("r1"),COUNTS)).put("r2",days(o.optJSONObject("r2"),QUIET)).put("r3",days(o.optJSONObject("r3"),PAST)).put("now",nums(o.optJSONObject("now"),NOW)).put(SKIP,nums(o.optJSONObject(SKIP),COUNTS+listOf("made","left")))
-            .put("clock",pair(o.optJSONObject("clock"),listOf("both","two"),COUNTS)).put(PLAN,pair(o.optJSONObject(PLAN),listOf("talk1","talk2"),RULE_NAMES+PLAN_REST+"left")).put(MENTION,nums(o.optJSONObject(MENTION),listOf("n","p50","max")))
+            .put("clock",pair(o.optJSONObject("clock"),listOf("both","two"),COUNTS)).put(PLAN,pair(o.optJSONObject(PLAN),listOf("talk1","talk2"),RULE_NAMES+PLAN_REST+"left")).put(MENTION,nums(o.optJSONObject(MENTION),listOf("n","cut","p50","max")))
     }
 }

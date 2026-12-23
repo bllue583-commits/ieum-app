@@ -28,6 +28,7 @@ import kr.callbrief.SecureSettings
 import kr.callbrief.core.PhoneKey
 import kr.callbrief.pipeline.CallUi
 import kr.callbrief.pipeline.ContactCards
+import kr.callbrief.pipeline.NotifLedger
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -281,7 +282,7 @@ internal object CallCardOverlay {
     private fun forgetCall() { closed=false;openedByHand=false;told=false;toldNoNumber=false;loading=false;key=null;content=null;stripY=null;shownAt=0L;generation++
         main.removeCallbacks(judgeLater);addedAt=0L;canDrawAtAdd=true;lockedAtAdd=false;addError=null;windowGone=false;judged=false;seenOnce=false;probed=null;coldAtAdd=false;outAtAdd=false
         main.removeCallbacks(retryLater);hiddenPending=false;retries=0;retrying=false;lastFail=null;fails="";failScreenOn=null;failState=null;spare=null
-        noticeTold=false;seen=Seen()
+        noticeTold=false;ledgerOff=false;seen=Seen()
         main.removeCallbacks(againLater);rangWithNotice=false;noticeWithdrawn=false;againDone=false;answeredAt=0L;stopDisplay() }
     /** v4.8 r29-1: this call's notice was up while it rang; the notice was taken away during the call (the card took over:
      * [judge], [place], [onUnlocked]); it alerted again after the answer; when the call was answered ([clock], 0: not yet). */
@@ -323,6 +324,10 @@ internal object CallCardOverlay {
     }
     /** v4.3 r24-1: [onNotice] was told for this call (also: the first notice of the call may alert, r24 review 1). */
     private var noticeTold=false
+    /** v6.7: this call's notice that could not go up is counted once ([NotifLedger]). */
+    private var ledgerOff=false
+    /** v6.7: the card's notice in [NotifLedger], whichever slot it takes ([noticeMerged]). */
+    private val LEDGER_SLOT=NotifLedger.slot(NOTICE_TAG,0)
     /** r24 review 5: this call was not drawn (a fallback or unconfirmed verdict) and its notice was found up: counted once as
      * [CardStats.FALLBACK_SEEN]. One object per call, so a check that comes back after the call ended still counts for it. */
     private class Seen { var notDrawn=false;var noticeFound=false;var told=false
@@ -335,6 +340,8 @@ internal object CallCardOverlay {
     /** v4.9 r30-2: a call whose notice asked to be a Live Update; one whose notice was found promoted. Replaceable in host tests. */
     @Volatile internal var onPromoteAsked:(Context)->Unit={ c -> CardStats.promoteAsked(c) }
     @Volatile internal var onPromoted:(Context)->Unit={ c -> CardStats.promoted(c) }
+    /** v6.7: a card that came up with an item long past due on its first line. Replaceable in host tests. */
+    @Volatile internal var onStaleFirst:(Context)->Unit={ c -> CardStats.staleFirst(c) }
 
     private fun showNow(c:Context,phoneKey:String?,to:CallSession.State) {
         app=c
@@ -381,7 +388,7 @@ internal object CallCardOverlay {
             if(gen!=generation || closed || state==CallSession.State.IDLE) return@post
             val first=content==null
             content=data;loading=false
-            if(first) { place(c,nameOnly=true);shownAt=clock();tell(c,firstOutcome()) }
+            if(first) { place(c,nameOnly=true);shownAt=clock();tell(c,firstOutcome());if(data.staleFirst) worker.execute { runCatching { onStaleFirst(c) }.onFailure(::warn) } }
             else view?.let { if(it.complete) it.showAll(data) }
             if(rest) main.postDelayed({ runCatching { if(gen==generation && content===data) { view?.showAll(data);relayout();if(noticeUp) notice(c,data) } }.onFailure(::warn) },
                 if(first) REST_DELAY_MS else 0L)
@@ -661,7 +668,7 @@ internal object CallCardOverlay {
         val title=data.noticeTitle()
         val big=Notification.BigTextStyle().setBigContentTitle(title).bigText(data.noticeBig())
         data.noticeSummary()?.let { big.setSummaryText(it) }
-        val b=Notification.Builder(c,CHANNEL).setSmallIcon(R.drawable.ic_stat_ieum).setColor(accent(c)).setOnlyAlertOnce(alertOnce)
+        val b=NotifLedger.watch(c,Notification.Builder(c,CHANNEL),LEDGER_SLOT).setSmallIcon(R.drawable.ic_stat_ieum).setColor(accent(c)).setOnlyAlertOnce(alertOnce)
             .setContentTitle(title).setContentText(data.noticeText())
             .setStyle(big)
             // Kept: no Samsung paper says how it treats a call-category notice of another app during a call (DESIGN_V8 6-3, r24-1).
@@ -710,7 +717,7 @@ internal object CallCardOverlay {
     internal fun tapIntent(c:Context,data:CallCardView.Content):android.app.PendingIntent {
         val i=kr.callbrief.pipeline.MainActivity.intent(c,kr.callbrief.pipeline.Screen.TASKS).putExtra(kr.callbrief.pipeline.MainActivity.EXTRA_FROM_CALL_CARD,true)
             // Always put (empty without a person): the one PendingIntent is updated in place, and no person of an earlier call may stay.
-            .putExtra(kr.callbrief.pipeline.MainActivity.EXTRA_PERSON_ID,data.personId ?: "")
+            .putExtra(kr.callbrief.pipeline.MainActivity.EXTRA_PERSON_ID,data.personId ?: "").putExtra(NotifLedger.EXTRA_SLOT,LEDGER_SLOT)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .setAction(TAP_ACTION) // r24 review 6: its own PendingIntent, never matched with another notice's
         return android.app.PendingIntent.getActivity(c,NOTICE_ID,i,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -729,6 +736,7 @@ internal object CallCardOverlay {
     /** Returns whether it was posted (r29-4: a failed post is not counted as an alert). */
     private fun notice(c:Context,data:CallCardView.Content,again:Boolean=false):Boolean {
         if(Build.VERSION.SDK_INT>=33 && c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+            if(!ledgerOff) { ledgerOff=true;NotifLedger.off(c,NotifLedger.CARD) }
             worker.execute { runCatching { CardStats.fallbackNotice(c,false,true) } };return false } // v4.1 r22-2: muted
         return runCatching {
             val m=c.getSystemService(NotificationManager::class.java) ?: return false
@@ -747,7 +755,8 @@ internal object CallCardOverlay {
             runCatching { posted(n) }
             if(state==CallSession.State.RINGING) rangWithNotice=true
             // v4.3 r24-1: the first notice of this call: the time from the call's start (CardStats knows it).
-            if(!noticeTold) { noticeTold=true;worker.execute { runCatching { onNotice(c) }.onFailure(::warn) } }
+            if(!noticeTold) { noticeTold=true;worker.execute { runCatching { onNotice(c) }.onFailure(::warn)
+                NotifLedger.posting(c,NotifLedger.CARD,LEDGER_SLOT,CHANNEL,NotificationManager.IMPORTANCE_HIGH,fresh=true) } }
             // v4.1 r22-2: a second later, whether the notice is really up and whether it could be heard (counts only).
             val merged=noticeMerged;val s=seen
             // v4.9 r30-2: a notice that asked to be a Live Update ([buildNotice]): counted once per call, and whether the
@@ -853,6 +862,6 @@ internal object CallCardOverlay {
         screenOn={ c -> c.getSystemService(android.os.PowerManager::class.java)?.isInteractive!=false };lastExit={ c -> CardProbe.lastExit(c) }
         exitRead=null;exitDone=false;noticeCheck=defaultNoticeCheck;onNotice={ c -> CardStats.noticeShown(c) };onNoticeAgain={ c,ms,late -> CardStats.noticeAgain(c,ms,late) };posted={}
         post={ m,tag,id,n -> m.notify(tag,id,n) };displayOn=defaultDisplayOn;watchDisplay=defaultWatchDisplay;channelLoud={ c -> loud(c.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL)) };onFallbackSeen={ c -> CardStats.fallbackSeen(c) }
-        sdk={ Build.VERSION.SDK_INT };promotedCheck=defaultPromotedCheck;onPromoteAsked={ c -> CardStats.promoteAsked(c) };onPromoted={ c -> CardStats.promoted(c) }
+        sdk={ Build.VERSION.SDK_INT };promotedCheck=defaultPromotedCheck;onPromoteAsked={ c -> CardStats.promoteAsked(c) };onPromoted={ c -> CardStats.promoted(c) };onStaleFirst={ c -> CardStats.staleFirst(c) }
     }
 }

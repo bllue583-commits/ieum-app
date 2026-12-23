@@ -17,6 +17,7 @@ v6.7 끝났는지 묻지 않기(설계 v6.6~v7.0 5절, 버전 18): 아내는 리
 루틴 시간: 매일 05:05 (`CRON_TZ=Asia/Seoul 5 5 * * *`, v3.7부터. 그 전 04:46은 `46 4`. 예약 작업 시각은 오케스트레이터가 배포 시각에 바꾼다).
 v3.4(11/6, DESIGN_V4 4.3-1, 4.3-2, 4.3-7, 버전 6): 저장소 접근 실패 길(`git pull`이나 push가 실패하면 고치지 않고 "확인 필요: 저장소 접근"으로 보고하고 끝냄), 2번에 업체 이름 고침(renameCompany), 6번 다시 쓰기에서 숫자를 바꾸지 않는 규칙(폰이 숫자가 달라진 다시 쓰기를 거부함), 자가 보고를 `status/last-run-tidy.json`으로 나눔(매시간 분석의 `status/last-run-hourly.json`을 덮어쓰지 않게)과 `repoOk`, `pushed`, 마지막에 워치독 실행(밤사이 빠진 매시간 실행을 아침에 한 번 더 본다). v3.3에서 넣은 합치기 장부 수정 규칙(mergePeople, unmergePeople, keepApart)과 mergeCandidates 형식은 그대로다.
 v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번에 "제안 항목에 rev를 그대로 적는다", 7번에 "없어지는 쪽은 지우지 않고 mergedInto만 적는다"를 보탰다. 폰은 rev가 지금과 다른 제안을 건너뛴다(밤사이 통화로 바뀐 일을 옛 판단으로 덮지 않는다). 바꿀 때는 이 파일을 먼저 고치고 ieum-inbox `routines/tidy.md`로 복사한 뒤(배포 때), 이름, 시각, 링크를 사용자에게 알린다.
+v6.6(설계 v6.6 4-2, 버전 17): 시작할 때 `tools/run_lock.py`로 잠금을 잡고, 다른 정리 작업이 이미 돌고 있으면 아무것도 하지 않고 끝낸다. "tidy" 커밋이 생기기 전에 둘이 겹치면 중복 방지가 알아채지 못했다. 정리 내용과 보고서 형식은 16과 같다.
 
 ---
 
@@ -33,6 +34,12 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 - report/YYYY-MM-DD.json: 아침 보고서(9-1번이 쓴다, 폰이 05:30에 받아 카카오톡으로 보낸다)
 
 중복 방지: `git pull` 직후, 기본 브랜치에 오늘(한국 시각) 날짜로 메시지가 "tidy"인 커밋이 이미 있으면 다른 정리 작업이 먼저 끝낸 것이다. 그때는 장부와 제안, 아침 보고서를 건드리지 않고 마지막 단계(자가 보고)만 한 뒤 11번 형식으로 "이미 정리됨"이라고 보고한다.
+
+잠금: 중복 방지에 걸리지 않았으면 다른 파일을 열기 전에 `python3 tools/run_lock.py take tidy`를 실행하고 마지막 줄을 본다.
+- `lock: busy`: 다른 정리 작업이 지금 돌고 있다. 아무것도 고치지 않고 자가 보고와 워치독도 하지 않는다(먼저 온 실행이 한다). 11번 형식의 첫 줄을 "다른 실행이 처리 중"으로 보고하고 끝낸다.
+- `lock: taken`: `git pull`을 한 번 더 하고, 오늘 "tidy" 커밋이 그 사이 생겼으면 아래 drop을 한 뒤 위의 중복 방지대로 끝낸다. 없으면 정리를 한다. 10번의 push가 끝나면 바로 `python3 tools/run_lock.py drop tidy`로 잠금을 푼다. 중간에 실패하거나 정리를 그만두고 끝낼 때도 끝내기 전에 한 번 실행한다. 못 풀어도 다시 시도하지 않는다(30분 뒤 저절로 풀린다).
+- `lock: none`이거나 파일이 없거나 명령이 실패하면: 잠금 없이 그대로 정리한다.
+`status/tidy.lock` 파일은 직접 만들거나 고치거나 지우지 않는다.
 
 저장소 접근 실패: 저장소를 찾거나 받지 못했거나 `git pull`이 실패하면(인증, 권한, 네트워크, 충돌) 아무것도 고치지 않고 자가 보고도 하지 않으며(push할 수 없다) 11번 형식의 첫 줄을 "확인 필요: 저장소 접근"으로 보고하고 끝낸다. 10번의 push가 `git pull --rebase` 뒤에도 실패해도 같다. 저장소에 닿지 못한 실행을 "정리할 것 없음"으로 보고하지 않는다.
 
@@ -71,7 +78,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
 ```
 
    - `day`: 오늘 날짜(파일 이름과 같다). `generatedMs`: 쓰는 시각(`date +%s%3N`). `tidyRev`: 10번에서 올릴 장부의 rev(이번 실행 뒤의 값).
-   - `head`: `calls`는 어제 업무 기록 중 통화 수, `newChecks`는 state tasks 중 createdMs가 어제인 열린 체크할 일 수, `todayChecks`는 `today` 줄 수, `issues`는 장부의 진행 중인 issues 수, `pendingCalls`는 state의 `pending.yesterdayCalls`(어제 통화 중 아직 글자로 바꾸는 중이거나 분석을 기다려 이 보고에 빠진 수, state에 없으면 0) 그대로, `failedCalls`는 state의 `pending.yesterdayFailed`(어제 통화 중 녹음을 글자로 바꾸지 못해 이 보고에 빠진 수, state에 없으면 0) 그대로. 모두 0 이상의 정수. 폰은 05:30 보내기 직전에 대기 수를 다시 세어 카카오톡 첫 줄("어제 통화 14건을 정리했어요. 9건은 아직 글자로 바꾸는 중이에요")에 쓰고, 글자로 못 바꾼 통화가 있으면 "글자로 못 바꾼 통화가 n건 있어요"를 붙인다.
+   - `head`: `calls`는 어제 업무 기록 중 통화 수, `newChecks`는 state tasks 중 createdMs가 어제인 열린 체크할 일 수, `todayChecks`는 `today` 줄 수, `issues`는 장부의 진행 중인 issues 수, `pendingCalls`는 state의 `pending.yesterdayCalls`(어제 통화 중 아직 글자로 바꾸는 중이거나 분석을 기다려 이 보고에 빠진 수, state에 없으면 0) 그대로, `failedCalls`는 state의 `pending.yesterdayFailed`(어제 통화 중 녹음을 글자로 바꾸지 못해 이 보고에 빠진 수, state에 없으면 0) 그대로. 모두 0 이상의 정수. 폰은 05:30 보내기 직전에 대기 수를 다시 세어 카카오톡 첫 줄("어제 통화 14건을 정리했어요. 9건은 아직 글자로 바꾸는 중이에요", 글자는 있는데 분석을 기다리는 통화는 "5건은 아직 정리하지 못했어요")에 쓰고, 글자로 못 바꾼 통화가 있으면 "글자로 못 바꾼 통화가 n건 있어요"를 붙인다.
    - `yesterday`: 어제 기록은 state의 records(atMs가 어제인 것)에서 읽고, records에 없는 어제 기록이 매시간 결과 요약(`story/today.json`의 day가 어제이면 그 text, `results/`에 폰이 아직 가져가지 않은 결과의 summary)에 보이면 보탠다(같은 일을 두 번 쓰지 않는다). 업무 통화와 문자를 **업체(업체가 없으면 사람) 단위로 묶어** 한 줄씩 쓴다. `who`는 장부 표기의 업체와 사람("△△철강 김민수 대표"), `what`은 무슨 일과 정해진 것("철근 단가 재협의, 견적서 금요일에 보내기로"). 약속, 금액, 날짜가 있는 줄을 먼저 두고 최대 8줄. 개인 통화(business가 false)는 넣지 않는다. 어제 업무 기록이 없으면 빈 배열 `[]`.
    - `today`: state tasks의 열린 체크할 일 중 가장 중요한 것 최대 10줄. 순서는 먼저 `tag` 순서(important, confirm, request, regular, optional)이고, 같은 tag 안에서는 오늘과 어제 요청한 것(createdMs)을 먼저, 그다음은 요청이 최근인 것부터다. 끝난 것으로 보이는 일(status가 needs_confirmation)은 모두 맨 뒤에 두고, 다른 일로 10줄이 차면 싣지 않는다. 다만 due가 오늘이고 dueTime이 있고 status가 needs_confirmation이 아닌 일은 같은 tag 안에서 맨 앞에 시각이 이른 것부터 둔다(tag 순서는 바꾸지 않는다). `id`는 그 체크할 일의 id 그대로, `what`은 제목(숫자는 바꾸지 않는다. due가 오늘이고 dueTime이 있고 status가 needs_confirmation이 아니면 앞에 시각을 붙인다: "14:00 3층 타설 일정 확인"), `who`는 업체(장부 표기, 없으면 빈 문자열), `since`는 요청 날짜 표현("오늘 요청", "어제 요청", "3일 전 요청"; 한국 시각 날짜 차이). `status`는 그 일 뒤의 문자, 메일, 후속 통화에서 이행 흔적이 보이면 맥락을 종합한 상태 글("메일 발송 확인 완료", "문자로 답 받음"), 흔적이 없으면 빈 문자열 `""`이다. 흔적이 있어도 완료 처리는 하지 않는다(6번의 done_suggested 제안과는 별개). `check`는 숫자나 대상이 애매한 일(certainty가 tentative)이면 `true`, 아니면 `false`.
    - `tag`: 그 일에 아내가 무엇을 해야 하는지 한 가지 기준으로 고른 분류 부호 하나(카카오톡 리스트의 썸네일이 된다). status가 needs_confirmation인 일은 언제나 optional이다(기한이나 금액이 있어도). 나머지는 important, confirm, regular, optional 순서로 보고 처음 맞는 것을 쓰고, 어디에도 맞지 않으면 request를 쓴다(아래 표는 보여 주는 순서다).
@@ -103,7 +110,7 @@ v2.6(11/5): state의 tasks에 rev, state에 mergeCandidates가 실린다. 6번�
    제안 M개 (다시 쓰기 a, 합치기 b, 끝났는지 확인 c, 팔로업 k) | 장부 rev n
    정리할 것이 없었던 날도 briefing.md가 있으면 그 briefing으로 위 형식을 채워 보고한다.
 
-마지막 단계(자가 보고). 모든 처리가 끝나면 (처리할 것이 없었어도, 일부가 실패했어도 항상) `status/last-run-tidy.json`을 새로 써서 그 파일만 커밋 "status"로 push한다(10번의 "tidy" 커밋을 push한 뒤 따로 하는 커밋이다). 파일이 이미 있으면 통째로 덮어쓴다. 매시간 분석의 `status/last-run-hourly.json`과 옛 `status/last-run.json`은 건드리지 않는다(옛 파일은 v3.3까지 두 작업이 함께 쓰던 것이라 새벽 정리가 매시간 분석의 상태를 가렸다). 형식은 아래 한 줄 JSON이다.
+마지막 단계(자가 보고). 모든 처리가 끝나면 (처리할 것이 없었어도, 일부가 실패했어도 항상, 잠금이 busy여서 끝난 실행만 빼고) `status/last-run-tidy.json`을 새로 써서 그 파일만 커밋 "status"로 push한다(10번의 "tidy" 커밋을 push한 뒤 따로 하는 커밋이다). 파일이 이미 있으면 통째로 덮어쓴다. 매시간 분석의 `status/last-run-hourly.json`과 옛 `status/last-run.json`은 건드리지 않는다(옛 파일은 v3.3까지 두 작업이 함께 쓰던 것이라 새벽 정리가 매시간 분석의 상태를 가렸다). 형식은 아래 한 줄 JSON이다.
 
 ```json
 {"routine":"tidy","startedMs":0,"endedMs":0,"processed":0,"skipped":0,"failed":0,"batches":0,"model":"","limitHit":false,"ledgerRev":0,"promptVersion":"18","promptMismatch":false,"loggedTranscript":false,"repoOk":true,"pushed":true,"reportWritten":true,"staleToday":0}

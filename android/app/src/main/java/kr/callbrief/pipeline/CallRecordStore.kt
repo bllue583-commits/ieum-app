@@ -1034,7 +1034,8 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val kept=if(confused.isEmpty()) a else a.copy(tasks=a.tasks.mapIndexed { i,t -> if(i in confused) t.copy(tentative=true,guard=(t.guard+NumberGuard.CONFUSABLE).distinct()) else t })
         kept.tasks.forEach { t -> t.guard.forEach { r -> guarded[r]=(guarded[r] ?: 0)+1 }
             if(t.dueTime!=null || t.timeDropped) timed["given"]=(timed["given"] ?: 0)+1
-            if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1 }
+            if(t.timeDropped) timed["unquoted"]=(timed["unquoted"] ?: 0)+1
+            t.dueTime?.let { time -> DueTime.arrival(t.due,time,callMs,now).forEach { k -> timed[k]=(timed[k] ?: 0)+1 } } }
         val json=JSONObject().put("analysis",kept.toJson()).put("applied",JSONArray().apply { applied.forEach {
             put(JSONObject().put("op",it.op).put("itemId",it.itemId).put("title",it.title).put("due",it.due ?: "").put("applied",it.applied).apply { it.note?.let { n -> put("note",n) };it.reason?.let { r -> put("reason",r) };if(it.now) put("now",true) }) } })
         port.execute("UPDATE call_records SET state='ANALYZED',summary=?,analysis_json=?,error=NULL,analyzed_ms=? WHERE record_id=?",a.summary,json.toString(),now,id)
@@ -1359,12 +1360,19 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                            /** Of [pending]: recordings with no text yet (queued or running, no call record): the evening's "충전하면 n개". */ val untranscribed:Int=0,
                            /** v4.0 r21-1: of [calls], recordings whose text could not be made (every try of them FAILED, none waiting or
                             * done, no call record): "글자로 못 바꾼 통화 n건" of the morning report. Neither analysed nor [pending]. */ val failed:Int=0)
+    /** The call records of [day] in that base, newest first: calls only, no personal number, not found personal. */
+    private fun workCalls(day:LocalDate):List<CallRecord> =
+        rows("""SELECT c.*,p.name AS linked_person,(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key) AS personal_number FROM call_records c
+            LEFT JOIN call_links l ON l.record_id=c.record_id LEFT JOIN people p ON p.id=l.person_id
+            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND COALESCE(c.started_ms,c.created_ms)<CAST(? AS INTEGER)
+            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%' ORDER BY COALESCE(c.started_ms,c.created_ms) DESC""",startOf(day),startOf(day.plusDays(1)))
+            .filter { it["personal_number"]==null }.map(::map).filter { it.analysis?.business!=false }
+    /** v6.6: the calls [dayCoverage] counts as analysed, newest first: what the phone's own morning report can say of yesterday
+     * (not [day]: that one holds texts too and does not leave out personal numbers). */
+    fun analyzedCalls(day:LocalDate):List<CallRecord> =workCalls(day).filter { it.state==ANALYZED }
     fun dayCoverage(day:LocalDate,analyzedBy:Long?=null):DayCoverage {
         val from=startOf(day);val to=startOf(day.plusDays(1))
-        val recs=rows("""SELECT c.*,NULL AS linked_person,(SELECT 1 FROM personal_numbers n WHERE n.phone_key=c.counterpart_key) AS personal_number FROM call_records c
-            WHERE COALESCE(c.started_ms,c.created_ms)>=CAST(? AS INTEGER) AND COALESCE(c.started_ms,c.created_ms)<CAST(? AS INTEGER)
-            AND c.recording_id NOT LIKE 'sms:%' AND c.recording_id NOT LIKE 'mail:%'""",from,to)
-            .filter { it["personal_number"]==null }.map(::map).filter { it.analysis?.business!=false }
+        val recs=workCalls(day)
         var calls=recs.size
         val analyzed=recs.count { it.state==ANALYZED && (analyzedBy==null || (it.analyzedMs ?: Long.MAX_VALUE)<=analyzedBy) }
         val waiting=recs.filter { it.state==TRANSCRIBED || it.state==WAITING_CONSENT }
@@ -1785,6 +1793,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         settingsEdit { s ->
             val o=runCatching { JSONObject(s.optString(key,"{}")) }.getOrNull() ?: JSONObject()
             add.forEach { (k,n) -> o.put(k,o.optLong(k,0)+n) }
+            if(key==DueTime.KEY) DueTime.prune(o,kstDay(clock()))
             s.put(key,o.toString())
         }
     }

@@ -109,9 +109,29 @@ internal object DueTime {
             else -> DateTimeFormatter.ofPattern("M월 d일",Locale.KOREAN).format(day)+" $t" }
     }
 
-    /** Heartbeat `dueTime{given, unquoted, open}`: times the analysis gave, those [said] took away, open items with a time now. */
-    fun heartbeat(stored:Any?,open:Int):JSONObject {
-        val s=stored as? JSONObject ?: (stored as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
-        return JSONObject().put("given",s.optLong("given",0)).put("unquoted",s.optLong("unquoted",0)).put("open",open)
+    /** v6.7: of the times given, by the day the result came: agreed for the day of the call itself ([SAME]), and of those the ones
+     * already over when the result came ([PAST]). Kept as "<count>@<day>" beside the running counts, for a week. */
+    const val SAME="same";const val PAST="pastOnArrival"
+    private const val WEEK=7L
+    /** The day counts [t] ([due], [time], from a call at [callMs]) adds when its result comes at [now]. A call of more than a week
+     * ago (a late first pass) says nothing about how quickly results come. */
+    fun arrival(due:String?,time:String,callMs:Long,now:Long):List<String> {
+        val day=CallRecordStore.kstDay(callMs);val today=CallRecordStore.kstDay(now)
+        if(due?.trim()!=day.toString() || day.isBefore(today.minusDays(WEEK))) return emptyList()
+        val at=day.atTime(java.time.LocalTime.parse(time)).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
+        return listOfNotNull("$SAME@$today","$PAST@$today".takeIf { at<now })
+    }
+    /** Takes the day counts older than a week out of the counts [o]. */
+    fun prune(o:JSONObject,today:LocalDate) { val first=today.minusDays(WEEK-1).toString()
+        o.keys().asSequence().filter { '@' in it && it.substringAfter('@')<first }.toList().forEach(o::remove) }
+    private fun counts(stored:Any?)=stored as? JSONObject ?: (stored as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+    /** The last week's sum of [SAME] or [PAST]. */
+    fun week(stored:Any?,what:String,today:LocalDate):Long { val s=counts(stored);return (0 until WEEK).sumOf { s.optLong("$what@${today.minusDays(it)}",0) } }
+
+    /** Heartbeat `dueTime{given, unquoted, open, sameDay}`: times the analysis gave, those [said] took away, open items with a time
+     * now, and the last week's times agreed for the day of the call. */
+    fun heartbeat(stored:Any?,open:Int,today:LocalDate=CallRecordStore.kstDay(System.currentTimeMillis())):JSONObject {
+        val s=counts(stored)
+        return JSONObject().put("given",s.optLong("given",0)).put("unquoted",s.optLong("unquoted",0)).put("open",open).put("sameDay",week(s,SAME,today))
     }
 }

@@ -184,7 +184,10 @@ function show(r){
     var c=el("div","stat");c.appendChild(el("b",null,String(x[1])));c.appendChild(el("span",null,x[0]));stats.appendChild(c)});
   p.appendChild(stats);
   if(!(h.calls>0))p.appendChild(el("p","note","어제 정리한 통화가 없어요"));
-  if(h.pendingCalls>0)p.appendChild(el("p","note","통화 "+h.pendingCalls+"건은 아직 글자로 바꾸는 중이에요"));
+  /* v6.6: what a call waits for, its text or its analysis; a report that does not say which gets the words true of both. */
+  var untold=h.pendingCalls||0,texting=Math.min(h.untranscribedCalls||0,untold);
+  if(texting>0)p.appendChild(el("p","note","어제 통화 "+texting+"건은 아직 글자로 바꾸는 중이에요"));
+  if(untold>texting)p.appendChild(el("p","note","어제 통화 "+(untold-texting)+"건은 아직 정리하지 못했어요"));
   if(h.failedCalls>0)p.appendChild(el("p","note","어제 글자로 못 바꾼 통화가 "+h.failedCalls+"건 있어요"));
   if(r.phone)p.appendChild(el("p","note","새벽 정리 없이 폰에서 만든 보고예요"));
   var blocks=[
