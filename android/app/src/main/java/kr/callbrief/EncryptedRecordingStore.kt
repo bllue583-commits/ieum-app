@@ -144,6 +144,16 @@ class EncryptedRecordingStore(
         "recording", port.query("SELECT * FROM recordings WHERE recording_id=? AND owner_key=?", recording, owner).firstOrNull(),
         "task", if (task == null) null else port.query("SELECT * FROM tasks WHERE task_id=? AND owner_key=?", task, owner).firstOrNull(),
         "board", port.query("SELECT revision FROM board_state WHERE owner_key=?", owner).single()))
+    /** v5.7: true when a first intake may go on although the board moved since it began: no recording and no task then or now, so
+     * there is nothing the board's change could contradict (any applied result moves its revision). Without this an intake cut
+     * off half way never got in once a result was applied. Only for a recording of the last [RESUME_MS]: the older ones left
+     * behind before v5.7 must not all come in at once with their old to-dos. */
+    private fun onlyBoardMoved(then: String, present: String, p: Map<String, Any?>): Boolean {
+        val a = org.json.JSONObject(then); val b = org.json.JSONObject(present)
+        if (p["task_id"] != null || listOf(a, b).any { !it.has("recording") || !it.has("task") || !it.isNull("recording") || !it.isNull("task") }) return false
+        val at = DiscoveryCutoff.startedAtMs(p["display_name"]?.toString().orEmpty()) ?: (p["modified_at_ms"] as? Number)?.toLong() ?: 0L
+        return at > 0 && now() - at <= RESUME_MS
+    }
     private fun digest(p: Map<String, Any?>, hash: String) = JsonCanonical.digest(SqlCallRepository.map("metadata", p, "plaintext_sha256", hash))
     private fun committed(event: String, requestDigest: String): Map<String, Any?>? {
         val r = port.query("SELECT * FROM vault2_intake_receipts WHERE event_id=? AND owner_key=?", event, owner).firstOrNull() ?: return null
@@ -198,7 +208,8 @@ class EncryptedRecordingStore(
         token.check(); val p = observation.metadata; preRead(observation, excluded)
         val event = pending["event_id"].toString(); val request = pending["request_digest"].toString()
         committed(event, request)?.let { return@transaction it }
-        if (fence(ref.source.recordingId, p["task_id"]) != pending["fence_json"]) fail("INTAKE_REVISION_CONFLICT")
+        val present = fence(ref.source.recordingId, p["task_id"])
+        if (present != pending["fence_json"] && !onlyBoardMoved(pending["fence_json"].toString(), present, p)) fail("INTAKE_REVISION_CONFLICT")
         val observed = repository.observe(p, ref.source.plaintextSha256, now())
         if (number(observed, "source_version") != ref.source.sourceVersion) fail("VAULT_SOURCE_BINDING_MISMATCH")
         val existing = port.query("SELECT * FROM vault2_refs WHERE recording_id=? AND source_version=? AND owner_key=?",
@@ -261,4 +272,6 @@ class EncryptedRecordingStore(
         return port.query("SELECT event_id FROM vault2_pending WHERE owner_key=? AND completed=0 ORDER BY event_id", owner).map { it["event_id"].toString() }
     }
     override fun close() { cancel(); vault.close() }
+
+    companion object { const val RESUME_MS = kr.co.ieum.discovery.RecordingDiscovery.RECENT_MS }
 }

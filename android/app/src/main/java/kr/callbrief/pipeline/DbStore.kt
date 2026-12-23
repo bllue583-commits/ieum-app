@@ -56,14 +56,16 @@ internal object DbStore {
     }
     fun retireJson(c:JSONObject,now:Long):JSONObject = JSONObject(c.toString()).put("day",Telemetry.day(now)).put("atMs",now)
     private val RETIRE_NUMBERS=listOf("atMs","days","retireDays","keepDays","cutoffMs","storedCutoffMs","scopes","eligible","held","recent","noMeta",
-        "docs","oldRoots","pins","versionReq3","chars","unreadable","copyWaitMs","charsAfterRetire","ms")
+        "docs","oldRoots","pins","versionReq3","chars","unreadable","copyWaitMs","charsAfterRetire","ms",
+        // v5.7: why held and RETRY rows stay (LedgerRetire.count).
+        "heldNew","heldPending","retryNew","retryPending","retryVault","retryStale")
     /** A count put off (a call then): only this code, and only when that day has no count yet ([takesRetire]). */
     private val RETIRE_SKIPS=setOf(LedgerPrune.SKIP_IN_CALL)
     /** True when [next] goes in; false when it is a put-off count and [stored] is a real count of the same day (that stays). */
     fun takesRetire(stored:Any?,next:JSONObject):Boolean { val o=jsonOf(stored) ?: return true
         return !(next.has("skipped") && !o.has("skipped") && o.optString("day")==next.optString("day")) }
-    /** The heartbeat's `dbRetire` from the stored value: the listed numbers, bySelection{current,old}, byAge{d30..d90} and
-     * byStatus{STATE: n} (state names as codes), whatever else is stored. */
+    /** The heartbeat's `dbRetire` from the stored value: the listed numbers, bySelection{current,old}, byAge{d30..d90},
+     * byStatus{STATE: n} (state names as codes) and v5.7 heldErr/retryErr{CODE: n}, whatever else is stored. */
     fun retireHeartbeat(stored:Any?):JSONObject? {
         val o=jsonOf(stored) ?: return null
         val out=JSONObject().put("day",o.optString("day").takeIf { DAY.matches(it) } ?: JSONObject.NULL)
@@ -75,6 +77,12 @@ internal object DbStore {
                 (src.opt(key) as? Number)?.let { j.put(name,it.toLong()) } }
             return j }
         out.put("bySelection",nums("bySelection",listOf("current","old"))).put("byAge",nums("byAge",listOf("d30","d45","d60","d90"))).put("byStatus",nums("byStatus",null))
+        // Codes as LedgerRetire.errCounts writes them; any other key is dropped here, not cleaned into one.
+        fun errs(k:String):JSONObject { val j=JSONObject();val src=o.optJSONObject(k) ?: return j
+            src.keys().asSequence().filter { it==kr.callbrief.LedgerRetire.OTHER || kr.callbrief.LedgerRetire.errCode(it) }.take(kr.callbrief.LedgerRetire.ERR_TOP+1)
+                .forEach { key -> (src.opt(key) as? Number)?.let { j.put(key,it.toLong()) } }
+            return j }
+        out.put("heldErr",errs("heldErr")).put("retryErr",errs("retryErr"))
         return out
     }
     private val COPY_CODES=setOf(LedgerPrune.COPY_MADE,LedgerPrune.COPY_KEPT,LedgerPrune.COPY_DELETED,LedgerPrune.COPY_NONE)

@@ -50,7 +50,17 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
             val busy=if(OpenUpdate.inCall(app)) LedgerPrune.SKIP_IN_CALL else null
             // v5.6 (design v5.7 9-2 #4): the switches and the selection in force go down the call to the prune.
             val retire=runCatching { retireOf(kr.callbrief.SecureSettings(app).snapshot()) }.getOrDefault(kr.callbrief.LedgerRetire.Retire.OFF)
-            val r=GeneralLocalStore(CallPipelineStartup.storage(app)).use { it.pruneLedger(now,busy,retire) }
+            val r=GeneralLocalStore(CallPipelineStartup.storage(app)).use { s -> guarded { s.pruneLedger(now,busy,retire) } }
+            if(note(app,r,now)) runCatching { WorkManager.getInstance(app).enqueueUniqueWork(RETRY,ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<VaultPruneWork>().setInitialDelay(1,TimeUnit.HOURS).build()) }
+            android.util.Log.i("ieum.prune","ledger ${r.deleted} skipped=${r.skipped} ms=${r.ms}")
+            return r
+        }
+        /** v5.7: a run that ends in an exception (its transaction rolled back) counts as a skipped one with the error's code, so
+         * it shows in the heartbeat and is tried again. Before, it left a log line only and could fail every day unseen. */
+        internal fun guarded(run:()->LedgerPrune.Result):LedgerPrune.Result = runCatching(run).getOrElse { LedgerPrune.failed(it) }
+        /** Writes what the run did to the settings; true when one more run is due an hour on. */
+        internal fun note(app:Context,r:LedgerPrune.Result,now:Long):Boolean {
             var retry=false
             runCatching { kr.callbrief.SecureSettings(app).update { s ->
                 val next=DbStore.pruneJson(r,now)
@@ -64,10 +74,7 @@ internal class VaultPruneWork(context:Context,params:WorkerParameters):Worker(co
                     val n=if(o?.optString("day")==day) o.optInt("n",0) else 0
                     if(n<RETRY_MAX) { retry=true;s.put(RETRY_KEY,org.json.JSONObject().put("day",day).put("n",n+1).toString()) }
                 } } }
-            if(retry) runCatching { WorkManager.getInstance(app).enqueueUniqueWork(RETRY,ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<VaultPruneWork>().setInitialDelay(1,TimeUnit.HOURS).build()) }
-            android.util.Log.i("ieum.prune","ledger ${r.deleted} skipped=${r.skipped} ms=${r.ms}")
-            return r
+            return retry
         }
         /** v5.6: the switches ([kr.callbrief.DbRetire]) and the discovery's selection in force (settings, as
          * [kr.callbrief.AutomaticRecordingDiscovery.selection]), for [kr.callbrief.LedgerRetire]. */

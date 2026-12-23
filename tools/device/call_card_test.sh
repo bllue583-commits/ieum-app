@@ -239,8 +239,13 @@ for i in 1 2 3 4 5 6; do adb shell am kill "$pkg" >> "$log" 2>&1; sleep 1; [ -z 
 if [ -n "$(app_pid)" ]; then
   # Still busy (a job after the last call keeps it out of the background): the process ends the way the low-memory killer
   # ends it. The app is not stopped, so the call's broadcast still starts it.
-  adb shell run-as "$pkg" kill -9 "$(app_pid)" >> "$log" 2>&1 || true; sleep 1
-  [ -z "$(app_pid)" ] && how=runAsKill
+  # A job cut off that way may start the process again at once, so up to 5 times, with what kept it in the log.
+  say "cold: still up after am kill, pid=$(app_pid), $(adb shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -E "(Proc|PERS).*$pkg" | head -1 | tr -s ' ' | cut -c1-160)"
+  for i in 1 2 3 4 5; do
+    old=$(app_pid); [ -n "$old" ] && adb shell run-as "$pkg" kill -9 "$old" >> "$log" 2>&1
+    sleep 1; new=$(app_pid); say "cold: own kill $i, pid $old -> ${new:-none}"
+    [ -z "$new" ] && { how=runAsKill; break; }
+  done
 fi
 before=$(app_pid)
 say "cold: process gone by $how"
@@ -258,8 +263,20 @@ keep_log "cold"
 # ---- 잠금: 화면을 끄고 잠근 채 벨 → 카드 알림(글 있음), 창은 기록만 (v3.4, DESIGN_V4 4.4-1, 4.2-1) -------------------
 begin locked
 adb shell locksettings set-disabled false >/dev/null 2>&1 || true
-adb shell input keyevent 26; sleep 2
-lock_on=$(adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true")
+# KEYCODE_POWER (26) toggles: on a screen that is already off it turns it on (device-test 289: lock screen on=false). SLEEP
+# (223) only ever turns it off; then wait until the power service says asleep and the keyguard shows, logged either way.
+wakefulness() { adb shell dumpsys power 2>/dev/null | grep -oE "mWakefulness=[A-Za-z]+" | head -1 | cut -d= -f2; }
+keyguard_on() { adb shell dumpsys window 2>/dev/null | grep -cE "mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|KeyguardShowing=true"; }
+say "locked: before sleep wakefulness=$(wakefulness)"
+lock_on=0
+# Awake first: hanging up (KEYCODE_ENDCALL) can leave the phone asleep already, put to sleep while the lock was still off, and
+# then no keyguard ever comes (run 51207386754: before sleep Asleep, lock screen on=false; run 289 was woken by POWER).
+for i in 1 2 3; do
+  adb shell input keyevent KEYCODE_WAKEUP; sleep 1
+  adb shell input keyevent KEYCODE_SLEEP
+  for j in 1 2 3 4 5; do sleep 1; [ "$(wakefulness)" != Awake ] && lock_on=$(keyguard_on) && [ "$lock_on" -gt 0 ] && break 2; done
+done
+say "locked: after sleep wakefulness=$(wakefulness), tries=$i"
 gsm call "$known"
 l_notice=false; wait_for 10 notice_words && l_notice=true
 locked_window=$(b window_up)

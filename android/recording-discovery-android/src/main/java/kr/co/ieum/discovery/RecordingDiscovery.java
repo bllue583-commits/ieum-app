@@ -139,8 +139,24 @@ public final class RecordingDiscovery {
             if(r.pending==null&&r.current()!=null&&(r.status==Status.STORED||r.status==Status.UNCHANGED))continue;
             if(r.status!=Status.HELD_EXCLUDED&&r.status!=Status.HELD_UNCONFIRMED)r.status=Status.WAITING_GRANT;}return null;});}
     private static final class Claim { final Row row;final long epoch;Claim(Row r){row=r;epoch=r.leaseEpoch;} }
+    /** v5.7: a file recorded longer ago than this that failed is tried about once a day ([OLD_RETRY_MS]), and after the recent ones:
+     * each try costs seals of the whole store, and a few old files that fail every time took every pass from the new calls. */
+    public static final long RECENT_MS=14L*86_400_000L,OLD_RETRY_MS=86_400_000L;
+    /** Tries of one file in one budgeted pass ([beginPass]). */
+    static final int PASS_TRIES=2;
+    private java.util.Map<String,Integer> passTries;
+    /** Starts a budgeted pass: from here one file is tried at most [PASS_TRIES] times by this object. */
+    void beginPass(){passTries=new java.util.HashMap<>();}
+    private boolean passDone(String id){Integer n=passTries==null?null:passTries.get(id);return n!=null&&n>=PASS_TRIES;}
+    private boolean old(Row r,Moment now){long at=docs.recordedAtMs(r.metadata);return at>0&&now.wallMs-at>RECENT_MS;}
+    /** An old file that failed before (its error is kept while it is tried again, see claim). */
+    private boolean oldFailed(Row r,Moment now){return r.error!=null&&old(r,now);}
+    /** Its last try ({@link Row#lastHashAt}, wall time) is less than a day ago. A clock set back does not hold it. */
+    private boolean triedToday(Row r,Moment now){return WALL_CLOCK.equals(r.lastHashBoot)&&now.wallMs>=r.lastHashAt&&now.wallMs-r.lastHashAt<OLD_RETRY_MS;}
     /** At most one eligible local job, with a durable restart/lease epoch. No account is consulted. */
-    public String processNext(){
+    public String processNext(){return processNext(false);}
+    /** [freshOnly]: only a file never stored that has not failed yet. */
+    String processNext(boolean freshOnly){
         if(stopped.get())return "DISCOVERY_RUN_STOPPED";
         if(!docs.hasReadGrant(selection)){pauseGrant();return "FOLDER_READ_GRANT_MISSING";}
         Moment now=clock.now();Claim claim=store.transact(s->{requireSelection(s);if(s.grantPaused)return null;
@@ -149,15 +165,17 @@ public final class RecordingDiscovery {
             // One that already failed is left to the round robin below so it cannot hold the line.
             String best=null;long bestModified=Long.MIN_VALUE;
             for(String id:ids){Row r=s.rows.get(id);
-                if(r.current()!=null||r.error!=null||!eligible(r,now))continue;
+                if(r.current()!=null||r.error!=null||!eligible(r,now)||passDone(id))continue;
                 long modified=r.metadata.modifiedMs==null?0:r.metadata.modifiedMs;
                 if(best==null||modified>bestModified){best=id;bestModified=modified;}}
             if(best!=null){Row r=s.rows.get(best);return claim(s,r,best,now);}
+            if(freshOnly)return null;
             int start=0;
             if(s.claimCursor!=null){while(start<ids.size()&&ids.get(start).compareTo(s.claimCursor)<=0)start++;if(start==ids.size())start=0;}
-            for(int step=0;step<ids.size();step++){
+            // The recent ones first, then the old failed ones whose day is over.
+            for(boolean olds:new boolean[]{false,true})for(int step=0;step<ids.size();step++){
                 String id=ids.get((start+step)%ids.size());Row r=s.rows.get(id);
-                if(!eligible(r,now))continue;
+                if(!eligible(r,now)||passDone(id)||oldFailed(r,now)!=olds||(olds&&triedToday(r,now)))continue;
                 return claim(s,r,id,now);}
             return null;});
         if(claim==null)return "NO_READY_JOB";
@@ -183,7 +201,7 @@ public final class RecordingDiscovery {
                 store.transact(s->{Row r=claimed(s,claim);r.pending=observation;return null;});
                 Receipt observed=sink.sameContent(observation,()->allowed(claim));
                 if(observed!=null){finish(claim,observed);return "UNCHANGED_BYTES";}
-                store.transact(s->{Row r=claimed(s,claim);r.pending=null;r.status=Status.UNCHANGED;hashed(r,clock.now());return null;});return "UNCHANGED_BYTES";
+                store.transact(s->{Row r=claimed(s,claim);r.pending=null;r.error=null;r.status=Status.UNCHANGED;hashed(r,clock.now());return null;});return "UNCHANGED_BYTES";
             }
             Commit pending=claim.row.pending;
             if(pending!=null){if(!pending.audioSha256.equals(hash)||pending.bytes!=bytes.length)throw new Failure("PENDING_SOURCE_HASH_CHANGED");}
@@ -200,7 +218,10 @@ public final class RecordingDiscovery {
     }
     private boolean eligible(Row r,Moment now){return r.status==Status.READY||r.status==Status.RETRY||(r.status==Status.READING&&expired(r,now));}
     private Claim claim(DiscoveryStore.State s,Row r,String id,Moment now){
-        r.leaseEpoch++;r.leaseBoot=now.bootId;r.leaseUntil=Math.addExact(now.elapsedMs,config.leaseMs);r.status=Status.READING;r.error=null;s.claimCursor=id;return new Claim(r.copy());
+        r.leaseEpoch++;r.leaseBoot=now.bootId;r.leaseUntil=Math.addExact(now.elapsedMs,config.leaseMs);r.status=Status.READING;s.claimCursor=id;
+        // An old failed file keeps its error until it is stored: a process that dies while reading it must not make it look new.
+        if(oldFailed(r,now))hashed(r,now);else r.error=null;
+        if(passTries!=null)passTries.merge(id,1,Integer::sum);return new Claim(r.copy());
     }
     /** True while a metadata round is still half way (the next page continues it). */
     public boolean scanOpen(){return store.snapshot().scanCursor!=null;}
@@ -231,16 +252,16 @@ public final class RecordingDiscovery {
         store.transact(s->{Row r=claimed(s,claim);if(receipt==null||r.pending==null||!r.pending.equals(receipt.commit))throw new Failure("RECEIPT_BINDING_MISMATCH");
             Version current=r.current();
             if(current!=null&&receipt.commit.sourceVersion==r.sourceVersion&&current.audioSha256.equals(receipt.commit.audioSha256)){
-                r.pending=null;r.status=Status.UNCHANGED;hashed(r,clock.now());return null;}
+                r.pending=null;r.error=null;r.status=Status.UNCHANGED;hashed(r,clock.now());return null;}
             if(receipt.commit.sourceVersion!=r.sourceVersion+1)throw new Failure("SOURCE_VERSION_CONFLICT");
             if(current!=null&&current.audioSha256.equals(receipt.commit.audioSha256))throw new Failure("REDUNDANT_CONTENT_VERSION");
             r.versions.add(new Version(receipt.commit.sourceVersion,receipt.commit.audioSha256,receipt.commit.bytes,receipt.commit.operationId,receipt.storageRef));
-            r.sourceVersion=receipt.commit.sourceVersion;r.pending=null;r.status=Status.STORED;hashed(r,clock.now());return null;});
+            r.sourceVersion=receipt.commit.sourceVersion;r.pending=null;r.error=null;r.status=Status.STORED;hashed(r,clock.now());return null;});
     }
     private void fail(Claim claim,String code){store.transact(s->{Row r=s.rows.get(claim.row.metadata.documentId);if(r==null||r.leaseEpoch!=claim.epoch||r.headRevision!=claim.row.headRevision)return null;
         // The queue commit may have succeeded even when its acknowledgement was lost.
         if(r.pending==null&&r.sourceVersion>claim.row.sourceVersion&&r.status==Status.STORED){r.error=code;return null;}
-        r.error=code;
+        r.error=code;Moment failedAt=clock.now();if(old(r,failedAt))hashed(r,failedAt);
         if(!docs.hasReadGrant(selection)){r.status=Status.WAITING_GRANT;s.grantPaused=true;}
         else if(!r.decision.equals(decide(r.metadata))){Decision current=decide(r.metadata);r.decision=current;r.leaseEpoch++;r.status=blocked(r.metadata,current);if(r.status==null)r.status=Status.WAITING_STABLE;}
         else if(code.equals("NATIVE_STORAGE_NOT_CONNECTED"))r.status=Status.WAITING_LOCAL_STORAGE;

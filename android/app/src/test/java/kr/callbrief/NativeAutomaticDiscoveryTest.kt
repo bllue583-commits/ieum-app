@@ -391,4 +391,78 @@ class NativeAutomaticDiscoveryTest {
             assertEquals(refs.map{it["ciphertext_sha256"].toString()}.toSet()-pruned,files)
         }}
     }
+
+    // ---- v5.7: slow writes, a board that moves, and old failures (12/23) ----
+    private val day=86_400_000L
+    /** Every whole-store write takes [perSealMs] on this clock, and the wall is the test's [now]. */
+    private inner class SlowTime(val perSealMs:Long):kr.co.ieum.discovery.DiscoveryTypes.Clock {
+        var extra=0L;private val from=ProtectedDatabase.sealCount(GeneralLocalStore.DATABASE)
+        override fun now():Moment { val e=extra+perSealMs*(ProtectedDatabase.sealCount(GeneralLocalStore.DATABASE)-from);return Moment("host_boot_1",e,now+e) }
+    }
+    private fun boardMoves()=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use { p -> p.requireProtectedPersistence()
+        p.transaction { p.execute("UPDATE board_state SET revision=revision+1");null } }
+    private val phone=Config(20_000,120_000,kr.co.ieum.discovery.DiscoveryTypes.Config.RECHECK_MS,25_000_000,512)
+
+    /** Writes of 17 s and of 30 s (six or seven to one recording, a lease of 120 s), and a result applied after every pass:
+     * the recording gets in within a few passes. */
+    @Test fun N40ANewRecordingGetsInAlthoughTheLeaseRunsOutAndTheBoardMoves()=worker {
+        for((round,ms) in listOf(17_000L,30_000L).withIndex()) {
+            if(round>0) fresh()
+            val src=Source().apply{put(modified=now-300_000)};val t=SlowTime(ms);val outcomes=ArrayList<String>()
+            src.onRead={ t.extra+=5_000 }
+            store().use{s->s.initializeEmpty()}
+            for(pass in 1..8) {
+                store().use{s->NativeDiscoverySession(s,src,selected(src),{JSONObject()},t,{now},true,phone).use{n->outcomes+=n.cycle(1,4).localOutcomes}}
+                boardMoves();t.extra+=60_000
+            }
+            assertTrue("$ms: the lease did run out: $outcomes",outcomes.any { it=="STALE_DISCOVERY_LEASE" || it=="DISCOVERY_ACCESS_CHANGED" || it=="LOCAL_IO_FAILED" })
+            assertEquals("$ms: $outcomes",1,rows("SELECT * FROM recordings").size);assertEquals(1,rows("SELECT * FROM vault2_refs").size)
+            assertEquals(0,rows("SELECT * FROM vault2_pending WHERE completed=0").size)
+            store().use{s->NativeDiscoverySession(s,src,selected(src),{JSONObject()},t,{now},true,phone).use{n->val r=n.engine.rows().single();assertEquals(Status.STORED,r.status);assertNull(r.pending);assertNull(r.error)}}
+        }
+    }
+
+    /** An intake cut off after its audio is sealed, then the board moves: a recording of the last 14 days goes on, an older one
+     * stays held as before, and so does a new version of a recording that is there already when that recording changed. */
+    @Test fun N41OnlyARecentFirstIntakeGoesOnAfterTheBoardMoved()=worker {
+        fun cut(src:Source,t:Time) {
+            var once=false
+            val broken=GeneralLocalStore(context,{c->val root=c.noBackupFilesDir.toPath().resolve("audio-vault-v2")
+                GeneralLocalStore.VaultAccess(EncryptedAudioVault(root,keys,{p->FileChannel.open(p,StandardOpenOption.READ).use{it.force(true)}}),root,keys::create)},{now},
+                { at -> if(at=="AFTER_ENCRYPT_BEFORE_JOURNAL" && !once) { once=true;throw IllegalStateException("SYNTHETIC_STOP") } })
+            broken.use{s->if(s.setupState()=="EMPTY")s.initializeEmpty();session(s,src,t).use{n->n.cycle(1,1);t.elapsed+=10;n.cycle(1,1)}}
+            assertTrue(once);assertEquals(1,rows("SELECT * FROM vault2_pending WHERE completed=0").size)
+        }
+        fun again(src:Source,t:Time)=store().use{s->session(s,src,t).use{n->repeat(3){n.cycle(1,1);t.elapsed+=10};n.engine.rows().single()}}
+        val src=Source().apply{put(modified=now-13*day)};val t=Time()
+        cut(src,t);boardMoves()
+        assertEquals(Status.STORED,again(src,t).status);assertEquals(1,rows("SELECT * FROM source_versions").size)
+        // A second version of it: the recording itself changes meanwhile.
+        src.put(sample=3,modified=now-300_000);cut(src,t);boardMoves()
+        val held=again(src,t);assertNotNull(held.pending);assertEquals("LOCAL_IO_FAILED",held.error);assertEquals(1,rows("SELECT * FROM source_versions").size)
+        fresh()
+        val old=Source().apply{put(modified=now-15*day)};val t2=Time()
+        cut(old,t2);boardMoves()
+        assertNotNull(again(old,t2).pending);assertEquals(0,rows("SELECT * FROM source_versions").size)
+    }
+
+    /** Eight old files that fail every time: a new file is stored in the same budgeted pass, second look and all, before any of
+     * them is tried; each of them is then tried once a day. */
+    @Test fun N42OldFailuresDoNotHoldANewFileAndAreTriedOnceADay()=worker {
+        val src=Source();val wide=Config(10,10000,kr.co.ieum.discovery.DiscoveryTypes.Config.RECHECK_MS,25_000_000,50);var wall=now
+        for(i in 1..8) { src.put("old$i",modified=now-20*day);src.failOpens+="old$i" }
+        val t=object:kr.co.ieum.discovery.DiscoveryTypes.Clock { var elapsed=0L;override fun now()=Moment("host_boot_1",elapsed,wall+elapsed) }
+        src.onInventory={ t.elapsed+=50 }
+        val order=ArrayList<String>()
+        fun pass()=store().use{s->if(s.setupState()=="EMPTY")s.initializeEmpty()
+            NativeDiscoverySession(s,src,selected(src),{JSONObject()},t,{wall},true,wide).use{n->src.opens=0;order+=n.cycle(2,4,8000L).localOutcomes;src.opens}}
+        repeat(3) { pass() }
+        assertEquals("every old one had its try today",0,pass())
+        order.clear();src.put("new",modified=now-300_000,name="SYNTHETIC_NEW.wav")
+        assertEquals("the new file alone is read",1,pass());assertTrue("$order",order.contains("STORED_LOCAL"))
+        wall+=day+1000;order.clear();src.put("newer",sample=2,modified=now-200_000,name="SYNTHETIC_NEWER.wav")
+        assertEquals("a day later: the new file and five old ones",6,pass())
+        assertEquals("the new file first: $order","STORED_LOCAL",order.first { it!="NO_READY_JOB" })
+        assertEquals("the other three",3,pass());assertEquals(0,pass())
+    }
 }

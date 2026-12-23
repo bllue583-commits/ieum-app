@@ -190,7 +190,7 @@ internal object Review {
         }
         if(s.optBoolean("cleared",false)) settings.update { val c=parse(it.optString(KEY));c.remove("cleared");it.put(KEY,c.toString()) }
         val byId=live(s).associateBy { it.optString("id") }
-        var answered=0;var applied=0;var expired=0
+        var answered=0;var applied=0;var expired=0;var asked=0;var applyMiss=0
         val done=HashSet<String>()
         // Answers first: apply, then take the answer and its clip down.
         val clips=h.list("clips").toMap()
@@ -199,7 +199,7 @@ internal object Review {
             val id=name.removeSuffix(".json")
             // Review M3: only an answer to a clip this phone sent, and only once (a failed delete must not apply it again).
             if(id in byId && id !in seen) {
-                runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { if(apply(it)) applied++ } }
+                runCatching { effects(JSONObject(h.getText("answers/$name"))).forEach { asked++;if(apply(it)) applied++ else applyMiss++ } }
                 seen+=id
                 settings.update { val c=parse(it.optString(KEY));c.put("answeredIds",JSONArray(seen.takeLast(100)));it.put(KEY,c.toString()) }
             }
@@ -222,7 +222,7 @@ internal object Review {
         settings.update { val c=parse(it.optString(KEY))
             val ids=keep.map { e -> e.optString("id") }.toSet()
             c.put("live",JSONArray(live(c).filter { e -> e.optString("id") in ids || now-e.optLong("atMs",now)<3_600_000L }))
-            add(c,"answered",answered.toLong());add(c,"applied",applied.toLong());add(c,"expired",expired.toLong());c.remove("lastCode")
+            add(c,"answered",answered.toLong());add(c,"applied",applied.toLong());add(c,"asked",asked.toLong());add(c,"applyMiss",applyMiss.toLong());add(c,"expired",expired.toLong());c.remove("lastCode")
             c.remove("sent") // v5.2's sent-item list: the ledger's states replace it
             it.put(KEY,c.toString()) }
         val pending=keep.size
@@ -333,7 +333,7 @@ internal object Review {
         return b.array()
     }
 
-    /** The heartbeat's `review{on,keyed,sent,answered,applied,expired,live,lastCode}`; null while never on. Counts only.
+    /** The heartbeat's `review{on,keyed,sent,answered,applied,asked,applyMiss,expired,live,lastCode}`; null while never on. Counts only.
      * v5.3 bundle 4: plus the sample's record ([ReviewLedger.heartbeat]: `metaV`, `pop`/`pop1` with `eligible` and `thrown`,
      * `k` by kind, stop reasons, `queued`), from the app-only file [ledger]. */
     fun heartbeat(snapshot:JSONObject,ledger:JSONObject?=null):JSONObject? = runCatching {
@@ -341,6 +341,7 @@ internal object Review {
         if(!cfg.on && s.length()==0) return@runCatching null
         val o=JSONObject().put("on",cfg.on).put("keyed",kr.callbrief.BuildConfig.IEUM_REVIEW_KEY.isNotBlank()).put("sent",s.optLong("sent_total",0))
             .put("random",s.optLong("random_total",0)).put("answered",s.optLong("answered",0)).put("applied",s.optLong("applied",0))
+            .put("asked",s.optLong("asked",0)).put("applyMiss",s.optLong("applyMiss",0))
             .put("expired",s.optLong("expired",0)).put("live",live(s).size).put("failed",s.optLong("failed",0))
             .put("lastCode",s.optString("lastCode").takeIf { s.has("lastCode") && CODE.matches(it) } ?: JSONObject.NULL)
             .put("flagQ",cfg.flagQ).put("wholeW",cfg.wholeW)

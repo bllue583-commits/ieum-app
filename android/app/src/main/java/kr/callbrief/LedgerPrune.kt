@@ -69,6 +69,9 @@ internal object LedgerPrune {
     const val SKIP_QUEUE_UNREADABLE="QUEUE_UNREADABLE"
     const val SKIP_COPY_FAILED="COPY_FAILED"
     const val SKIP_NO_LEDGER="NO_LEDGER"
+    /** v5.7: the run ended in an exception (its transaction rolled back); after a colon the fixed failure code or the class name. */
+    const val SKIP_ERROR="PRUNE_ERROR"
+    fun failed(error:Throwable):Result = Result(emptyMap(),-1,-1,SKIP_ERROR+":"+AutomaticRecordingDiscovery.errorCode(error).removePrefix("ERROR:"),0,null)
 
     /** [deleted]: rows per table; [copyAtMs]: when the safety copy was made (null: none now); [copy]: "made" (this run),
      * "kept", "deleted" (after its 7 days), "none" (given up, the prune runs without one), null (no prune yet). */
@@ -197,7 +200,8 @@ internal object LedgerPrune {
         var charsAfterRetire:Long?=null
         if(retireOk) {
             val queue=q ?: LedgerRetire.queue(port,names)
-            val cut=LedgerRetire.raiseCutoff(port,LedgerRetire.cutoffFor(now,retire.days))
+            // v5.7: never past the newest recording less the days; with no recording time nothing is raised.
+            val cut=LedgerRetire.cutoffInForce(port,queue,now,retire).also { if(it>0) LedgerRetire.raiseCutoff(port,it) }
             LedgerRetire.plan(port,names,queue,retire,cut)?.let { p ->
                 p.rows.forEach { r -> port.execute("DELETE FROM ${LedgerRetire.ROWS} WHERE scope=? AND document_id=?",r.scope,r.documentId) }
                 retiredRows=p.rows.size;goneRows=p.rows.map { it.scope to it.documentId }.toSet();goneScopes=p.oldScopes

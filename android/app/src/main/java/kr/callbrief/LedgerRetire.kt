@@ -55,6 +55,15 @@ internal object LedgerRetire {
         return maxOf(kr.callbrief.pipeline.FirstPass.FROM_MS,midnight-days*DAY_MS)
     }
 
+    /** v5.7: the recording time of the newest file of the selection in force (the filename time first, else the modified time,
+     * as [DiscoveryCutoff]); null when no row tells one. */
+    fun newestMs(q:Queue,retire:Retire):Long? = q.rows.asSequence().filter { it.scope==retire.scope }.mapNotNull { r -> r.row?.metadata?.let { m ->
+        DiscoveryCutoff.startedAtMs(m.displayName ?: "") ?: m.modifiedMs?.takeIf { it>0 } } }.maxOrNull()
+    /** v5.7: the cutoff a run may raise to: [cutoffFor], counted from the newest recording when that is older than [now]. A
+     * phone clock that ran ahead otherwise raises the cutoff past the calls still to come, and it is never lowered. Null (no
+     * recording time known): nothing to count from, so nothing is raised. */
+    fun cutoffTarget(q:Queue,now:Long,retire:Retire,days:Int):Long? = newestMs(q,retire)?.let { cutoffFor(minOf(now,it),days) }
+
     /** One queue row, decoded once per run (F): [row] null when its payload is not one row; [decoded] false when it does not
      * decode at all; [all] and [open] the operation ids it names (all: pending, versions, audit notes; open: pending, audit). */
     class QueueRow(val scope:String,val documentId:String,val chars:Int,val row:Row?,val decoded:Boolean,val all:Set<String>,val open:Set<String>)
@@ -125,22 +134,53 @@ internal object LedgerRetire {
         return Plan(gone,oldScopes,docs,docChars,headerChars,held,recent,noMeta,all,roots)
     }
     /** The cutoff the plan uses: switched on, the later of the stored one and today's (D: a switch moved from 30 to 60 days
-     * keeps the 30-day cutoff, never lowered); off, the 30-day line the counts are made at. */
-    fun cutoffInForce(port:AndroidSqlPort,now:Long,retire:Retire):Long =
-        if(retire.on) maxOf(storedCutoff(port),cutoffFor(now,retire.days)) else cutoffFor(now,DbRetire.COUNT_DAYS)
+     * keeps the 30-day cutoff, never lowered); off, the 30-day line the counts are made at. Today's is [cutoffTarget] (v5.7);
+     * without one, the stored cutoff alone (0: no row is old). */
+    fun cutoffInForce(port:AndroidSqlPort,q:Queue,now:Long,retire:Retire):Long =
+        if(retire.on) maxOf(storedCutoff(port),cutoffTarget(q,now,retire,retire.days) ?: 0L) else cutoffTarget(q,now,retire,DbRetire.COUNT_DAYS) ?: 0L
+
+    /** v5.7: at most this many error codes in a count, the rest together under [OTHER]. */
+    const val ERR_TOP=8
+    const val OTHER="other"
+    /** No error noted on the row. */
+    const val NO_ERROR="NONE"
+    private val ERR_CODE=Regex("[A-Z][A-Z0-9_]{1,59}")
+    /** True for a fixed failure code (never a name or a number: at most five digits). */
+    fun errCode(raw:String):Boolean = ERR_CODE.matches(raw) && raw.count(Char::isDigit)<6
+    /** {code: n} of [rows]' errors: the [ERR_TOP] most frequent; the others, and anything not shaped as a code, as [OTHER]. */
+    fun errCounts(rows:List<Row>):JSONObject {
+        val by=rows.groupingBy { r -> r.error.let { e -> if(e==null) NO_ERROR else if(errCode(e)) e else OTHER } }.eachCount()
+        val top=by.filterKeys { it!=OTHER }.entries.sortedWith(compareByDescending<Map.Entry<String,Int>> { it.value }.thenBy { it.key }).take(ERR_TOP)
+        val out=JSONObject();top.forEach { out.put(it.key,it.value) }
+        val rest=rows.size-top.sumOf { it.value };if(rest>0) out.put(OTHER,rest)
+        return out
+    }
+    /** v5.7: the vault intakes still open: operation id to whether the board moved on since it began. Such an intake can no
+     * longer be attached ([EncryptedRecordingStore]: INTAKE_REVISION_CONFLICT, which the queue row shows as LOCAL_IO_FAILED). */
+    private fun openIntakes(port:AndroidSqlPort,names:Set<String>):Map<String,Boolean> =
+        if("vault2_pending" !in names || "board_state" !in names) emptyMap()
+        else port.query("SELECT p.event_id AS id,p.fence_json AS fence,b.revision AS revision FROM vault2_pending p JOIN board_state b ON b.owner_key=p.owner_key WHERE p.completed=0")
+            .associate { r -> val began=runCatching { JSONObject(r["fence"].toString()).getJSONObject("board").getLong("revision") }.getOrNull()
+                r["id"].toString() to (began!=null && began!=(r["revision"] as? Number)?.toLong()) }
 
     /** Heartbeat `dbRetire` (9-2 #3): {days, retireDays, keepDays, cutoffMs, scopes, bySelection{current,old}, byStatus{STATUS:n},
      * byAge{d30,d45,d60,d90}, eligible, held, recent, noMeta, docs, oldRoots, pins, versionReq3, chars, unreadable}; the prune adds
      * storedCutoffMs, copyWaitMs, charsAfterRetire and ms. [days]: the line counted at (the switch, or 30 while it is off);
      * [retireDays]/[keepDays]: the switches in force. Numbers and state names only. [versionReq3]: the version requests a 3-day
-     * keep would remove now (-1: not known). bySelection.current = eligible + held + recent + noMeta. */
+     * keep would remove now (-1: not known). bySelection.current = eligible + held + recent + noMeta. v5.7: of the held rows,
+     * heldNew (never stored), heldPending (an intake open) and heldErr{code: n} ([errCounts]); the same of every RETRY row of
+     * the selection in force whatever its age (retryNew, retryPending, retryErr), with retryVault (its intake is open in the
+     * vault's own ledger) and retryStale (of those, the board moved on since: [openIntakes]). */
     fun count(port:AndroidSqlPort,names:Set<String>,q:Queue,now:Long,retire:Retire,versionReq3:Int?):JSONObject? {
         val days=if(retire.on) retire.days else DbRetire.COUNT_DAYS
-        val cutoff=cutoffInForce(port,now,retire)
+        val cutoff=cutoffInForce(port,q,now,retire)
         val p=plan(port,names,q,retire,cutoff) ?: return null
         val current=p.all.filter { it.scope==retire.scope }
         val byStatus=JSONObject();current.forEach { r -> val k=r.row?.status?.name ?: "UNREADABLE";byStatus.put(k,byStatus.optInt(k)+1) }
-        val byAge=JSONObject();AGES.forEach { d -> val c=cutoffFor(now,d);byAge.put("d$d",current.count { retires(it,c) }) }
+        val byAge=JSONObject();AGES.forEach { d -> val c=cutoffTarget(q,now,retire,d) ?: 0L;byAge.put("d$d",current.count { retires(it,c) }) }
+        val held=current.mapNotNull { it.row }.filter { before(it,cutoff) && !finished(it) }
+        val retry=current.mapNotNull { it.row }.filter { it.status==Status.RETRY }
+        val intakes=openIntakes(port,names);val retryOpen=retry.mapNotNull { r -> r.pending?.let { intakes[it.operationId] } }
         val eligible=p.rows.count { it.scope==retire.scope }
         // Ids named only by the old selections' rows and headers: their requests are no longer held by them once those go.
         val oldNamed=HashSet<String>();val nowNamed=HashSet<String>()
@@ -155,5 +195,8 @@ internal object LedgerRetire {
             .put("chars",p.rows.sumOf { it.chars.toLong() }+p.docChars+p.headerChars).put("held",p.held)
             .put("recent",p.recent).put("noMeta",p.noMeta)
             .put("unreadable",p.all.count { it.row==null })
+            .put("heldNew",held.count { it.current()==null }).put("heldPending",held.count { it.pending!=null }).put("heldErr",errCounts(held))
+            .put("retryNew",retry.count { it.current()==null }).put("retryPending",retry.count { it.pending!=null }).put("retryErr",errCounts(retry))
+            .put("retryVault",retryOpen.size).put("retryStale",retryOpen.count { it })
     }
 }

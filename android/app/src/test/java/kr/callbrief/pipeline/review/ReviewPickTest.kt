@@ -225,6 +225,27 @@ class ReviewPickTest {
         assertEquals(1,hb.optLong("answered"));assertEquals(1,hb.optLong("applied"))
     }
 
+    /** v5.7 prep: what the answers asked for (asked) and what did not go in (applyMiss), apart from applied, so a "맞아요"
+     * answer (nothing asked) and a failed apply are told apart. Numbers only in the heartbeat. */
+    @Test fun askedAndApplyMissAreCountedApart() {
+        val app=RuntimeEnvironment.getApplication() as Context
+        val settings=SecureSettings(app)
+        val now=1_800_000_000_000L
+        settings.update { it.put(ReviewConfig.KEY,ReviewConfig(on=true).toJson().toString())
+            .put(Review.KEY,JSONObject().put("live",JSONArray().apply { listOf("c_a","c_b","c_c").forEach { id -> put(JSONObject().put("id",id).put("atMs",now-3_600_000)) } }).toString()) }
+        val hub=FakeHub()
+        listOf("c_a","c_b","c_c").forEach { hub.files["clips/$it.bin"]="x" }
+        hub.files["answers/c_a.json"]=JSONObject().put("id","c_a").put("task",JSONObject().put("itemId","w1").put("status","notPromise")).toString()
+        hub.files["answers/c_b.json"]=JSONObject().put("id","c_b").put("task",JSONObject().put("itemId","w2").put("status","notPromise")).toString()
+        hub.files["answers/c_c.json"]=JSONObject().put("id","c_c").toString()  // "맞아요": nothing to change
+        val key=KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public
+        Review.onHeartbeat(app,null,now,hub={ hub },queue={},apply={ it.itemId=="w1" },key={ key },population={ emptyList() },
+            dir=java.nio.file.Files.createTempDirectory("rv").toFile())
+        val hb=Review.heartbeat(settings.snapshot())!!
+        assertEquals(3,hb.optLong("answered"));assertEquals(2,hb.optLong("asked"));assertEquals(1,hb.optLong("applied"));assertEquals(1,hb.optLong("applyMiss"))
+        for(k in listOf("asked","applyMiss")) assertTrue(k,hb.get(k) is Number)
+    }
+
     @Test fun offTakesEverythingDownOnce() {
         val app=RuntimeEnvironment.getApplication() as Context
         val settings=SecureSettings(app)
