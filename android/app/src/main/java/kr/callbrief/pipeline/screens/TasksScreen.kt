@@ -71,6 +71,8 @@ internal class TasksScreen(a:MainActivity):AppScreen(a) {
     private val body:LinearLayout get()=a.column
     private var items:List<OpenItem> =emptyList()
     private var done:List<OpenItem> =emptyList()
+    /** v6.0: open items gone quiet ([AutoHide]): not counted, at the very end. */
+    private var quiet:List<OpenItem> =emptyList()
     private var companies:List<String> =emptyList()
     /** v4.4 r25-3: this morning's to-dos by id, in the report's order. */
     private var reportIds:List<String> =emptyList()
@@ -124,14 +126,16 @@ internal class TasksScreen(a:MainActivity):AppScreen(a) {
     private fun load() {
         a.lifecycleScope.launch {
             val ids=withContext(Dispatchers.IO) { runCatching { reportIds(kr.callbrief.pipeline.report.ReportFetch.today(a)) }.getOrDefault(emptyList()) }
+            var gone:List<OpenItem> =emptyList()
             val result=withContext(Dispatchers.IO) { runCatching { kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(a)).let { s ->
                 val open=s.openItems(ids)
+                gone=runCatching { s.quietItems() }.getOrDefault(emptyList())
                 openTotal=runCatching { s.openCount() }.getOrDefault(-1)
-                people=runCatching { s.personIdsOf(open.mapNotNull { it.recordId }) }.getOrDefault(emptyMap())
+                people=runCatching { s.personIdsOf((open+gone).mapNotNull { it.recordId }) }.getOrDefault(emptyMap())
                 Triple(open,runCatching { s.doneItems(System.currentTimeMillis()-7*86_400_000L) }.getOrDefault(emptyList()),
                     runCatching { s.companies().map { it.name } }.getOrDefault(emptyList())) } } }
             if(!live())return@launch
-            result.onSuccess { (i,d,c) -> items=i;done=d;companies=c;reportIds=ids;loaded=true }
+            result.onSuccess { (i,d,c) -> items=i;done=d;companies=c;quiet=gone;reportIds=ids;loaded=true }
             render(result.isSuccess)
         }
     }
@@ -223,6 +227,8 @@ internal class TasksScreen(a:MainActivity):AppScreen(a) {
                         LinearLayout.LayoutParams(-2,-2).apply { marginStart=-CallUi.dp(a,6) })
                 } else alpha=0.6f } } })
         }
+        // v6.0: not heard of for long, or said to be done: still open in the store, shown again when a call mentions it.
+        if(quiet.isNotEmpty()) body.addView(foldWith("조용해진 일 ${quiet.size}개 ›","tasks_quiet") { holder -> holder.addView(CallUi.list(a,quiet.map { taskView(it,false) },inset=16)) })
         body.addView(CallUi.button(a,"+ 직접 적기") { addOwn() }.apply { tag="task_add" },LinearLayout.LayoutParams(-1,-2).apply { topMargin=CallUi.dp(a,16) })
         if(later.isNotEmpty()) drawLater(drawing,later)
         a.putBack(keep)

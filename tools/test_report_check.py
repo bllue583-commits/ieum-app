@@ -360,6 +360,14 @@ class ReportCheckTest(unittest.TestCase):
         self.assertFalse(any("서류" in g or "견적" in g for g in got), "reasons only")
 
 
+    def test_v14_state_quiet_items_stay_out_of_today(self):
+        self.assertEqual({"a"}, rc.quiet_ids({"quiet": [{"id": "a", "title": "x"}, "b", 3]}))
+        for none in ({}, {"quiet": None}, None, {"quiet": "a"}):
+            self.assertEqual(set(), rc.quiet_ids(none))
+        report = {"today": [{"id": "a"}, {"id": "b"}, {"id": 3}, "x"]}
+        self.assertEqual(["today[0].id: 조용해진 일(state quiet)"], rc.check_quiet(report, {"a"}))
+        self.assertEqual([], rc.check_quiet(report, set()))
+
     def test_v10_state_wrong_items_stay_out_of_today(self):
         """tidy.md v10 (v3.9 r20): with --state, a today line that is an item marked [틀렸어요] fails; no state file is no failure."""
         with tempfile.TemporaryDirectory() as d:

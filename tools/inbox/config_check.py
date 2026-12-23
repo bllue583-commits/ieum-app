@@ -21,7 +21,11 @@ REQUEST_KEEP_DAYS = (3, 14)
 # v5.8: the same set as DbLimit.SIZES on the phone.
 LIMIT_MIB = (16, 24, 32)
 # v5.9: the same words as AutoClose.OFF and AutoClose.COUNT on the phone.
-AUTO_CLOSE = ("off", "count")
+AUTO_CLOSE = ("off", "count", "on")
+# v6.0: the same sets as AutoClose.QUIET, AutoClose.PAST and AutoHide.rules on the phone.
+HIDE_RULES = ("r1", "r2", "r3")
+QUIET_DAYS = (14, 21)
+PAST_DAYS = (3, 7, 14)
 # v5.3: the same sets as ReviewPick.FLAG_Q and ReviewPick.WHOLE_W on the phone.
 FLAG_Q = (0.05, 0.1, 0.2, 0.3, 0.5)
 WHOLE_W = (0.02, 0.05, 0.1, 0.2)
@@ -113,17 +117,24 @@ def problems(cfg):
             # v5.8 (design v5.7 10절): how large the call store may be when it is written (absent: 16).
             if "limitMiB" in d and not (_int(d["limitMiB"], 16, 32) and d["limitMiB"] in LIMIT_MIB):
                 out.append("db.limitMiB must be 16, 24 or 32")
-    # v5.9 (design v5.9 5절): the count of the closing rules, off or count (absent: count). Nothing is ever closed by it.
+    # v5.9 (design v5.9 5절): the closing rules, off or count (absent: count). v6.0: on hides what the listed rules hold for.
     t = cfg.get("tasks")
     if t is not None:
         if not isinstance(t, dict):
             out.append("tasks must be an object")
         else:
             for k in t:
-                if k != "autoClose":
+                if k not in ("autoClose", "rules", "quietDays", "pastDays"):
                     out.append(f"tasks: unknown key {k}")
             if "autoClose" in t and t["autoClose"] not in AUTO_CLOSE:
-                out.append("tasks.autoClose must be off or count")
+                out.append("tasks.autoClose must be off, count or on")
+            r = t.get("rules")
+            if "rules" in t and not (isinstance(r, list) and all(isinstance(x, str) and x in HIDE_RULES for x in r) and len(set(r)) == len(r)):
+                out.append("tasks.rules must be a list out of r1, r2, r3 (empty: nothing is hidden)")
+            if "quietDays" in t and not (_int(t["quietDays"], 14, 21) and t["quietDays"] in QUIET_DAYS):
+                out.append("tasks.quietDays must be 14 or 21")
+            if "pastDays" in t and not (_int(t["pastDays"], 3, 14) and t["pastDays"] in PAST_DAYS):
+                out.append("tasks.pastDays must be 3, 7 or 14")
     # 확인 요청 (12/4): clips for the reviewer (DESIGN_V8 10). The phone reads on only as a real true; perDay 1..20.
     rv = cfg.get("review")
     if rv is not None:
@@ -213,8 +224,9 @@ def dropped(cfg, prev):
         out += [f"db.{k} was in the previous file and is missing now (the phone keeps its stored value; "
                 f"switch off with {off} instead)" for k, off in STICKY_DB if k in p and k not in c]
     p, c = prev.get("tasks"), cfg.get("tasks")
-    if isinstance(p, dict) and isinstance(c, dict) and "autoClose" in p and "autoClose" not in c:
-        out.append("tasks.autoClose was in the previous file and is missing now (the phone keeps its stored value; write off or count)")
+    if isinstance(p, dict) and isinstance(c, dict):
+        out += [f"tasks.{k} was in the previous file and is missing now (the phone keeps its stored value; write it out)"
+                for k in ("autoClose", "rules", "quietDays", "pastDays") if k in p and k not in c]
     return out
 
 

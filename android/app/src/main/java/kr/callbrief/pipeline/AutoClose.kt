@@ -9,17 +9,21 @@ import java.time.LocalDate
  * numbers in settings ([KEY]) and the heartbeat's `autoClose`.
  *
  * Rules: R1 a call said it was done (an applied `done_suggested`); R2 no due date and nothing heard for N days; R3 the due
- * date passed and nothing heard for M days after it. "Heard" ([UPD], [NEAR], [TALK]) is the same thing for the quiet before a
- * closing and for the coming back after it. Everything is decided with what the phone knew then: a call counts from the
+ * date passed and nothing heard for M days after it. "Heard" ([mention]) is the same thing for the quiet before a closing and
+ * for the coming back after it; a "done" said after R2 or R3 ([DONE]) counts as coming back too, the item was still alive. Everything is decided with what the phone knew then: a call counts from the
  * moment its analysis was in. A mention only counts when its call came after the last call the closing rested on: a call from
  * before "다 됐어요" whose analysis arrives later is not news (the app does not let it change the item either). */
 internal object AutoClose {
-    /** Settings: the last count, a JSON text. */
+    /** Settings: the last good count, a JSON text; with err and tried when a later day's failed. */
     const val KEY="autoClose"
-    /** Settings: `tasks.autoClose` of app/config.json, [OFF] or [COUNT]. */
+    /** Settings: `tasks.autoClose` of app/config.json, [OFF], [COUNT] or [ON]. */
     const val SWITCH="tasksAutoClose"
     const val OFF="off";const val COUNT="count"
-    const val VERSION=1
+    /** v6.0: counts, and hides what the rules in [AutoHide.RULES] hold for ([AutoHide]). */
+    const val ON="on"
+    /** How it is counted. 2 (design v5.9 11절): closings fall on the next 05:00, [DONE], [TALK2] beside [TALK1], items merged after
+     * the closing, the titles of today, items of the tidy apart. A count of another version is not kept or sent. */
+    const val VERSION=2
     const val DAY=86_400_000L
     const val WINDOW=14*DAY
     /** Only closings this recent count: the full analyses are kept as long ([CallRecordStore.ANALYSIS_KEEP_DAYS]). */
@@ -34,14 +38,16 @@ internal object AutoClose {
     class Stopped(val code:String):RuntimeException(code)
 
     // ---- the switch ---------------------------------------------------------------------------------------------------
-    fun valid(v:Any?):String?=(v as? String)?.takeIf { it==OFF || it==COUNT }
+    fun valid(v:Any?):String?=(v as? String)?.takeIf { it==OFF || it==COUNT || it==ON }
     fun of(text:String?):String?=runCatching { JSONObject(text ?: return null).optJSONObject("tasks")?.opt("autoClose") }.getOrNull()?.let(::valid)
     /** Only an explicit allowed value changes what is stored (as [kr.callbrief.DbLimit]). */
     fun apply(settings:kr.callbrief.SecureSettings,text:String?) {
         val want=of(text) ?: return
         if(valid(settings.snapshot().opt(SWITCH))!=want) settings.update { it.put(SWITCH,want) }
     }
-    fun on(s:JSONObject?):Boolean=(valid(s?.opt(SWITCH)) ?: COUNT)==COUNT
+    fun mode(s:JSONObject?):String=valid(s?.opt(SWITCH)) ?: COUNT
+    /** The daily count runs: "count" and "on". */
+    fun on(s:JSONObject?):Boolean=mode(s)!=OFF
 
     // ---- what is read -------------------------------------------------------------------------------------------------
     /** One line of an analysis' `applied`. */
@@ -52,8 +58,8 @@ internal object AutoClose {
         /** When the phone knew of it. */
         val knownMs:Long=maxOf(callMs,analyzedMs)
     }
-    /** A check item as it is now. */
-    class Item(val id:String,val title:String,val quote:String,val due:String,val status:String,val doneMs:Long?,val company:String?)
+    /** A check item as it is now. [madeMs]: when the morning tidy made it (v6.0; null: a call did, and the call says when). */
+    class Item(val id:String,val title:String,val quote:String,val due:String,val status:String,val doneMs:Long?,val company:String?,val madeMs:Long?=null)
 
     /** An event out of a stored analysis, null for a personal one or one that cannot be read. */
     fun event(callMs:Long,analyzedMs:Long,keys:Set<String>,json:String):Event? {
@@ -77,49 +83,66 @@ internal object AutoClose {
     fun guarded(text:String):Boolean=AMOUNT.containsMatchIn(text) || WORD_AMOUNT.containsMatchIn(text) || MONEY.containsMatchIn(text) || CARE.any { it in text }
 
     // ---- the replay ---------------------------------------------------------------------------------------------------
-    const val UPD=0;const val NEAR=1;const val TALK=2;const val NONE=3
-    private class Count { var seen=0;val back=IntArray(3);var quiet=0;var young=0;var held=0;val companies=HashSet<String>()
-        fun json():JSONObject=JSONObject().put("seen",seen).put("upd",back[UPD]).put("near",back[NEAR]).put("talk",back[TALK]).put("quiet",quiet).put("young",young).put("held",held).put("cos",companies.size) }
+    /** How a call mentions an item, the surest first: changed it; a new item like it; said it is done; two words of its title
+     * (or the only one); one word; not at all. */
+    const val UPD=0;const val NEAR=1;const val DONE=2;const val TALK2=3;const val TALK1=4;const val NONE=5
+    /** What starts the quiet anew and brings a hidden item back: everything but [DONE] and [NONE]. */
+    fun mention(kind:Int)=kind!=NONE && kind!=DONE
+    /** upd, near, done and talk2 leave each other out (their sum is what a rule is judged by); talk1 is talk2 and the ones with a
+     * single word. */
+    private class Count { var seen=0;val back=IntArray(NONE);var quiet=0;var young=0;var held=0;var tidyMade=0;val companies=HashSet<String>()
+        fun json():JSONObject=JSONObject().put("seen",seen).put("upd",back[UPD]).put("near",back[NEAR]).put("done",back[DONE]).put("talk2",back[TALK2]).put("talk1",back[TALK2]+back[TALK1])
+            .put("quiet",quiet).put("young",young).put("held",held).put("tidyMade",tidyMade).put("cos",companies.size) }
     /** A closing: when, and the last call it rested on. */
     private class Close(val at:Long,val anchor:Long)
 
-    /** The words of [title] that say what it is about: no names, no "확인", two letters at least each; the whole core, then
-     * the whole title, when no word is left. One of them in a call's summary is a [TALK]: wide on purpose, an error here
-     * makes a rule look worse, never better. */
+    /** Trades and materials: not taken out of a title although a contact is called that ("타일 반장"). */
+    private val WORK=(ClaudeCallAnalyzer.TRADES+listOf("타일","목공","창호","샷시","도배","장판","마루","벽지","석고","단열","배관","배선","조명","페인트","콘크리트","레미콘","거푸집",
+        "펌프카","크레인","지게차","비계","철거","조경","철골","판넬","싱크","가구","간판","인테리어")).toSet()-NameKey.TITLES.toSet()
+    /** What is taken out of a title before it is compared: [NameKey.cuts] without [WORK]. */
+    fun cuts(names:Collection<String>):List<String> =NameKey.cuts(names).filter { it !in WORK }
+
+    /** The words of [title] that say what it is about: no names, no "확인", two letters at least each, one of those that
+     * begin alike ("견적", "견적서"); the whole core, then the whole title, when no word is left. */
     internal fun words(title:String,cuts:List<String>):List<String> {
         val w=title.split(' ','/',',','·').map { NameKey.coreOf(it,cuts) }.filter { it.count(Char::isLetter)>=2 }.distinct()
-        if(w.isNotEmpty()) return w
+        if(w.isNotEmpty()) return w.filter { a -> w.none { it!=a && a.startsWith(it) } }
         return listOf(NameKey.coreOf(title,cuts),NameKey.bare(title)).firstOrNull { it.length>=2 }?.let(::listOf).orEmpty()
     }
+    /** [word] is in [text] (bare), its last letter aside when it has three or more: "견적서" is heard in "견적을". */
+    private fun said(word:String,text:String)=word in text || word.length>=3 && word.dropLast(1) in text
     /** The first moment of the day after [due], KST; null when it is no date. */
     private fun dayAfter(due:String):Long?=if(due.length!=10) null else runCatching { LocalDate.parse(due).plusDays(1).atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli() }.getOrNull()
+
+    /** The next 05:00 KST at or after [ms]: when the night's look hides what a rule holds for. */
+    internal fun night(ms:Long):Long { val five=20*3_600_000L;return Math.floorDiv(ms-five+DAY-1,DAY)*DAY+five }
 
     /** Whether and how a call mentions an item: the one place that says so. */
     class Judge(private val cuts:List<String>) {
         private val titles=HashMap<String,NameKey.Title>();private fun title(t:String)=titles.getOrPut(t) { NameKey.Title(t,cuts) }
         private val wordLists=HashMap<String,List<String>>();private fun wordsOf(t:String)=wordLists.getOrPut(t) { words(t,cuts) }
         /** [keys]: the item's counterpart, person and company; [known]: the titles it had. A call that says the item is done
-         * and does not change it is no mention, whatever its summary says. */
+         * and does not change it is [DONE], whatever its summary says. */
         fun kind(e:Event,itemId:String,keys:Set<String>,known:Collection<String>):Int=when {
             e.ops.any { it.itemId==itemId && it.op=="update" } -> UPD
-            e.keys.none { it in keys } || e.ops.any { it.itemId==itemId && it.op=="done_suggested" } -> NONE
+            e.ops.any { it.itemId==itemId && it.op=="done_suggested" } -> DONE
+            e.keys.none { it in keys } -> NONE
             e.ops.any { o -> o.op=="create" && o.itemId!=itemId && known.any { NameKey.near(title(it),title(o.title)) } } -> NEAR
-            known.any { t -> wordsOf(t).any { it in e.text } } -> TALK
-            else -> NONE }
+            else -> known.minOfOrNull { t -> val w=wordsOf(t);val n=w.count { said(it,e.text) };if(n==0) NONE else if(n>=2 || w.size==1) TALK2 else TALK1 } ?: NONE }
     }
-    /** One thing heard after an item was made. [kind]: how it mentions the item, [NONE] when it only was a chance to. */
+    /** One thing heard after an item was made. [kind]: how it mentions the item, [DONE] and [NONE]: no [mention], only a chance to. */
     class Heard(val event:Event,val kind:Int)
     /** What the phone knew of an item from [knownMs] on: the call time of the last mention, the due date in force ("" none, null
      * not known: cut) with the end of its day, and the call time of the last "done" a call said. */
     class Step(val knownMs:Long,val lastMs:Long,val due:String?,val dueEnd:Long?,val doneMs:Long?)
-    /** An item's life as the analyses tell it. [steps]: in the order things became known, the making first. */
-    class Track(val item:Item,val birth:Event,val heard:List<Heard>,val steps:List<Step>,val held:Boolean)
+    /** An item's life as the analyses tell it. [steps]: in the order things became known, the making first. [tidy]: made by the morning tidy, not by a call. */
+    class Track(val item:Item,val birth:Event,val heard:List<Heard>,val steps:List<Step>,val held:Boolean,val tidy:Boolean)
 
-    /** The items made by a call, each with everything heard of it up to [now] ([Judge]), for the replay of the past ([replay]) and for what is quiet now ([quietNow]). Merged and wrong items are left out.
+    /** The items made by a call or the tidy ([Item.madeMs]), each with everything heard of it up to [now] ([Judge]), for the replay of the past ([replay]) and for what is quiet now ([quietNow]). Wrong items are left out.
      * [names]: people and companies, left out when titles are compared. [check] is called between items and may throw
      * [Stopped]. Pure. */
     fun tracks(all:List<Event>,items:List<Item>,names:Collection<String>,now:Long,check:()->Unit={}):List<Track> {
-        val cuts=NameKey.cuts(names)
+        val cuts=cuts(names)
         val events=all.filter { it.knownMs<=now }.sortedWith(compareBy({ it.knownMs },{ it.callMs }))
         val byKey=HashMap<String,MutableList<Int>>();val byItem=HashMap<String,MutableList<Int>>();val born=HashMap<String,Int>()
         events.forEachIndexed { i,e ->
@@ -127,13 +150,13 @@ internal object AutoClose {
             e.ops.forEach { o -> if(o.itemId.isNotEmpty()) { byItem.getOrPut(o.itemId) { mutableListOf() }+=i;if(o.op=="create" && o.applied) born.putIfAbsent(o.itemId,i) } } }
         val judge=Judge(cuts)
         return items.mapNotNull { item ->
-            val at=born[item.id]
-            if(at==null || item.status=="merged" || item.status=="wrong") return@mapNotNull null
+            val at=born[item.id] ?: item.madeMs?.let { ms -> events.indexOfLast { it.knownMs<=ms } }
+            if(at==null || item.status=="wrong") return@mapNotNull null
             check()
-            val birth=events[at]
+            val birth=if(item.id in born) events[at] else Event(item.madeMs!!,item.madeMs,emptySet(),listOf(Op("create",item.id,item.title,item.due,true)),"",false)
             val keys=birth.keys+listOfNotNull(item.company?.let(::companyKey))
             val first=birth.ops.first { it.op=="create" && it.itemId==item.id && it.applied }
-            val known=linkedSetOf(first.title)
+            val known=listOf(first.title,item.title).filterTo(linkedSetOf()) { it.isNotBlank() } // the tidy may have reworded it
             fun saysDone(e:Event)=e.ops.any { it.op=="done_suggested" && it.itemId==item.id && it.applied }
             var due:String?=first.due.ifEmpty { if(birth.cut) null else "" }
             var last=birth.callMs;var done:Long?=if(saysDone(birth)) birth.callMs else null
@@ -147,11 +170,11 @@ internal object AutoClose {
                     if(u.due.isNotEmpty()) due=u.due else if(e.cut) due=null
                     end=due?.let(::dayAfter) }
                 if(saysDone(e)) done=maxOf(done ?: 0L,e.callMs)
-                if(kind!=NONE) last=maxOf(last,e.callMs)
+                if(mention(kind)) last=maxOf(last,e.callMs)
                 steps+=Step(e.knownMs,last,due,end,done)
                 Heard(e,kind)
             }
-            Track(item,birth,heard,steps,guarded(item.title+"\n"+item.quote+"\n"+known.joinToString("\n")))
+            Track(item,birth,heard,steps,guarded(item.title+"\n"+item.quote+"\n"+known.joinToString("\n")),item.id !in born)
         }
     }
 
@@ -159,9 +182,9 @@ internal object AutoClose {
     private fun r1(s:Step):Long?=if(s.doneMs!=null && s.doneMs>=s.lastMs) s.knownMs else null
     private fun r2(s:Step,days:Int):Long?=if(s.due!=null && s.due.isEmpty()) maxOf(s.knownMs,s.lastMs+days*DAY) else null
     private fun r3(s:Step,days:Int):Long?=s.dueEnd?.let { maxOf(s.knownMs,maxOf(it,s.lastMs)+days*DAY) }
-    /** The first closing of [t] by a rule: a time at which it held before anything more was known. [anchor]: the call it rested on. */
+    /** The first closing of [t] by a rule: a [night] at which it held by what was known then. [anchor]: the call it rested on. */
     private fun firstClose(t:Track,now:Long,anchor:(Step)->Long,rule:(Step)->Long?):Close? {
-        t.steps.forEachIndexed { i,s -> val at=rule(s)
+        t.steps.forEachIndexed { i,s -> val at=rule(s)?.let(::night)
             if(at!=null && at<=now && at<(t.steps.getOrNull(i+1)?.knownMs ?: Long.MAX_VALUE)) return Close(at,anchor(s)) }
         return null
     }
@@ -174,29 +197,56 @@ internal object AutoClose {
     /** The counts, without day and ms: each rule's first closing of every item over the past, and what came after it. Pure. */
     fun replay(all:List<Event>,items:List<Item>,names:Collection<String>,now:Long,check:()->Unit={}):JSONObject {
         val tracks=tracks(all,items,names,now,check)
-        fun count(rests:Boolean,anchor:(Step)->Long={ it.lastMs },rule:(Step)->Long?):JSONObject { val c=Count()
+        fun count(said:Boolean,anchor:(Step)->Long={ it.lastMs },rule:(Step)->Long?):JSONObject { val c=Count()
             for(t in tracks) {
                 val x=firstClose(t,now,anchor,rule) ?: continue
                 if(x.at<now-SPAN) continue
-                val end=x.at+WINDOW
-                if(t.item.status=="done" && (t.item.doneMs==null || t.item.doneMs<end)) continue
-                if(t.held) { c.held++;if(rests) continue }
+                val end=x.at+WINDOW;val gone=t.item.doneMs
+                if(t.item.status=="done" && (gone==null || gone<end)) continue
+                if(t.item.status=="merged" && (gone==null || gone<=x.at)) continue
+                if(t.held) { c.held++;continue }
+                if(t.tidy) { c.tidyMade++;continue }
                 if(end>now) { c.young++;continue }
                 val after=t.heard.filter { it.event.knownMs>x.at && it.event.callMs>x.anchor && it.event.callMs<=end }
-                if(after.isEmpty()) { c.quiet++;continue }
+                // Joined with another item after the closing: the job came up again under that one.
+                val joined=t.item.status=="merged" && gone!!<=end
+                if(after.isEmpty() && !joined) { c.quiet++;continue }
                 c.seen++;c.companies+=t.item.company?.let(::companyKey) ?: t.birth.keys.firstOrNull { it.startsWith("c:") } ?: t.birth.keys.minOrNull().orEmpty()
-                val kind=after.minOf { it.kind };if(kind!=NONE) c.back[kind]++
+                // "Done" said once more after R1 is no news.
+                val kind=minOf(after.minOfOrNull { if(said && it.kind==DONE) NONE else it.kind } ?: NONE,if(joined) NEAR else NONE)
+                if(kind!=NONE) c.back[kind]++
             }
             return c.json() }
         val open=items.filter { it.status !in CLOSED };val today=java.time.Instant.ofEpochMilli(now).atZone(CallRecordStore.KST).toLocalDate().toString()
         val live=tracks.filter { it.item.status !in CLOSED }
-        return JSONObject().put("v",VERSION).put("items",tracks.size).put("r1",count(false,{ it.doneMs ?: it.lastMs },::r1))
-            .put("r2",JSONObject().apply { for(n in QUIET) put("d$n",count(true) { r2(it,n) }) }).put("r3",JSONObject().apply { for(m in PAST) put("d$m",count(true) { r3(it,m) }) })
+        return JSONObject().put("v",VERSION).put("items",tracks.count { !it.tidy }).put("r1",count(true,{ it.doneMs ?: it.lastMs },::r1))
+            .put("r2",JSONObject().apply { for(n in QUIET) put("d$n",count(false) { r2(it,n) }) }).put("r3",JSONObject().apply { for(m in PAST) put("d$m",count(false) { r3(it,m) }) })
             .put("now",JSONObject().put("open",open.size).put("confirm",open.count { it.status=="needs_confirmation" }).put("noDue",open.count { it.due.isEmpty() })
-                .put("past",open.count { dayAfter(it.due)!=null && it.due<today }).put("r1",live.count { quietNow(it,now,::r1) })
+                .put("past",open.count { dayAfter(it.due)!=null && it.due<today }).put("r1",live.count { !it.held && quietNow(it,now,::r1) })
                 .put("r2d21",live.count { !it.held && quietNow(it,now) { s -> r2(s,21) } }).put("r3d7",live.count { !it.held && quietNow(it,now) { s -> r3(s,7) } }))
     }
     fun companyKey(id:String)="c:$id"
+
+    /** v6.0: the rules in force: a call said done; quiet for so many days; past the date by so many days. */
+    class Rules(val said:Boolean,val quiet:Int?,val past:Int?) {
+        val none:Boolean get()=!said && quiet==null && past==null
+        companion object { val NONE=Rules(false,null,null) }
+    }
+    /** v6.0: the open items a rule holds for now, each with its rule (the first of r1, r2, r3). The other way in to the same
+     * [tracks] and the same rules as [replay]: what the replay closed at C is here when looked at from C. An item with a
+     * guarded word is never here, whatever the rule. Pure. */
+    fun quiet(all:List<Event>,items:List<Item>,names:Collection<String>,now:Long,rules:Rules,check:()->Unit={}):Map<String,String> {
+        val out=LinkedHashMap<String,String>()
+        for(t in tracks(all,items.filter { it.status !in CLOSED },names,now,check)) {
+            if(t.held) continue
+            when {
+                rules.said && quietNow(t,now,::r1) -> out[t.item.id]="r1"
+                rules.quiet!=null && quietNow(t,now) { r2(it,rules.quiet) } -> out[t.item.id]="r2"
+                rules.past!=null && quietNow(t,now) { r3(it,rules.past) } -> out[t.item.id]="r3"
+            }
+        }
+        return out
+    }
     private val CLOSED=setOf("done","merged","wrong")
 
     // ---- the run ------------------------------------------------------------------------------------------------------
@@ -209,23 +259,32 @@ internal object AutoClose {
             catch(e:Exception) { JSONObject().put("v",VERSION).put("err",FAILED) }
         return out.put("day",Telemetry.day(now)).put("ms",clock()-began)
     }
-    /** Once a day, from the daily work: nothing when switched off, or when today's count is there. */
+    /** The last count kept, null when there is none of this [VERSION]. */
+    private fun last(v:Any?):JSONObject?=stored(v)?.takeIf { it.optInt("v")==VERSION }
+    /** Nothing counted for [day] yet, and not tried in vain either. */
+    internal fun due(v:Any?,day:String):Boolean=last(v).let { it==null || it.optString("day")!=day && it.optString("tried")!=day }
+    /** What to keep of [r]: a good count as it is; a failed one only as err and tried on the last good one. */
+    internal fun kept(v:Any?,r:JSONObject):JSONObject=if(!r.has("err")) r else (last(v)?.let { JSONObject(it.toString()) } ?: JSONObject().put("v",VERSION)).put("err",r.getString("err")).put("tried",r.getString("day"))
+    /** Once a day, from the daily work: nothing when switched off, or when today is done. One that took too long or failed is
+     * tried once more, then the last good count stays. */
     fun daily(context:android.content.Context,now:Long) {
         val settings=kr.callbrief.SecureSettings(context.applicationContext ?: context)
         val s=settings.snapshot()
-        if(!on(s) || stored(s.opt(KEY))?.optString("day")==Telemetry.day(now)) return
-        val r=count(kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(context)),now,{ OpenUpdate.inCall(context) }) ?: return
-        settings.update { it.put(KEY,r.toString()) }
+        if(!on(s) || !due(s.opt(KEY),Telemetry.day(now))) return
+        fun run()=count(kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(context)),now,{ OpenUpdate.inCall(context) })
+        var r=run() ?: return
+        if(r.has("err")) r=run() ?: return
+        settings.update { it.put(KEY,kept(it.opt(KEY),r).toString()) }
     }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------
     private val DAY_TEXT=Regex("""\d{4}-\d{2}-\d{2}""")
-    private val COUNTS=listOf("seen","upd","near","talk","quiet","young","held","cos")
+    private val COUNTS=listOf("seen","upd","near","done","talk2","talk1","quiet","young","held","tidyMade","cos")
     private val NOW=listOf("open","confirm","noDue","past","r1","r2d21","r3d7")
     private fun stored(v:Any?):JSONObject?=when(v) { is JSONObject -> v;is String -> runCatching { JSONObject(v) }.getOrNull();else -> null }
     /** `autoClose` from the stored value: the listed numbers, the day and the two codes, whatever else is stored. */
     fun heartbeat(v:Any?):JSONObject? {
-        val o=stored(v) ?: return null
+        val o=last(v) ?: return null
         fun nums(j:JSONObject?,keys:List<String>):Any=if(j==null) JSONObject.NULL else JSONObject().apply { keys.forEach { k -> put(k,(j.opt(k) as? Number)?.toLong() ?: JSONObject.NULL) } }
         fun days(j:JSONObject?,list:List<Int>):Any=if(j==null) JSONObject.NULL else JSONObject().apply { list.forEach { put("d$it",nums(j.optJSONObject("d$it"),COUNTS)) } }
         val out=JSONObject().put("day",o.optString("day").takeIf { DAY_TEXT.matches(it) } ?: JSONObject.NULL)

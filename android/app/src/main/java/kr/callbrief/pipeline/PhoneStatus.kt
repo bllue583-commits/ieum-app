@@ -97,7 +97,9 @@ internal object PhoneStatus {
         /** v5.8: `vault` ([DbStore.vaultHeartbeat]), as stored. */
         val vault:Any?=null,
         /** v5.9: `autoClose` ([AutoClose.heartbeat]), as stored. */
-        val autoClose:Any?=null)
+        val autoClose:Any?=null,
+        /** v6.0: what is hidden ([AutoHide.heartbeat]), put into `autoClose`. */
+        val autoHide:JSONObject?=null)
     /** v3.5: heartbeat `kakao{on,linked,sent,failed,lastSentMs,error}` and `report{day,source}`; numbers, dates and codes only. */
     data class V35(val kakaoLinked:Boolean=false,val kakaoSent:Long=0,val kakaoFailed:Long=0,val kakaoLastSentMs:Long?=null,
         val kakaoError:String?=null,val reportDay:String?=null,val reportSource:String?=null,
@@ -251,7 +253,9 @@ internal object PhoneStatus {
         o.put("dbRowTooBig",DbStore.rowTooBigHeartbeat(v.dbRowTooBig))
         o.put("dbRetire",DbStore.retireHeartbeat(v.dbRetire) ?: JSONObject.NULL)
         o.put("vault",DbStore.vaultHeartbeat(v.vault) ?: JSONObject.NULL)
-        o.put("autoClose",AutoClose.heartbeat(v.autoClose) ?: JSONObject.NULL)
+        val closing=AutoClose.heartbeat(v.autoClose) ?: v.autoHide?.let { JSONObject() }
+        v.autoHide?.let { h -> h.keys().forEach { closing?.put(it,h.get(it)) } }
+        o.put("autoClose",closing ?: JSONObject.NULL)
     }
     private val DAY=Regex("""\d{4}-\d{2}-\d{2}""")
     private fun dayOrNull(v:String?)=v?.takeIf { DAY.matches(it) } ?: JSONObject.NULL
@@ -491,7 +495,7 @@ internal object PhoneStatus {
             db.transcriptionWindow(now-14*Telemetry.DAY_MS)?.let { (c,f,p) -> window=Telemetry.window14(c,f,p) }
         } }.onFailure { Log.w(TAG,"stages not read: ${it.javaClass.simpleName}") }
         return V37(latency,window,coverage,Telemetry.coverageRecent(covDays),UseStats.heartbeat(UseStats.stored(s),now),
-            jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY))
+            jsonOf(s,PipelineSettingsKeys.DB_TABLES),matchDay,trace,s.opt(DbStore.PRUNE),s.opt(DbStore.FULL),s.opt(DbStore.ROW_TOO_BIG),s.opt(DbStore.RETIRE),s.opt(DbStore.VAULT),s.opt(AutoClose.KEY),runCatching { AutoHide.heartbeat(s) }.getOrNull())
     }
     /** The v3.4 keys r14-3 writes (read by name; absent until written). */
     internal fun v34(s:JSONObject):V34 = V34(s.optString(PipelineSettingsKeys.UPDATE_ERROR_CODE).takeIf { it.isNotBlank() },

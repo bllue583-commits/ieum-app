@@ -151,11 +151,20 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertEqual(1, len(cc.dropped({"db": {"format": 1}}, {"db": {"format": 1, "limitMiB": 24}})))
 
     def test_the_closing_count(self):
-        for ok in ("off", "count"):
+        for ok in ("off", "count", "on"):
             self.assertEqual(cc.problems({"tasks": {"autoClose": ok}}), [], ok)
-        for bad in ("on", True, None, 1, ["off"], "OFF"):
+        for bad in ("hide", True, None, 1, ["off"], "OFF"):
             self.assertTrue(cc.problems({"tasks": {"autoClose": bad}}), bad)
-        self.assertTrue(cc.problems({"tasks": {"rules": ["r1"]}}));self.assertTrue(cc.problems({"tasks": "off"}))
+        self.assertTrue(cc.problems({"tasks": {"close": 1}}));self.assertTrue(cc.problems({"tasks": "off"}))
+        self.assertEqual(cc.problems({"tasks": {"autoClose": "on", "rules": ["r1", "r3"], "quietDays": 14, "pastDays": 7}}), [])
+        self.assertEqual(cc.problems({"tasks": {"rules": []}}), [])
+        for bad in ({"rules": "r1"}, {"rules": ["r4"]}, {"rules": ["r1", "r1"]}, {"rules": [["r1"]]}, {"rules": None}, {"quietDays": 15}, {"quietDays": "14"}, {"pastDays": 5}, {"pastDays": True}):
+            self.assertEqual(1, len(cc.problems({"tasks": bad})), bad)
+        self.assertEqual(2, len(cc.dropped({"tasks": {"autoClose": "on"}}, {"tasks": {"autoClose": "on", "rules": ["r1"], "pastDays": 3}})))
+        main = os.path.join(HERE, "..", "..", "android", "app", "src", "main", "java", "kr", "callbrief", "pipeline")
+        src = open(os.path.join(main, "AutoClose.kt"), encoding="utf-8").read()
+        for name, want in (("QUIET", cc.QUIET_DAYS), ("PAST", cc.PAST_DAYS)):
+            self.assertEqual(tuple(int(x) for x in re.search(r"val %s=listOf\(([0-9,]+)\)" % name, src).group(1).split(",")), want)
         self.assertEqual(1, len(cc.dropped({}, {"tasks": {"autoClose": "off"}})))
         self.assertEqual(1, len(cc.dropped({"tasks": {}}, {"tasks": {"autoClose": "off"}})))
 

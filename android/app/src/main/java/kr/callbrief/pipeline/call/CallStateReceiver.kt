@@ -24,12 +24,16 @@ class CallStateReceiver:BroadcastReceiver() {
         val app=context.applicationContext ?: context
         val pending=runCatching { goAsync() }.getOrNull()
         CallSession.post {
+            var ended=false
             try {
                 runCatching { CardStats.signal(at,cold) }
-                CallSession.onPhoneState(app,state,number,persistLater=true)
+                ended=CallSession.onPhoneState(app,state,number,persistLater=true)!=null
                 // v3.0 (r11-1): the call card follows the state (nothing for an ignored call, see CallCardService.follow).
                 runCatching { CallCardService.follow(app,CallSession.current()) }
-            } finally { runCatching { CallSession.persist(app) };if(pending!=null) kr.callbrief.pipeline.CallFollowupNotice.afterKept { runCatching { pending.finish() } } }
+            } finally { runCatching { CallSession.persist(app) }
+                // v6.0: only the broadcast that ended a call waits for its notice; a repeated one would hold up the next call's.
+                val finish={ runCatching { pending?.finish() };Unit }
+                if(ended) kr.callbrief.pipeline.CallFollowupNotice.afterKept(done=finish) else finish() }
         }
     }
 }

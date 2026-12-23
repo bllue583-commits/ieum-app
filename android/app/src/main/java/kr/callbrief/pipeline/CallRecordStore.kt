@@ -230,6 +230,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         fun namesOne(numbers:Set<String>,names:List<String>,entryNumbers:Set<String>,entryNames:List<String>):Boolean =
             numbers.any { it in entryNumbers } || names.any { n -> entryNames.any { samePrivacyName(n,it) } }
         const val AUTO_CLOSE_PAGE=200
+        private const val AUTO_CLOSE_EVENTS="SELECT c.record_id,COALESCE(c.started_ms,c.created_ms) AS at,c.analyzed_ms,c.counterpart_key,c.analysis_json,l.person_id,l.company_id FROM call_records c LEFT JOIN call_links l ON l.record_id=c.record_id"
         const val SITE_MEMO_MAX=600;const val COMPANY_MEMO_MAX=400
         /** Raw texts and mail sent with one request for cross-checking. */
         const val RECENT_TEXT_CHARS=3000
@@ -696,7 +697,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     fun companyCount():Int=(rows("SELECT COUNT(*) AS n FROM companies").single().long("n") ?: 0).toInt()
     /** All companies, the one called most recently first. */
     fun companies():List<CompanyRow> =rows("""SELECT co.id,co.name,co.trade,
-        (SELECT COUNT(*) FROM task_companies tc JOIN workflow_items i ON i.id=tc.item_id WHERE tc.company_id=co.id AND i.status NOT IN ('done','merged','wrong') AND i.kind='TODO') AS open_n,
+        (SELECT COUNT(*) FROM task_companies tc JOIN workflow_items i ON i.id=tc.item_id WHERE tc.company_id=co.id AND i.status NOT IN ('done','merged','wrong') AND i.kind='TODO'${shown()}) AS open_n,
         (SELECT MAX(COALESCE(c.started_ms,c.created_ms)) FROM call_links l JOIN call_records c ON c.record_id=l.record_id WHERE l.company_id=co.id) AS last_ms
         FROM companies co ORDER BY COALESCE(last_ms,0) DESC,co.name""")
         .map { CompanyRow(it.str("id")!!,it.str("name")!!,it.str("trade"),(it.long("open_n") ?: 0).toInt(),it.long("last_ms")) }
@@ -706,7 +707,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val tasks=rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.edition,i.created_ms,i.ai_note,i.tentative,i.recording_id,
             c.counterpart,c.record_id AS call_id,COALESCE(c.started_ms,c.created_ms) AS call_ms FROM task_companies tc JOIN workflow_items i ON i.id=tc.item_id
             LEFT JOIN call_records c ON c.record_id=(SELECT x.record_id FROM call_records x WHERE x.recording_id=i.recording_id ORDER BY x.created_ms DESC LIMIT 1)
-            WHERE tc.company_id=? AND i.status NOT IN ('done','merged','wrong') AND i.kind='TODO' ORDER BY i.created_ms DESC""",id)
+            WHERE tc.company_id=? AND i.status NOT IN ('done','merged','wrong') AND i.kind='TODO'${shown()} ORDER BY i.created_ms DESC""",id)
             .map { OpenItem(it.str("id")!!,it.str("title")!!,it.str("due_text").orEmpty().trim(),it.str("status")!!,it.long("revision")!!,it.str("edition").orEmpty(),it.str("counterpart"),name,it.long("created_ms") ?: 0,it.str("ai_note"),it.long("tentative")==1L,
                 it.str("recording_id"),it.str("call_id"),it.long("call_ms")) }
         val calls=rows("""SELECT c.record_id,COALESCE(c.started_ms,c.created_ms) AS day_ms,c.summary,p.name AS person,l.person_id FROM call_links l JOIN call_records c ON c.record_id=l.record_id
@@ -792,7 +793,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val all=rows("""SELECT i.id,i.title,i.due_text,i.status,i.created_ms,i.evidence_quote,co.id AS cid,co.name AS cname,b.record_id AS made_by,p.name AS pname FROM workflow_items i
             LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN companies co ON co.id=tc.company_id
             LEFT JOIN call_task_bindings b ON b.item_id=i.id LEFT JOIN call_links l ON l.record_id=b.record_id LEFT JOIN people p ON p.id=l.person_id
-            WHERE (i.status NOT IN ('done','merged','wrong') OR COALESCE(i.done_ms,0)>CAST(? AS INTEGER)) AND i.kind='TODO' AND i.created_ms<=CAST(? AS INTEGER) ORDER BY i.created_ms DESC LIMIT 300""",before,before)
+            WHERE (i.status NOT IN ('done','merged','wrong') OR COALESCE(i.done_ms,0)>CAST(? AS INTEGER)) AND i.kind='TODO'${shown()} AND i.created_ms<=CAST(? AS INTEGER) ORDER BY i.created_ms DESC LIMIT 300""",before,before)
             .map { Open(ClaudeCallRequest.OpenTask(it.str("id")!!,it.str("title")!!,it.str("due_text").orEmpty(),it.str("status")!!.let { s -> if(s=="done" || s=="merged" || s==WRONG) "open" else s },it.str("cname"),it.long("created_ms")?.let { ms -> kstDay(ms).toString() },
                 person=it.str("pname"),quote=it.str("evidence_quote")),it.str("cid"),it.str("made_by")) }
         val own=if(lean) emptyList() else all.filter { (companyId!=null && it.companyId==companyId) || it.task.id in sameCounterpart }.take(30)
@@ -883,10 +884,12 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** [streak]: a business=false verdict of the analysis counts toward remembering the number ([notePersonal]); the
      * phone's own keeping ([keepPersonal], review H3) does not: only the analysis's verdicts make a number personal. */
     fun applyAnalysis(id:String,a:ClaudeCallAnalysis,streak:Boolean=true):List<Applied> {
-        skippedNear.clear();guarded.clear()
+        skippedNear.clear();guarded.clear();revived.clear()
         val cardKeys=runCatching { cardKeysOfRecord(id) }.getOrDefault(emptySet()) // before: a personal text is deleted
         val out=applyInTransaction(id,a,streak)
         flushMergeCandidates();flushGuardStats()
+        // v6.0: hidden items this call mentions show again now; only the night hides.
+        if(AutoHide.ids(cardContext).isNotEmpty()) AutoHide.heard(cardContext,revived.associateWith { AutoClose.NEAR }+runCatching { hiddenMentions(id) }.getOrDefault(emptyMap()))
         ContactCards.touch(this) { cardKeys+cardKeysOfRecord(id) }
         return out
     }
@@ -932,12 +935,18 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         var noted=false
         // v3.3 (DESIGN_V4 3.1-3): items made now that a confusable number sets apart from one asked for shortly before.
         val confused=mutableMapOf<Int,String>()
+        val hidden=AutoHide.ids(cardContext).keys
         val applied=a.tasks.mapIndexed { index,t ->
             when(t.op) {
                 "create" -> {
                     // The same open item, a near one of the same company, or one finished in the last 14 days is not made again (B11).
                     val named=t.company?.takeIf { normName(it)!=null }?.let { findCompany(it) ?: "?" }
-                    val dup=if(hasRecording) duplicateOf(t.title,if(t.company?.let { normName(it) }!=null) named else companyId,now) else null
+                    val dupCompany=if(t.company?.let { normName(it) }!=null) named else companyId
+                    // v6.0: a hidden item of another company does not stand in the way; the call would bring back the wrong one.
+                    val dup=if(hasRecording) duplicateOf(t.title,dupCompany,now) { i,c -> i in hidden && c!=null && dupCompany!=null && c!=dupCompany } else null
+                    // v6.0: the same company's hidden item is that job again: it shows again, with the new date if there is one.
+                    if(dup!=null && dup.first in hidden) { revived+=dup.first;noted=true
+                        port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER)),due_text=COALESCE(NULLIF(?,''),due_text) WHERE id=?",callMs,t.due.orEmpty(),dup.first) }
                     if(!hasRecording) Applied("create","",t.title,t.due,false)
                     else if(dup!=null) { if(dup.second) skippedNear+=dup.first to CallInbox.recordKey(id);Applied("create","",t.title,t.due,false,duplicate=true) } else {
                         val item="wf_item_"+UUID.randomUUID().toString().replace("-","")
@@ -1003,12 +1012,12 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** Every open check item for the morning report, oldest request first. */
     fun openTodos():List<CallTodoItem> =rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.created_ms,
         (SELECT co.name FROM task_companies tc JOIN companies co ON co.id=tc.company_id WHERE tc.item_id=i.id) AS cname,i.ai_note,i.tentative
-        FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO' ORDER BY i.created_ms""")
+        FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO'${shown()} ORDER BY i.created_ms""")
         .map { CallTodoItem(it.str("id")!!,it.str("title")!!,it.str("due_text").orEmpty().trim(),it.str("status")!!,it.long("revision")!!,it.str("cname"),it.long("created_ms") ?: 0,it.str("ai_note"),it.long("tentative")==1L) }
     /** Open items (any source) with an ISO due date on or before [today]. */
     fun dueItems(today:LocalDate):List<CallTodoItem> =rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.created_ms,
         (SELECT co.name FROM task_companies tc JOIN companies co ON co.id=tc.company_id WHERE tc.item_id=i.id) AS cname,i.ai_note,i.tentative
-        FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.due_text!='' ORDER BY i.due_text,i.created_ms""")
+        FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.due_text!=''${shown()} ORDER BY i.due_text,i.created_ms""")
         .filter { val d=it.str("due_text")!!.trim();d.matches(ISO_DATE) && d<=today.toString() }
         .map { CallTodoItem(it.str("id")!!,it.str("title")!!,it.str("due_text")!!.trim(),it.str("status")!!,it.long("revision")!!,it.str("cname"),it.long("created_ms") ?: 0,it.str("ai_note"),it.long("tentative")==1L) }
     /** Every open to-do (any source), newest first, with the latest call counterpart of its recording. */
@@ -1020,9 +1029,16 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         if(missing.isEmpty()) return newest
         return newest+openRows("AND i.id IN (${missing.joinToString(",") { "?" }})",*missing.toTypedArray())
     }
+    /** v6.0: what every list of open items leaves out ([AutoHide]), as a piece of SQL on `i.id`; in the query, so a LIMIT and a
+     * count see the same items. The ids are checked there: letters, digits and a few signs only. */
+    internal fun shown():String { val ids=AutoHide.ids(cardContext).keys;return if(ids.isEmpty()) "" else " AND i.id NOT IN (${ids.joinToString(",") { "'$it'" }})" }
+    /** v6.0: the open items gone quiet, newest first ("조용해진 일"). */
+    fun quietItems():List<OpenItem> { val ids=AutoHide.ids(cardContext).keys
+        return if(ids.isEmpty()) emptyList() else anyOpenRows("AND i.id IN (${ids.joinToString(",") { "'$it'" }}) ORDER BY i.created_ms DESC") }
     /** v4.4 r25 review: how many to-dos are open in all (the screens' "n개 남았어요"; [openItems] stops at [OPEN_LIMIT]). */
-    fun openCount():Int = rows("SELECT COUNT(*) AS n FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO'").firstOrNull()?.long("n")?.toInt() ?: 0
-    private fun openRows(tail:String,vararg args:Any?):List<OpenItem> =rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.edition,i.created_ms,i.recording_id,
+    fun openCount():Int = rows("SELECT COUNT(*) AS n FROM workflow_items i WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO'${shown()}").firstOrNull()?.long("n")?.toInt() ?: 0
+    private fun openRows(tail:String,vararg args:Any?):List<OpenItem> = anyOpenRows(shown()+" "+tail,*args)
+    private fun anyOpenRows(tail:String,vararg args:Any?):List<OpenItem> =rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.edition,i.created_ms,i.recording_id,
         c.counterpart,c.record_id AS call_id,COALESCE(c.started_ms,c.created_ms) AS call_ms,
         (SELECT co.name FROM task_companies tc JOIN companies co ON co.id=tc.company_id WHERE tc.item_id=i.id) AS cname,i.ai_note,i.tentative
         FROM workflow_items i LEFT JOIN call_records c ON c.record_id=(SELECT x.record_id FROM call_records x WHERE x.recording_id=i.recording_id ORDER BY x.created_ms DESC LIMIT 1)
@@ -1339,10 +1355,13 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     fun tidyState(firstPassDone:Boolean,now:Long,all:Boolean=true,mergeCandidates:JSONArray?=null):JSONObject {
         val linked=rows("SELECT record_keys FROM issues").flatMap { r -> JSONArray(r.str("record_keys") ?: "[]").let { a -> (0 until a.length()).map { a.optString(it) } } }.toSet()
         val tasks=JSONArray()
+        // v6.0 (tidy.md v14): the items gone quiet, apart: not made again, not in the report.
+        val hidden=AutoHide.ids(cardContext).keys;val quiet=JSONArray()
         rows("""SELECT i.id,i.title,i.due_text,i.status,i.revision,i.created_ms,i.recording_id,b.last_revision,
             (SELECT COUNT(*) FROM workflow_item_history h WHERE h.item_id=i.id) AS edits,
             (SELECT co.name FROM task_companies tc JOIN companies co ON co.id=tc.company_id WHERE tc.item_id=i.id) AS cname
             FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.status NOT IN ('done','merged','wrong') AND i.kind='TODO' ORDER BY i.created_ms""").forEach { r ->
+            if(r.str("id") in hidden) { quiet.put(JSONObject().put("id",r.str("id")).put("title",r.str("title")).put("company",r.str("cname") ?: JSONObject.NULL));return@forEach }
             val tidyMade=r.str("recording_id")=="tidy:followups" && r.long("last_revision")==null
             val locked=(r.long("edits") ?: 0)>0 || (!tidyMade && (r.long("last_revision")==null || r.long("last_revision")!=r.long("revision")))
             tasks.put(JSONObject().put("id",r.str("id")).put("title",r.str("title")).put("due",r.str("due_text").orEmpty()).put("status",r.str("status"))
@@ -1365,6 +1384,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
             .put("recentlyDone",JSONArray(recentlyDone(null))).apply { mergeCandidates?.takeIf { it.length()>0 }?.let { put("mergeCandidates",it) }
                 // v3.9 r20-2 (DESIGN_V7 6): the items the user marked [틀렸어요] in the last 14 days, with their titles like tasks
                 // (tidy.md v10: left out of the report and not made again). Only when there are some, so an old state reads the same.
+                if(quiet.length()>0) put("quiet",quiet)
                 wrongItems(now-TaskFeedback.STATE_DAYS*86_400_000L).takeIf { it.isNotEmpty() }?.let { put("wrong",JSONArray(it)) }
                 // r12-4: people on one number the migration did not merge by itself, [id, id] pairs (ledger ids where known).
                 personCandidates().takeIf { it.length()>0 }?.let { put("personCandidates",it) } }
@@ -1712,10 +1732,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** The item [title] duplicates, and whether it is only near (not the same words), or null. Near titles are compared
      * without people's and companies' names, titles and action words (design 3.4): "철근 반입 일정 확인" and "철근 반입 수량
      * 확인" are two jobs even when both carry "김민수 과장". */
-    private fun duplicateOf(title:String,companyId:String?,now:Long):Pair<String,Boolean>? {
+    /** [other]: rows that are no duplicate for this caller (v6.0: a hidden item of another company). */
+    private fun duplicateOf(title:String,companyId:String?,now:Long,other:(String?,String?)->Boolean={ _,_ -> false }):Pair<String,Boolean>? {
         if(NameKey.bare(title).isEmpty()) return null
         val list=rows("""SELECT i.id,i.title,i.status,tc.company_id AS cid,COALESCE(i.done_ms,i.created_ms) AS at FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id
-            WHERE i.kind='TODO' AND (i.status NOT IN ('done','merged','wrong') OR COALESCE(i.done_ms,i.created_ms)>=CAST(? AS INTEGER))""",now-WRONG_BLOCK_DAYS*86_400_000L)
+            WHERE i.kind='TODO' AND (i.status NOT IN ('done','merged','wrong') OR COALESCE(i.done_ms,i.created_ms)>=CAST(? AS INTEGER))""",now-WRONG_BLOCK_DAYS*86_400_000L).filterNot { other(it.str("id"),it.str("cid")) }
         // v4.2 r23-6: a finished item blocks only the same company's same title (an unknown company on either side counts as
         // the same: within 3 days that is safe), and only for DONE_BLOCK_DAYS: the same weekly job a week later is a new one.
         // Review: merged items keep the old rule (14 days, any company).
@@ -2061,29 +2082,57 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val forGood=failed.count { (_,v) -> v.any { it.str("state")=="FAILED" && it.long("permanent")==1L } }
         return Triple(byRecording.size,failed.size,forGood)
     }
+    /** v6.0: hidden items the call just applied brought back as a duplicate, waiting for [AutoHide.heard]. */
+    private val revived=mutableSetOf<String>()
+    /** v6.0: the hidden items call [recordId] mentions, and how ([AutoClose.Judge], as the nightly look does). */
+    private fun hiddenMentions(recordId:String):Map<String,Int> {
+        val e=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL",recordId).singleOrNull()?.let(::closeEvent) ?: return emptyMap()
+        val judge=AutoClose.Judge(AutoClose.cuts(knownNames()));val out=HashMap<String,Int>()
+        for(id in AutoHide.ids(cardContext).keys) {
+            val i=rows("SELECT i.title,tc.company_id AS cid FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.id=?",id).firstOrNull() ?: continue
+            val by=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id=(SELECT record_id FROM call_task_bindings WHERE item_id=?)",id).firstOrNull()
+            val titles=listOfNotNull(i.str("title"),by?.let(::closeEvent)?.ops?.firstOrNull { it.op=="create" && it.itemId==id }?.title).distinct()
+            val kind=judge.kind(e,id,by?.let(::closeKeys).orEmpty()+listOfNotNull(i.str("cid")?.let(AutoClose::companyKey)),titles)
+            if(AutoClose.mention(kind)) out[id]=kind
+        }
+        return out
+    }
+    private fun closeKeys(r:Map<String,Any?>)=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
+    private fun closeEvent(r:Map<String,Any?>)=r.str("analysis_json")?.let { AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,closeKeys(r),it) }
+    private fun knownNames()=(rows("SELECT name FROM companies")+rows("SELECT name FROM people WHERE name!=''")).mapNotNull { it.str("name") }.distinct()
+    /** v6.0: [AutoClose.quiet] over the store: the open items the AI still owns (made by a call or the morning tidy, never changed
+     * by the user) that [rules] hold for now, each with its rule. Reads only. */
+    fun autoCloseQuiet(now:Long,rules:AutoClose.Rules,check:()->Unit):Map<String,String> {
+        val events=closeEvents(check)
+        val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,i.created_ms,b.item_id AS bound,tc.company_id AS cid
+            FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN call_task_bindings b ON b.item_id=i.id
+            WHERE i.kind='TODO' AND i.status NOT IN ('done','merged','wrong') AND NOT EXISTS(SELECT 1 FROM workflow_item_history h WHERE h.item_id=i.id)
+            AND (i.revision=b.last_revision OR (b.item_id IS NULL AND i.recording_id='tidy:followups'))""")
+            .map { closeItem(it,if(it.str("bound")==null) it.long("created_ms") else null) }
+        return AutoClose.quiet(events,items,knownNames(),now,rules,check)
+    }
+    private fun closeItem(r:Map<String,Any?>,madeMs:Long?=null)=AutoClose.Item(r.str("id")!!,r.str("title").orEmpty(),r.str("evidence_quote").orEmpty(),r.str("due_text").orEmpty().trim(),r.str("status").orEmpty(),r.long("done_ms"),r.str("cid"),madeMs)
     /** v5.9: [AutoClose.replay] over the analyses and check items kept here. Reads only, 200 analyses at a time, so the
      * store's lock is let go between pages; [check] may stop it. */
     fun autoCloseCount(now:Long,check:()->Unit):JSONObject {
+        val events=closeEvents(check)
+        val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,tc.company_id AS cid,
+            CASE WHEN i.recording_id='tidy:followups' AND b.item_id IS NULL THEN i.created_ms END AS tidy_ms
+            FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id LEFT JOIN call_task_bindings b ON b.item_id=i.id
+            WHERE i.kind='TODO'""").map { closeItem(it,it.long("tidy_ms")) }
+        return AutoClose.replay(events,items,knownNames(),now,check)
+    }
+    private fun closeEvents(check:()->Unit):List<AutoClose.Event> {
         val events=ArrayList<AutoClose.Event>();var after=""
         while(true) {
             check()
-            val page=rows("""SELECT c.record_id,COALESCE(c.started_ms,c.created_ms) AS at,c.analyzed_ms,c.counterpart_key,c.analysis_json,l.person_id,l.company_id
-                FROM call_records c LEFT JOIN call_links l ON l.record_id=c.record_id
-                WHERE c.record_id>? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL AND c.analyzed_ms IS NOT NULL ORDER BY c.record_id LIMIT $AUTO_CLOSE_PAGE""",after)
-            page.forEachIndexed { i,r ->
-                if(i%20==19) check()
-                val keys=setOfNotNull(r.str("counterpart_key")?.let { "k:$it" },r.str("person_id")?.let { "p:$it" },r.str("company_id")?.let(AutoClose::companyKey))
-                AutoClose.event(r.long("at") ?: 0L,r.long("analyzed_ms") ?: 0L,keys,r.str("analysis_json")!!)?.let { events+=it }
-            }
+            val page=rows("$AUTO_CLOSE_EVENTS WHERE c.record_id>? AND c.state='ANALYZED' AND c.analysis_json IS NOT NULL AND c.analyzed_ms IS NOT NULL ORDER BY c.record_id LIMIT $AUTO_CLOSE_PAGE",after)
+            page.forEachIndexed { i,r -> if(i%20==19) check();closeEvent(r)?.let { events+=it } }
             if(page.size<AUTO_CLOSE_PAGE) break
             after=page.last().str("record_id")!!
         }
         check()
-        val items=rows("""SELECT i.id,i.title,i.evidence_quote,i.due_text,i.status,i.done_ms,tc.company_id AS cid
-            FROM workflow_items i LEFT JOIN task_companies tc ON tc.item_id=i.id WHERE i.kind='TODO'""")
-            .map { AutoClose.Item(it.str("id")!!,it.str("title").orEmpty(),it.str("evidence_quote").orEmpty(),it.str("due_text").orEmpty().trim(),it.str("status").orEmpty(),it.long("done_ms"),it.str("cid")) }
-        val names=(rows("SELECT name FROM companies")+rows("SELECT name FROM people WHERE name!=''")).mapNotNull { it.str("name") }.distinct()
-        return AutoClose.replay(events,items,names,now,check)
+        return events
     }
     /** Each table of the sealed store: (name, rows, characters in its text and blob columns), for `dbTables` (once a day). */
     fun tableSizes():List<Triple<String,Long,Long>> =
