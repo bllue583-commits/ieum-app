@@ -1,1 +1,1 @@
-{"db": {"format": 1}, "power": {"budgetMin": 40, "budgetPct": 10, "nightMin": 150}, "kakao": {"webMax": 5900}, "review": {"on": false, "perDay": 6, "randomShare": 0.2}}
+{"db": {"format": 2}, "power": {"budgetMin": 40, "budgetPct": 10, "nightMin": 150}, "kakao": {"webMax": 5900}, "review": {"on": false, "perDay": 6, "randomShare": 0.2}}
