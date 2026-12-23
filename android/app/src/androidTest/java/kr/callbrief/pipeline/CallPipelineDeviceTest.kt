@@ -91,9 +91,9 @@ class CallPipelineDeviceTest {
             kr.co.callsummary.core.android.AndroidSqlPort(context,name,"CREATE TABLE w(id INTEGER PRIMARY KEY,a INTEGER,b INTEGER,c INTEGER,d TEXT,e TEXT,f TEXT,g TEXT,h TEXT,i INTEGER)".byteInputStream()).use { p ->
                 p.requireProtectedPersistence()
                 fun write(lean:Boolean,n:Int):List<Long> {
-                    kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(if(lean) setOf(name) else emptySet(),"speed")
                     kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name)
-                    repeat(n) { p.execute("UPDATE w SET a=a+1 WHERE id=1") }
+                    // Named again before each write: the app's own work opens its store in this process and names only that one.
+                    repeat(n) { kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(if(lean) setOf(name) else emptySet(),"speed");p.execute("UPDATE w SET a=a+1 WHERE id=1") }
                     assertEquals(if(lean) 2 else 1,kr.co.callsummary.core.android.ProtectedDatabase.leanStats(name).last)
                     return kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name).map { it[1] }.also { assertEquals(n,it.size) }
                 }
@@ -125,22 +125,25 @@ class CallPipelineDeviceTest {
         fun port()=kr.co.callsummary.core.android.AndroidSqlPort(context,name,"CREATE TABLE w(id INTEGER PRIMARY KEY,a INTEGER,d TEXT,e TEXT)".byteInputStream())
         clear()
         try {
-            kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(setOf(name),"limit")
+            // Named again before each write: the app's own work opens its store in this process and names only that one.
+            fun lean()=kr.co.callsummary.core.android.ProtectedDatabase.leanWrites(setOf(name),"limit")
             kr.co.callsummary.core.android.ProtectedDatabase.plainLimit(name,24*1024*1024)
             val out=JSONObject().put("heapMaxMb",Runtime.getRuntime().maxMemory()/1_048_576).put("heapBeforeMb",heap())
             port().use { p ->
-                p.requireProtectedPersistence()
+                p.requireProtectedPersistence();lean()
                 p.execute("INSERT INTO w WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<40000) SELECT x,x*7919,hex(randomblob(260)),'통화 '||x FROM n")
                 kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name)
-                repeat(3) { p.execute("UPDATE w SET a=a+1 WHERE id=1") }
+                repeat(3) { lean();p.execute("UPDATE w SET a=a+1 WHERE id=1") }
                 out.put("writeMs",JSONArray(kr.co.callsummary.core.android.ProtectedDatabase.takeSeals(name).map { it[1] })).put("heapAfterWritesMb",heap())
             }
             val st=kr.co.callsummary.core.android.ProtectedDatabase.leanStats(name)
             out.put("bytes",st.plainBytes).put("last",st.last).put("proofMs",st.proofMs)
+                .put("proved",st.proved).put("mismatches",st.mismatches).put("errors",st.errors).put("forced",st.forced)
             val t=System.nanoTime()
             port().use { p -> out.put("openMs",(System.nanoTime()-t)/1_000_000L).put("heapAfterOpenMb",heap())
                 assertEquals(40_000L,(p.query("SELECT count(*) AS n FROM w").single()["n"] as Number).toLong()) }
             report("t0_store_limit",out)
+            assertEquals("round trips that differ",0,st.mismatches);assertEquals("format 2 threw",0,st.errors)
             assertEquals("format 2, proved",2,st.last);assertTrue("over 16 MiB: ${st.plainBytes}",st.plainBytes>20L*1024*1024)
         } finally { kr.co.callsummary.core.android.ProtectedDatabase.plainLimit(name,kr.co.callsummary.core.android.ProtectedDatabase.MAX_PLAIN_BYTES);kr.callbrief.DbFormat.loadFrom(context);clear() }
     }
@@ -446,7 +449,9 @@ class CallPipelineDeviceTest {
             val diag=JSONObject()
             val newPeak=HeapPeak.measure {
                 CallTranscriptionStore(storage).use { store ->
-                    fun runner(decoder:PipelineAudioDecoder=PipelineAudioDecoder())=CallTranscriptionRunner(store,fake,decoder,transcriber,read={error("unused")},skipReason={null},sink={null},stopped={transcribed.size>stopAt})
+                    fun runner(decoder:PipelineAudioDecoder=PipelineAudioDecoder())=CallTranscriptionRunner(store,fake,decoder,transcriber,read={error("unused")},skipReason={null},sink={null},stopped={transcribed.size>stopAt},
+                        // No time limit: at the default one no piece is begun after 165 s, which a slow emulator can pass (Yield).
+                        runLimitMs=86_400_000L)
                     fun input()=file.inputStream().use{PipelineBytesInput.read(it,file.length())}
                     var firstInput:PipelineBytesInput?=input();var firstDecoder:PipelineAudioDecoder?=PipelineAudioDecoder();var firstRunner:CallTranscriptionRunner?=runner(firstDecoder!!)
                     val weakInput=java.lang.ref.WeakReference(firstInput);val weakRunner=java.lang.ref.WeakReference(firstRunner);val weakDecoder=java.lang.ref.WeakReference(firstDecoder)

@@ -1,0 +1,132 @@
+package kr.callbrief.pipeline
+
+import android.content.Context
+import kr.callbrief.GeneralLocalStore
+import kr.callbrief.ProtectedTextHostTestBase
+import kr.callbrief.SecureSettings
+import kr.callbrief.ShadowTextAtomicFile
+import kr.callbrief.ShadowTextKeys
+import kr.co.callsummary.core.android.AndroidSqlPort
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+/** v6.0 (design v6.0 7절): items gone quiet are left out of every list, nothing is written for it, and a call that mentions one
+ * brings it back. Made-up companies and jobs only. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35],shadows=[ShadowTextKeys::class,ShadowTextKeys.ExistingApprovedSettings::class,ShadowTextAtomicFile::class])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class AutoHideTest:ProtectedTextHostTestBase() {
+    private lateinit var context:Context
+    private val day=86_400_000L
+    private val start=1_793_300_000_000L
+    private var now=start
+    private var calls=0
+    private lateinit var settings:SecureSettings
+    private fun <T> sql(work:(AndroidSqlPort)->T):T=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use(work)
+    @Before fun setup() {
+        context=RuntimeEnvironment.getApplication();settings=SecureSettings(context)
+        sql { p -> p.transaction {
+            p.execute("INSERT OR IGNORE INTO board_state(owner_key,revision) VALUES(?,0)",GeneralLocalStore.OWNER)
+            p.execute("INSERT INTO folder_grants VALUES('g1',?,'content://generated/tree',1,1,1)",GeneralLocalStore.OWNER)
+            for(i in 1..9) p.execute("INSERT INTO recordings(recording_id,owner_key,grant_id,document_id,display_name,mime_type,byte_count,first_seen_ms,last_seen_ms,source_seq,source_version,head_revision) VALUES('rec$i',?,'g1','rec$i','rec$i.m4a','audio/mp4',10,0,0,$i,1,1)",GeneralLocalStore.OWNER)
+            null
+        } }
+    }
+    private fun <T> store(work:(CallRecordStore)->T):T=CallRecordStore(context){ now }.use(work)
+    /** One analysed call with [company] at [now]. */
+    private fun call(company:String,summary:String,vararg tasks:JSONObject,phone:String=if(company=="가나건재") "010-5555-6666" else "010-7777-6666"):List<CallRecordStore.Applied> {
+        val n=++calls
+        val t=CallTranscript("rec$n",1,"%064x".format(n),now,60_000,phone,"자막 $n",emptyList(),"m","b".repeat(64),true)
+        val a=JSONObject().put("summary",summary).put("keyPoints",JSONArray()).put("counterpartCompany",company).put("tasks",JSONArray(tasks.toList()))
+        return store { db -> db.insert(t);db.applyAnalysis(CallRecordStore.recordId(t),ClaudeCallAnalysis.parse(a)) }
+    }
+    private fun task(op:String,title:String,id:String?=null,due:String?=null)=JSONObject().put("op",op).put("taskId",id ?: JSONObject.NULL).put("title",title).put("due",due ?: JSONObject.NULL).put("quote","근거")
+    private fun switch(json:String) { AutoClose.apply(settings,json);AutoHide.apply(context,settings,json) }
+    private fun on()=switch("""{"tasks":{"autoClose":"on","rules":["r1","r2"],"quietDays":14}}""")
+    private fun night(inCall:Boolean=false) { var t=0L;store { AutoHide.nightly(context,it,now,{ inCall },{ t++ }) } }
+    /** An item of 가나건재 that went quiet: made on day 0, looked at on day 20. */
+    private fun quietItem(title:String="창호 도면 송부"):String {
+        val id=call("가나건재","인사만 나눔",task("create",title)).single().itemId;now+=20*day;night();return id }
+    private fun shown()=store { it.openItems().map { i -> i.id } }
+
+    @Test fun offItHidesNothingAndOnItHidesFromEveryListTheSameWay() {
+        val id=quietItem();assertTrue(AutoHide.ids(context).isEmpty());assertEquals(listOf(id),shown())
+        switch("""{"tasks":{"autoClose":"on"}}""");night();assertEquals("no rule listed",listOf(id),shown())
+        on();night(inCall=true);assertEquals("not during a call",listOf(id),shown())
+        val sealed=StatusLights.dbFile(context);val before=sealed.readBytes()
+        night();assertEquals(mapOf(id to "r2"),AutoHide.ids(context))
+        store { s ->
+            assertTrue(s.openItems().isEmpty());assertTrue(s.openItems(listOf(id)).isEmpty());assertEquals(0,s.openCount());assertTrue(s.openTodos().isEmpty())
+            val co=s.companies().single { it.name=="가나건재" };assertEquals(0,co.openTasks);assertTrue(s.companyDetail(co.id)!!.tasks.isEmpty())
+            assertEquals(listOf(id),s.quietItems().map { it.id });assertTrue("a late update still finds it",id in s.openTaskIds())
+            val state=s.tidyState(true,now)
+            assertEquals(0,state.getJSONArray("tasks").length())
+            assertEquals("""[{"id":"$id","title":"창호 도면 송부","company":"가나건재"}]""",state.getJSONArray("quiet").toString())
+        }
+        assertArrayEquals("hiding writes nothing to the store",before,sealed.readBytes())
+        switch("""{"tasks":{"autoClose":"count"}}""")
+        assertEquals("off: all back at the next read",listOf(id),shown());assertFalse(store { it.tidyState(true,now) }.has("quiet"));assertArrayEquals(before,sealed.readBytes())
+    }
+    @Test fun aHiddenItemIsNotSentWithTheNextCallAndAnUpdateBringsItBack() {
+        on();val id=quietItem()
+        val t=CallTranscript("rec9",1,"9".repeat(64),now,60_000,"010-5555-6666","자막",emptyList(),"m","b".repeat(64),true)
+        store { db -> db.insert(t);assertTrue(db.request(db.record(CallRecordStore.recordId(t))!!).openTasks.isEmpty()) }
+        call("가나건재","인사",task("update","창호 도면 송부",id,"2026-12-30"))
+        assertEquals(listOf(id),shown());assertTrue(store { it.quietItems() }.isEmpty())
+        val h=AutoHide.heartbeat(settings.snapshot());assertEquals(1,h.getJSONObject("back").getInt("upd"));assertEquals(0,h.getJSONObject("hidden").getInt("r2"))
+        night();assertEquals("the same night does not hide it again",listOf(id),shown())
+    }
+    @Test fun theSameJobPromisedAgainIsTheHiddenOneWithItsNewDate() {
+        on();val id=quietItem();now+=day
+        val a=call("가나건재","인사",task("create","창호 도면 송부",due="2026-12-30")).single()
+        assertFalse(a.applied);assertEquals("",a.itemId)
+        val i=store { it.openItems() }.single();assertEquals(id,i.id);assertEquals("2026-12-30",i.due)
+        assertEquals(1,AutoHide.heartbeat(settings.snapshot()).getJSONObject("back").getInt("near"))
+    }
+    @Test fun anotherCompanysSameJobIsItsOwnAndTheHiddenOneStays() {
+        on();val id=quietItem();now+=day
+        val a=call("다라설비","인사",task("create","창호 도면 송부")).single()
+        assertTrue(a.applied);assertNotEquals(id,a.itemId);assertEquals(listOf(a.itemId),shown());assertEquals(setOf(id),AutoHide.ids(context).keys)
+    }
+    @Test fun aSummaryThatTalksOfItBringsItBackAndSaidToBeDoneDoesNot() {
+        on();val id=quietItem();now+=day
+        call("가나건재","창호 도면은 다 보냈다고 함",task("done_suggested","창호 도면 송부",id));assertTrue(shown().isEmpty())
+        now+=day;night();assertEquals("by the call's word now",mapOf(id to "r1"),AutoHide.ids(context))
+        now+=day;call("가나건재","창호 치수를 다시 재기로 함");assertEquals(listOf(id),shown())
+        assertEquals(1,AutoHide.heartbeat(settings.snapshot()).getJSONObject("back").getInt("talk1"))
+        now+=day;night();assertEquals("and it stays",listOf(id),shown())
+    }
+    @Test fun whatTheUserWroteOrTouchedIsNeverHiddenAndATidyItemIs() {
+        on()
+        val own=store { it.addUserItem("내가 적은 일") }!!
+        val touched=call("가나건재","인사",task("create","벽지 고르기")).single().itemId
+        sql { p -> p.execute("INSERT INTO workflow_item_history VALUES('h1',?,1,'{}')",touched) }
+        store { it.applyTidy(JSONObject().put("tasks",JSONArray().put(JSONObject().put("op","create").put("title","타일 색상 회신").put("company","가나건재").put("basis","11/5")))) }
+        val tidy=store { it.openItems() }.single { it.title=="타일 색상 회신" }.id
+        now+=20*day;night()
+        assertEquals(setOf(own,touched),shown().toSet());assertEquals(setOf(tidy),AutoHide.ids(context).keys)
+        // The tidy proposing it again is still a duplicate, and does not bring it back.
+        store { it.applyTidy(JSONObject().put("tasks",JSONArray().put(JSONObject().put("op","create").put("title","타일 색상 회신").put("company","가나건재").put("basis","11/6")))) }
+        assertEquals(setOf(own,touched),shown().toSet())
+    }
+    @Test fun aRuleTakenOutLetsItsItemsGoAndABadSetHidesNothing() {
+        on();val id=quietItem()
+        switch("""{"tasks":{"autoClose":"on","rules":["r1"]}}""");assertEquals(listOf(id),shown())
+        settings.update { it.put(AutoHide.KEY,"""{"day":"2026-12-24","ids":{"x') OR 1=1 --":"r1","$id":"r9"}}""") }
+        assertTrue(AutoHide.heartbeat(settings.snapshot()).getJSONObject("hidden").getInt("r1")==0)
+    }
+    @Test fun theHeartbeatHasNoWords() {
+        on();quietItem()
+        val h=PhoneStatus.build(PhoneStatus.Input(now,"6.0",1L,0,null,0L,0L,"READY","","",1,v37=PhoneStatus.V37(autoHide=AutoHide.heartbeat(settings.snapshot())))).getJSONObject("autoClose")
+        assertEquals(1,h.getJSONObject("hidden").getInt("r2"));assertEquals("on",h.getString("mode"));assertEquals(now,h.getLong("at"))
+        assertFalse(h.toString(),Regex("[가-힣]|wf_item").containsMatchIn(h.toString()))
+    }
+}

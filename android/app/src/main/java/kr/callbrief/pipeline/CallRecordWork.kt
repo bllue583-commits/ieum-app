@@ -367,6 +367,8 @@ internal class CallRecordAnalysisRunner(
         // r12-3 (DESIGN_V4 2.3-1): the nightly state goes up whether or not the first pass is over, so "진행 중인 일" is
         // there from the first nights. Until it is over only the last 14 days go up; the one full read follows it.
         val done=FirstPass.done(s)
+        // v6.0: once a day, first: the items gone quiet leave the lists and the state's tasks (AutoHide; off: nothing).
+        AutoHide.nightly(context,db,now)
         val state=db.tidyState(done,now,all=tidyAll(s),mergeCandidates=mergeCandidates(s))
         // The same content as last time is not sent again (round 6): the state on the inbox then gets older than a day and
         // the morning tidy rests by its own rule. The next run tries again, so a change later in the night still goes up.

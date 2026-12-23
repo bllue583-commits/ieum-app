@@ -394,6 +394,20 @@ def wrong_ids(state):
     return out
 
 
+def quiet_ids(state):
+    """The ids in the tidy state's quiet[] (v6.0: items the phone hides, objects with an id)."""
+    q = state.get("quiet") if isinstance(state, dict) else None
+    return {w["id"] for w in q if isinstance(w, dict) and isinstance(w.get("id"), str)} if isinstance(q, list) else set()
+
+
+def check_quiet(report, quiet):
+    """today[] lines that are items gone quiet, by line number only."""
+    today = report.get("today") if isinstance(report, dict) else None
+    if not quiet or not isinstance(today, list):
+        return []
+    return [f"today[{i}].id: 조용해진 일(state quiet)" for i, t in enumerate(today) if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"] in quiet]
+
+
 def check_wrong(report, wrong):
     """today[] lines that are items marked wrong, by line number only."""
     today = report.get("today") if isinstance(report, dict) else None
@@ -426,7 +440,7 @@ def read_state(path):
         return None
 
 
-def check_file(path, wrong=None, failed=None):
+def check_file(path, wrong=None, failed=None, quiet=None):
     name = os.path.basename(path)
     file_day = name[:-5] if name.endswith(".json") and DAY_RE.match(name[:-5]) else None
     try:
@@ -436,12 +450,13 @@ def check_file(path, wrong=None, failed=None):
         return ["파일을 읽지 못함"]
     except ValueError:
         return ["JSON 형식이 깨짐"]
-    return check(report, file_day) + check_wrong(report, wrong or set()) + check_failed(report, failed)
+    return check(report, file_day) + check_wrong(report, wrong or set()) + check_quiet(report, quiet or set()) + check_failed(report, failed)
 
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     wrong = set()
+    quiet = set()
     state_failed_n = None
     if "--state" in args:
         k = args.index("--state")
@@ -450,6 +465,7 @@ def main(argv=None):
             return 2
         state = read_state(args[k + 1])
         wrong = wrong_ids(state)
+        quiet = quiet_ids(state)
         state_failed_n = state_failed(state)
         del args[k:k + 2]
     paths = args
@@ -458,7 +474,7 @@ def main(argv=None):
         return 2
     failed = False
     for path in paths:
-        reasons = check_file(path, wrong, state_failed_n)
+        reasons = check_file(path, wrong, state_failed_n, quiet)
         name = os.path.basename(path)
         if reasons:
             failed = True

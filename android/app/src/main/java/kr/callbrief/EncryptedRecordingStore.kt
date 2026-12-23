@@ -26,7 +26,9 @@ class EncryptedRecordingStore(
     ledgerSql: String,
     private val now: () -> Long = { System.currentTimeMillis() },
     private val fault: (String) -> Unit = {},
-    private val processingVisibilityRevision: (String) -> Long? = { 0L }
+    private val processingVisibilityRevision: (String) -> Long? = { 0L },
+    /** v6.0: whether this recording may be sealed again after its noted file failed (each time leaves a file that nothing deletes). */
+    private val mayReseal: (String) -> Boolean = { true }
 ) : AutoCloseable {
     init {
         requireIo()
@@ -226,7 +228,7 @@ class EncryptedRecordingStore(
     /** Recover a journaled ref, or scan only this private vault for an authenticated rename orphan.
      * Never deletes sealed blobs; never changes the captured DB fence to make a stale job fit.
      * v5.8: one damaged file no longer ends every intake here. A journaled ref whose file is gone or damaged is forgotten
-     * and the audio is sealed again ([collect]); in the scan a file that cannot be read is passed over (at worst this
+     * and the audio is sealed again ([collect]; v6.0: as often as [mayReseal] says); in the scan a file that cannot be read is passed over (at worst this
      * recording is sealed once more), and so are the files a reference row names. Before, a vault of more than 1,000 files
      * was refused (ORPHAN_REVIEW_REQUIRED) and one broken file stopped the scan, for good.
      */
@@ -242,7 +244,7 @@ class EncryptedRecordingStore(
         val ref = if (pending["ciphertext_sha256"] != null) {
             try { vault.recoverReference(pending["ciphertext_sha256"].toString(), binding, alias, token) }
             catch (error: VaultException) {
-                if (error.code !in DAMAGED) throw error
+                if (error.code !in DAMAGED || !mayReseal(p["recording_id"].toString())) throw error
                 port.execute("UPDATE vault2_pending SET ciphertext_sha256=NULL,storage_bytes=NULL WHERE event_id=? AND owner_key=? AND completed=0", event, owner)
                 fail("ORPHAN_REFERENCE_NOT_FOUND")
             }

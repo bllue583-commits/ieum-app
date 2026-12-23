@@ -21,6 +21,9 @@ class GeneralLocalStore(private val context: Context,
 ) : AutoCloseable {
     data class VaultAccess(val vault: EncryptedAudioVault,val root: Path,val provision: EncryptedAudioVault.KeyProvisioner)
     companion object {
+        /** v6.0: a recording whose sealed file keeps failing is sealed again at most this often. */
+        const val RESEALS=2
+        internal const val RESEAL_PREFS="ieum.vault.reseal"
         const val DATABASE="callbrief-local-v2.db"
         const val OWNER="local-device-v2"
         /** A transcript DONE this long ago no longer needs the encrypted original. */
@@ -65,13 +68,19 @@ CREATE TABLE IF NOT EXISTS local_intakes(event_id TEXT PRIMARY KEY,root_uri TEXT
             val v=factory(privateContext)
             val ledger=context.assets.open("vault2_ledger.sql").bufferedReader().use { it.readText() }
             encrypted=EncryptedRecordingStore(port,repository,OWNER,v.vault,v.root,ALIAS,v.provision,token,
-                ledger,now,fault) { recording ->
+                ledger,now,fault,processingVisibilityRevision={ recording ->
                 val row=port.query("SELECT * FROM local_visibility WHERE recording_id=?",recording).singleOrNull()
                 if((row?.get("archived") as? Number)?.toInt()==1) null else (row?.get("revision") as? Number)?.toLong() ?: 0L
-            }
+            },mayReseal={ recording -> reseal(context,recording) })
             // v2.6: 25 MB -> 60 MB in a store made before (only the CHECK number). A failure keeps 25 MB (audioByteLimit).
             if(port.needs(WIDEN_STEP)) runCatching { VaultSizeLimit.widen(port,ledger);port.markDone(WIDEN_STEP) }
         } catch(error: Exception) { port.close();throw error }
+    }
+    /** v6.0: counts one more sealing of [recording] after a damaged file; false once it has had [RESEALS] ([recording] is an id
+     * made by the app). Kept outside the store: a count needs no whole-store write. */
+    private fun reseal(context:Context,recording:String):Boolean {
+        val p=context.getSharedPreferences(RESEAL_PREFS,Context.MODE_PRIVATE);val n=p.getInt(recording,0)
+        return n<RESEALS && p.edit().putInt(recording,n+1).commit()
     }
     /** Largest recording this store's database accepts (discovery holds bigger ones as HELD_UNSUPPORTED). */
     internal fun audioByteLimit():Long = runCatching { VaultSizeLimit.current(port) }.getOrDefault(VaultSizeLimit.OLD_BYTES)
