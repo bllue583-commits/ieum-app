@@ -55,9 +55,6 @@ import java.util.concurrent.TimeUnit
  *   the service's own slot ([CallCardService.NOTIFICATION_ID]): one notice, not two.
  * - A number without a contact card only when the user turned on [KEY_UNKNOWN] ("아직 정리된 통화가 없는 번호예요" and what the
  *   phone's call log says of it). The ringing path reads the card file and the call log only, never the call store.
- * - v4.7 r28-1: a call with someone already called today whose call is not sorted out yet ([RepeatCalls]) has that line on top of
- *   the card and of the notice ("오늘 09:12에 통화했어요(3분). 아직 정리 중이에요"); a number without a card gets a card of that
- *   line only, also with [KEY_UNKNOWN] off. Read from the call's settings snapshot and the card: nothing more on the ringing path.
  * - On the locked screen the notice shows the name, company and one check item unless "잠금 화면에서도 이름과 한 줄 보기" is off.
  *   A personal or excluded number ([CallSession.Snapshot.ignored]): nothing at all.
  * - [CardStats.expanded] when the person opens the strip again, [CardStats.closed] when they close the card.
@@ -284,7 +281,7 @@ internal object CallCardOverlay {
     private fun forgetCall() { closed=false;openedByHand=false;told=false;toldNoNumber=false;loading=false;key=null;content=null;stripY=null;shownAt=0L;generation++
         main.removeCallbacks(judgeLater);addedAt=0L;canDrawAtAdd=true;lockedAtAdd=false;addError=null;windowGone=false;judged=false;seenOnce=false;probed=null;coldAtAdd=false;outAtAdd=false
         main.removeCallbacks(retryLater);hiddenPending=false;retries=0;retrying=false;lastFail=null;fails="";failScreenOn=null;failState=null;spare=null
-        noticeTold=false;seen=Seen();repeatTold=false
+        noticeTold=false;seen=Seen()
         main.removeCallbacks(againLater);rangWithNotice=false;noticeWithdrawn=false;againDone=false;answeredAt=0L;stopDisplay() }
     /** v4.8 r29-1: this call's notice was up while it rang; the notice was taken away during the call (the card took over:
      * [judge], [place], [onUnlocked]); it alerted again after the answer; when the call was answered ([clock], 0: not yet). */
@@ -369,37 +366,22 @@ internal object CallCardOverlay {
      * what the call log says of it. Never the call store: the ringing path stays quick (4.1-2). */
     private fun load(c:Context,phoneKey:String,gen:Int) {
         val card=ContactCards.get(c,phoneKey)
-        // v4.7 r28-1: today's line, from the call's settings snapshot and this card (nothing more is read).
-        val info=runCatching { repeatInfo(c,phoneKey) }.getOrNull();val repeat=info?.line
-        if(card!=null) { deliver(c,gen,CallCardView.Content.of(card).withRepeat(repeat));return }
+        if(card!=null) { deliver(c,gen,CallCardView.Content.of(card));return }
         val settings=runCatching { CallSession.callSettings(c) }.getOrNull()
         if(settings?.optBoolean(KEY_UNKNOWN,false)!=true) {
-            // v4.7 r28-1: a number without a card that was called today and is not sorted out yet: a card of that line only.
-            // r28-3: only when one of today's calls was a minute or longer (not for a spam or delivery call back).
-            if(repeat!=null && info?.standalone==true) { deliver(c,gen,CallCardView.Content.repeatOnly(repeat));return }
             main.post { if(gen==generation) { loading=false;tell(c,NO_CARD) } };return
         }
         // The first line at once, the call log's line once read.
-        deliver(c,gen,CallCardView.Content.unknown(null).withRepeat(repeat),rest=false)
+        deliver(c,gen,CallCardView.Content.unknown(null),rest=false)
         val line=runCatching { logLine(c,phoneKey) }.getOrNull()
-        deliver(c,gen,CallCardView.Content.unknown(line).withRepeat(repeat))
+        deliver(c,gen,CallCardView.Content.unknown(line))
     }
-    /** v4.7 r28-1: today's calls with [phoneKey] ([RepeatCalls.forCall]), or null. Replaceable in host tests. */
-    @Volatile internal var repeatInfo:(Context,String)->RepeatCalls.Info?={ c,k -> RepeatCalls.forCall(c,k) }
-    /** v4.7 r28-2: today's line went up in this call's window or notice (once per call, [CardStats.repeatShown]). Replaceable in host tests. */
-    @Volatile internal var onRepeatShown:(Context)->Unit={ c -> CardStats.repeatShown(c) }
-    private var repeatTold=false
-    private fun repeatShown(c:Context) { if(repeatTold) return;repeatTold=true;worker.execute { runCatching { onRepeatShown(c) }.onFailure(::warn) } }
-    /** v4.7 r28-4: today's line reached the person: in a notice (always whole), or on a window that kept it (not left out for height). */
-    internal fun repeatOnScreen(v:CallCardView?,notice:Boolean):Boolean = notice || v?.repeatVisible==true
     private fun deliver(c:Context,gen:Int,data:CallCardView.Content,rest:Boolean=true) { main.post {
         runCatching {
             if(gen!=generation || closed || state==CallSession.State.IDLE) return@post
             val first=content==null
             content=data;loading=false
-            if(first) { place(c,nameOnly=true);shownAt=clock();tell(c,firstOutcome())
-                // r28-4: a notice carries the whole line; the window's line is counted once it was seen with the line on it ([judge]).
-                if(data.repeat!=null && noticeUp) repeatShown(c) }
+            if(first) { place(c,nameOnly=true);shownAt=clock();tell(c,firstOutcome()) }
             else view?.let { if(it.complete) it.showAll(data) }
             if(rest) main.postDelayed({ runCatching { if(gen==generation && content===data) { view?.showAll(data);relayout();if(noticeUp) notice(c,data) } }.onFailure(::warn) },
                 if(first) REST_DELAY_MS else 0L)
@@ -476,7 +458,7 @@ internal object CallCardOverlay {
             spare=params?.let { v to it }
             view=null;params=null
             Log.i(LOG,"card hidden")
-            content?.let { notice(c,it);if(it.repeat!=null && noticeUp) repeatShown(c) }
+            content?.let { notice(c,it) }
             // v4.0 r21-2: put up again later while the call goes on; told now when no try is left.
             fail(c,CardStats.HIDDEN)
             return
@@ -484,7 +466,6 @@ internal object CallCardOverlay {
         judged=true
         if(seen) {
             seenOnce=true;hiddenPending=false
-            if(content?.repeat!=null && v!=null && repeatOnScreen(v,noticeUp)) repeatShown(c)
             Log.i(LOG,"card drawn")
             // v3.6.1 fix (review, critical): seen although the check said no is not trusted as drawn (the system may hide the
             // window on its side only): unconfirmed, and the notice stays until the call ends.
@@ -715,7 +696,6 @@ internal object CallCardOverlay {
             open>99 -> "할일 99+"
             open>9 -> "할일 ${open}건"
             open>0 -> "할 일 ${open}건"
-            data.repeat!=null -> "오늘 통화"
             else -> null
         }
     }
@@ -874,7 +854,6 @@ internal object CallCardOverlay {
         screenOn={ c -> c.getSystemService(android.os.PowerManager::class.java)?.isInteractive!=false };lastExit={ c -> CardProbe.lastExit(c) }
         exitRead=null;exitDone=false;noticeCheck=defaultNoticeCheck;onNotice={ c -> CardStats.noticeShown(c) };onNoticeAgain={ c,ms,late -> CardStats.noticeAgain(c,ms,late) };posted={}
         post={ m,tag,id,n -> m.notify(tag,id,n) };displayOn=defaultDisplayOn;watchDisplay=defaultWatchDisplay;channelLoud={ c -> loud(c.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL)) };onFallbackSeen={ c -> CardStats.fallbackSeen(c) }
-        repeatInfo={ c,k -> RepeatCalls.forCall(c,k) };onRepeatShown={ c -> CardStats.repeatShown(c) }
         sdk={ Build.VERSION.SDK_INT };promotedCheck=defaultPromotedCheck;onPromoteAsked={ c -> CardStats.promoteAsked(c) };onPromoted={ c -> CardStats.promoted(c) }
     }
 }

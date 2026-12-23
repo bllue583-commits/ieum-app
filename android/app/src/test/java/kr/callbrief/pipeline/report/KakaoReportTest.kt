@@ -371,9 +371,13 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             OpenItem("b","확인할 일","","needs_confirmation",1,"","김과장",null,at530-3*86_400_000L),
             OpenItem("c","오늘 일","","open",1,"",null,"업체C",at530-minute))
         val today=ReportFetch.phoneReport(day,open).getJSONArray("today")
-        assertEquals(listOf("확인할 일","오늘 일","오래된 일"),(0 until today.length()).map { today.getJSONObject(it).getString("what") })
-        assertEquals("확인 필요",today.getJSONObject(0).getString("status"));assertEquals("김과장",today.getJSONObject(0).getString("who"))
-        assertEquals("5일 전 요청",today.getJSONObject(2).getString("since"))
+        assertEquals(listOf("오늘 일","오래된 일","확인할 일"),(0 until today.length()).map { today.getJSONObject(it).getString("what") })
+        // v6.7: the one that looks finished comes last, with no words asking about it.
+        assertEquals("",today.getJSONObject(2).getString("status"));assertEquals("optional",today.getJSONObject(2).getString("tag"));assertEquals("김과장",today.getJSONObject(2).getString("who"))
+        assertEquals("5일 전 요청",today.getJSONObject(1).getString("since"))
+        val doubt=ReportFetch.phoneReport(day,listOf(open[0].copy(tentative=true))).getJSONArray("today").getJSONObject(0)
+        assertEquals("확인 필요",doubt.getString("status"));assertEquals("confirm",doubt.getString("tag"))
+        assertEquals("optional even when due","optional",ReportFetch.tag(open[1].copy(due="2026-11-07"),day))
     }
 
     // ---- heartbeat ----
@@ -749,7 +753,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             OpenItem("d","다음 주 일","2026-11-20","open",1,"",null,"업체D",at530-2*minute))
         val r=ReportFetch.phoneReport(day,open)
         val tags=(0 until r.getJSONArray("today").length()).associate { r.getJSONArray("today").getJSONObject(it).let { t -> t.getString("what") to t.getString("tag") } }
-        assertEquals(mapOf("오늘 마감 서류" to "important","확인할 일" to "confirm","보통 일" to "request","다음 주 일" to "request"),tags)
+        assertEquals(mapOf("오늘 마감 서류" to "important","확인할 일" to "optional","보통 일" to "request","다음 주 일" to "request"),tags)
         val many=ReportFetch.phoneReport(day,(1..14).map { OpenItem("i$it","서류 $it","","open",1,"",null,"업체$it",at530-it*minute) })
         assertEquals(10,many.getJSONArray("today").length());assertEquals(14,many.getJSONObject("head").getInt("todayChecks"))
         val sender=listOn(ListSender())
@@ -769,7 +773,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
     private val people=listOf("박하늘 과장","최서준 대리","이도윤 소장","정하린 부장","한지우 실장","오세린 대리","윤태오 과장","강민재 팀장","서유나 주임","임도현 기사")
     private val works=listOf("거푸집 반입 시간","배선 자재 견적서","수정 도면","레미콘 배합표","도장 샘플","조경 수목 목록","창호 제작 일정","방수 시험 성적서","타일 시공 범위","안전 교육 명단")
     /** A board as big as 11/22's (7 to call, 14 waiting, 5 days of the week, 20 issues), every word made up. */
-    private fun withBoard(r:JSONObject,calls:Int=7,waiting:Int=14,days:Int=5,issues:Int=20,changed:Int=5,done:Int=3)=r.apply {
+    private fun withBoard(r:JSONObject,calls:Int=7,waiting:Int=14,days:Int=5,issues:Int=20,changed:Int=5)=r.apply {
         put("calls",JSONArray((0 until calls).map { i -> JSONObject().put("who",people[i%10]).put("company",firms[i%10])
             .put("what","${works[(i+3)%10]} 다시 묻기, 회신 약속 확인").put("since","11/${(i%9)+10}") }))
         put("waiting",JSONArray((0 until waiting).map { i -> JSONObject().put("who",people[(i+2)%10]).put("company",firms[(i+5)%10])
@@ -778,7 +782,6 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
             .put("items",JSONArray((0..d%3).map { k -> "${firms[(d+k)%10]} ${works[(d*3+k)%10]} 현장 반입" })) }))
         put("inProgress",JSONArray((0 until issues).map { i -> JSONObject().put("what","${(i%7)+2}층 ${works[i%10]} 협의")
             .put("status","${firms[(i+1)%10]} 회신 대기, 다음 주 결정 예정").put("days",(i*3)%25+1).apply { if(i==2) put("unsure",true) } }))
-        put("doneCheck",JSONArray((0 until done).map { i -> JSONObject().put("what","${works[(i+6)%10]} 제출").put("who",firms[i]) }))
         put("changed",JSONArray((0 until changed).map { i -> "${firms[(i+4)%10]} ${works[(i+1)%10]} 날짜가 11/${25+i%5}로 바뀜" }))
     }
     @Test fun aV11ReportGivesTheSameWebDataAsBefore() {
@@ -786,7 +789,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals(setOf("v","day","label","phone","head","today","inProgress","check","yesterday","late").filter { d.has(it) }.toSet(),d.keys().asSequence().toSet())
         assertEquals("{\"what\":\"타설 일정 조정\"}",d.getJSONArray("inProgress").getJSONObject(0).toString())
         val b=MorningBoard.read(tagged(8),day)
-        assertTrue(b.calls.isEmpty() && b.waiting.isEmpty() && b.week.isEmpty() && b.doneCheck.isEmpty() && b.changed.isEmpty())
+        assertTrue(b.calls.isEmpty() && b.waiting.isEmpty() && b.week.isEmpty() && b.changed.isEmpty())
         assertEquals(0,KakaoReport.read(tagged(8),false).waiting)
     }
     @Test fun theBoardIsReadAndABrokenBlockIsDroppedAlone() {
@@ -876,9 +879,9 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
     }
     @Test fun aNullIsNoWordOnTheBoard() {
         val r=report().put("calls",JSONArray(listOf(JSONObject().put("who",JSONObject.NULL).put("company",JSONObject.NULL).put("what","견적 독촉").put("since",JSONObject.NULL))))
-            .put("doneCheck",JSONArray(listOf(JSONObject().put("what","서류").put("who",JSONObject.NULL))))
+            .put("check",JSONArray(listOf(JSONObject().put("what","서류").put("who",JSONObject.NULL))))
         val b=MorningBoard.read(r,day)
-        assertEquals("",b.calls[0].who);assertEquals("",b.calls[0].name);assertEquals("",b.calls[0].since);assertEquals("",b.doneCheck[0].who)
+        assertEquals("",b.calls[0].who);assertEquals("",b.calls[0].name);assertEquals("",b.calls[0].since);assertEquals("",b.check[0].who)
         assertFalse(KakaoReport.webData(r,false).toString().contains("null"))
     }
     @Test fun theWebCapComesFromTheConfigAndStaysInRange() = runBlocking {

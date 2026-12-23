@@ -117,7 +117,7 @@ class CallCardOverlayTest:ProtectedTextHostTestBase() {
         // Step 1: the first line and who it is.
         assertFalse(v.complete)
         assertEquals("견적서는 금요일까지 메일로 보내 드리기로 했어요",text(v,"card_first"))
-        assertEquals("김민수 대표, 탄탄이엔씨, 어제",text(v,"card_who"))
+        assertEquals("김민수 대표, 탄탄이엔씨",text(v,"card_who"))
         assertNull(tagged(v,"card_task"))
         // Step 2, within 50 ms: everything.
         settle(50)

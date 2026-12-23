@@ -18,16 +18,18 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
-/** r8-6: the morning report's [다 됐어요] button, and where each report opens. */
+/** Where each report opens and what it carries (v6.7: no button on the morning report), and the [다 됐어요] button a report posted
+ * before v6.7 may still have (r8-6). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],shadows=[ShadowTextKeys::class,ShadowTextKeys.ExistingApprovedSettings::class,ShadowTextAtomicFile::class])
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class NotificationActionsTest:ProtectedTextHostTestBase() {
     private val app get()=RuntimeEnvironment.getApplication()
     private val manager get()=app.getSystemService(NotificationManager::class.java)
-    private fun morning()=shadowOf(manager).allNotifications.single { it.channelId==CallDigestWork.CHANNEL && it.extras.getCharSequence(Notification.EXTRA_TITLE)!!.startsWith("체크할 일") }
+    private fun morning()=shadowOf(manager).allNotifications.single { it.channelId==CallDigestWork.CHANNEL }
     private fun text(n:Notification)=n.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
-    private fun press(n:Notification):Intent { assertEquals(1,n.actions.size);assertEquals("다 됐어요",n.actions[0].title.toString());return Intent(shadowOf(n.actions[0].actionIntent).savedIntent) }
+    /** The press of an old report's button for [i], as v6.6 posted it. */
+    private fun press(i:CallTodoItem)=NotificationActions.doneIntent(app,i.id,i.revision)
     private fun item(id:String,title:String,created:Long)=CallTodoItem(id,title,"","open",3,"가나건설",created)
 
     private val open=mutableListOf<CallTodoItem>()
@@ -37,45 +39,42 @@ class NotificationActionsTest:ProtectedTextHostTestBase() {
         shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         open.clear();completed.clear()
         open+=listOf(item("a","견적서 보내기",2_000),item("b","도면 다시 받기",1_000)) // v3.5 r15-3: the latest request leads (C-12)
-        NotificationActions.read={ _ -> open.toList() to emptyList() }
+        NotificationActions.read={ _ -> open.toList() }
         TaskActions.completeIo={ _,it -> completed+=it.id+":"+it.revision;open.removeAll { o -> o.id==it.id } }
     }
     @After fun reset() { NotificationActions.resetForTest();TaskActions.resetIo();IeumApplication.shutdown() }
 
-    @Test fun pressFinishesTheFirstItemThenTheNextThenLeavesNoButton() {
+    @Test fun theMorningReportHasNoButtonAndItsLockScreenNoItem() {
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
-        var n=morning();assertTrue(text(n),text(n).contains("견적서 보내기"))
-        val first=press(n)
-        assertEquals(NotificationActionReceiver::class.java.name,first.component!!.className)
-        assertEquals("a",first.getStringExtra(NotificationActions.EXTRA_ITEM))
-        assertTrue(NotificationActions.handle(app,first))
-        assertEquals(listOf("a:3"),completed)
-        // Updated in place: one morning report, now naming the next item, still with a button.
-        n=morning();assertTrue(text(n),text(n).contains("도면 다시 받기"));assertEquals("체크할 일 1개",n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertTrue(NotificationActions.handle(app,press(n)))
-        n=morning();assertEquals("체크할 일을 다 끝냈어요",n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("남은 체크할 일이 없어요",text(n));assertTrue("no button after the last item",n.actions==null || n.actions.isEmpty())
-        assertEquals(listOf("a:3","b:3"),completed)
-        assertEquals(1,manager.activeNotifications.size)
+        val n=morning()
+        assertTrue(n.actions.isNullOrEmpty())
+        assertEquals("[가나건설] 견적서 보내기",n.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertTrue(text(n),text(n).contains("도면 다시 받기"))
+        assertEquals(Notification.VISIBILITY_PRIVATE,n.visibility)
+        val public=n.publicVersion.extras
+        assertEquals("오늘 챙길 일이 있어요",public.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("잠금을 풀면 내용이 보여요",public.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 
-    @Test fun aSecondPressOfTheSameButtonDoesNothingMore() {
+    @Test fun aPressOnAnOldReportFinishesItsItemAndPostsNothingAgain() {
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
-        val i=press(morning())
+        val i=press(open.first())
         assertTrue(NotificationActions.handle(app,i))
-        assertFalse(NotificationActions.handle(app,i))
-        // A press from an old copy whose item is already done (in the app) writes nothing either.
+        assertEquals(listOf("a:3"),completed)
+        assertEquals("the report goes and does not come back",0,manager.activeNotifications.size)
+        assertFalse("a second press does nothing more",NotificationActions.handle(app,i))
+        // An old copy whose item is already done (in the app) or changed since writes nothing either.
         open.add(0,item("c","전화 다시 하기",500).copy(revision=9))
         assertFalse(NotificationActions.handle(app,NotificationActions.doneIntent(app,"c",8)))
-        assertEquals(listOf("a:3"),completed)
+        assertEquals(listOf("a:3"),completed);assertEquals(0,manager.activeNotifications.size)
     }
 
     @Test fun aFailedWriteKeepsTheButtonForAnotherTry() {
         TaskActions.completeIo={ _,_ -> error("disk") }
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
-        val i=press(morning())
+        val i=press(open.first())
         assertFalse(NotificationActions.handle(app,i))
-        assertTrue(text(morning()).contains("견적서 보내기"));press(morning())
+        assertEquals("the report stays",1,manager.activeNotifications.size)
         TaskActions.completeIo={ _,it -> completed+=it.id;open.removeAll { o -> o.id==it.id } }
         assertTrue("the same button again, after the failure",NotificationActions.handle(app,i))
     }
@@ -86,12 +85,12 @@ class NotificationActionsTest:ProtectedTextHostTestBase() {
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(open,CallUi.today()))
         CallDigestNotifier.post(app,"call",CallDigestText.Message("통화 정리","본문"),day,callId="rec1")
         fun opens(title:String)=shadowOf(shadowOf(manager).allNotifications.single { it.extras.getCharSequence(Notification.EXTRA_TITLE)==title }.contentIntent).savedIntent
-        val e=opens("어제 통화");val m=opens("체크할 일 2개");val c=opens("통화 정리")
+        val e=opens("어제 통화");val m=opens("[가나건설] 견적서 보내기");val c=opens("통화 정리")
         listOf(e,m,c).forEach { assertEquals(MainActivity::class.java.name,it.component!!.className) }
         assertEquals("CALLS",e.getStringExtra(MainActivity.EXTRA_SCREEN));assertEquals(day,e.getLongExtra(MainActivity.EXTRA_DAY_MS,0))
         assertEquals("TASKS",m.getStringExtra(MainActivity.EXTRA_SCREEN));assertFalse(m.hasExtra(MainActivity.EXTRA_DAY_MS))
         assertEquals("rec1",c.getStringExtra(MainActivity.EXTRA_CALL_ID));assertEquals(day,c.getLongExtra(MainActivity.EXTRA_DAY_MS,0))
-        // The evening report has no button.
+        // No report has a button.
         assertTrue(shadowOf(manager).allNotifications.single { it.extras.getCharSequence(Notification.EXTRA_TITLE)=="어제 통화" }.actions.isNullOrEmpty())
     }
 
@@ -100,19 +99,15 @@ class NotificationActionsTest:ProtectedTextHostTestBase() {
         assertFalse(info.exported)
     }
 
-    /** With the real store: the button finishes the seeded oldest item and the report then names another. */
+    /** With the real store: an old report's button finishes its item. */
     @Test fun realStoreItemIsFinishedFromTheNotification() {
         NotificationActions.resetForTest();TaskActions.resetIo()
         PreviewSeed.ensure(app)
         val store=IeumApplication.store(app)
         val before=store.openTodos();assertTrue(before.size>=2)
-        CallDigestNotifier.post(app,CallDigestSchedule.MORNING,CallDigestText.morning(store,CallUi.today()))
-        val i=press(morning());val id=i.getStringExtra(NotificationActions.EXTRA_ITEM)
-        assertEquals(CallDigestText.ranked(before,CallUi.today()).first().id,id)
-        assertTrue(NotificationActions.handle(app,i))
+        val first=CallDigestText.ranked(before,CallUi.today()).first();val id=first.id
+        assertTrue(NotificationActions.handle(app,press(first)))
         val after=IeumApplication.store(app).openTodos()
         assertFalse(after.any { it.id==id });assertEquals(before.size-1,after.size)
-        assertEquals("체크할 일 ${after.size}개",morning().extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertNotEquals(id,press(morning()).getStringExtra(NotificationActions.EXTRA_ITEM))
     }
 }

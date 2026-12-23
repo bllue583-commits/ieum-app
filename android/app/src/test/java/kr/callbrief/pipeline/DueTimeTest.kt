@@ -255,7 +255,7 @@ class DueTimeTest:ProtectedTextHostTestBase() {
         assertNull("past",DueTime.words("2026-11-03","14:00",day));assertNull("no time, no day",DueTime.words("2026-11-05",null,day));assertNull(DueTime.words("","14:00",day))
         val t=ContactCard.Task("i1","3층 타설 일정 확인",started,"open",null,dueMs=ContactCards.dueMs("2026-11-05"),dueTime="14:00")
         assertEquals("내일 14:00",CallCardView.Content.statusWords(t,started));assertEquals("오늘 요청",CallCardView.Content.statusWords(t.copy(dueTime=null),started))
-        assertEquals("끝났는지 확인",CallCardView.Content.statusWords(t.copy(status="needs_confirmation"),started))
+        assertEquals("v6.7: never asked, no agreed time","오늘 요청",CallCardView.Content.statusWords(t.copy(status="needs_confirmation"),started))
         val card=ContactCard("k",emptyList(),null,null,null,emptyList(),listOf(t),emptyList(),emptyList(),started)
         assertEquals("14:00",ContactCard.parse("k",card.toJson()).openTasks.single().dueTime)
     }

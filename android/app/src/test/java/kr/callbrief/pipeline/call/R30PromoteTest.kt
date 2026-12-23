@@ -158,11 +158,8 @@ class R30PromoteTest:ProtectedTextHostTestBase() {
         assertEquals("할일 12건",CallCardOverlay.chipText(many))
         assertEquals("할일 99+",CallCardOverlay.chipText(base.copy(noticeTasks=List(3) { "x" },noticeMore=200)))
         assertEquals("할 일 1건",CallCardOverlay.chipText(base.copy(noticeTasks=listOf("x"),noticeMore=0)))
-        // No open item, today's call not sorted out: "오늘 통화".
         val none=base.copy(noticeTasks=emptyList(),noticeMore=0)
-        assertEquals("오늘 통화",CallCardOverlay.chipText(none.withRepeat("오늘 09:12 통화(3분), 정리 중이에요")))
-        assertEquals("오늘 통화",CallCardOverlay.chipText(CallCardView.Content.repeatOnly("오늘 09:12 통화(3분), 정리 중이에요")))
-        // Neither: no words (the icon alone).
+        // No open item: no words (the icon alone).
         assertNull(CallCardOverlay.chipText(none))
         assertNull(CallCardOverlay.chipText(CallCardView.Content.unknown(null)))
         for(n in listOf(1,9,10,99,100,5000)) {

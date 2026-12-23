@@ -44,16 +44,7 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                         * DESIGN_V8 6-3): the open check items in the card's order, at most [NOTICE_TASKS] ([noticeTasks], each
                         * with where it stands), how many more there are ([noticeMore]), the last call's line with its day
                         * ([lastCall]: "11/20 통화: …") and the person the notice opens ([personId]). */
-                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null,
-                       /** v4.7 r28-1: "오늘 09:12에 통화했어요(3분). 아직 정리 중이에요" ([RepeatCalls.line]): the card's top line and the
-                        * notice's first, null when today's calls with the number are sorted out (or there were none). */
-                       val repeat:String?=null,
-                       /** v4.7 r28-3: [who] without how long ago the last call was ("3일 전"), used under today's line. */
-                       val whoBare:String?=null) {
-        /** v4.7 r28-1: this card with today's line on top. r28-3: the second line then leaves out "3일 전" (above it says "오늘"). */
-        fun withRepeat(line:String?):Content = if(line==null) this else copy(repeat=line,who=whoBare ?: who)
-        /** v4.7 r28-1: the line is its own row above the first line (a card that is only this line has it as its first line). */
-        val repeatRow:String? get()=repeat?.takeIf { it!=first }
+                       val noticeTasks:List<String> =emptyList(),val noticeMore:Int=0,val lastCall:String?=null,val personId:String?=null) {
         /** There is a summary or a piece of work to keep in view during the call: without one the card goes at OFFHOOK
          * instead of folding into a strip (4.2-2). */
         val hasBody:Boolean get()=rank in RANK_DUE..RANK_ONGOING
@@ -69,21 +60,17 @@ internal class CallCardView(context:Context):LinearLayout(context) {
         /** v4.3 r24-1: the notice's title, "김민수 대표, 탄탄이엔씨" (the screen rules allow no middle dot). */
         fun noticeTitle():String = listOfNotNull(name,company).joinToString(", ")
         /** v4.3 r24-1: the folded notice's one line: the card's first line (the open item that matters most, or the last call).
-         * r24 review 7: a number nothing is known about says what the call log says of it (its title is already [UNKNOWN]).
-         * v4.7 r28-3: today's line takes it only when the first line is not an open item due or to check ([RANK_DUE], [RANK_CHECK]);
-         * otherwise today's line is the first of the open notice's lines only. */
-        fun noticeText():String = if(repeat!=null && !(rank in RANK_DUE..RANK_CHECK && !unknown)) repeat else ownText()
-        private fun ownText():String = if(unknown) who ?: first else first+if(firstUnsure) ", $UNSURE" else ""
+         * r24 review 7: a number nothing is known about says what the call log says of it (its title is already [UNKNOWN]). */
+        fun noticeText():String = if(unknown) who ?: first else first+if(firstUnsure) ", $UNSURE" else ""
         /** v4.3 r24-1: the open notice's lines: the open check items (at most [NOTICE_TASKS], the one that matters most first),
          * then the last call's line with its day. A card without either (a thin card, an unknown number, ongoing work only)
          * keeps the card's own lines ([noticeLines]). */
-        fun noticeBody():List<String> = (listOfNotNull(repeat)+ownBody()).distinct().take(NOTICE_LINES)
-        private fun ownBody():List<String> = when {
-            unknown -> listOf(ownText())
+        fun noticeBody():List<String> = when {
+            unknown -> listOf(noticeText())
             // r24 review 7: no open item, only the last call: the work under way stays.
             noticeTasks.isEmpty() && lastCall!=null -> listOfNotNull(lastCall,issue?.let { "진행 중인 일: $it" })
             else -> (noticeTasks+listOfNotNull(lastCall)).ifEmpty { noticeLines() }
-        }
+        }.distinct()
         /** v4.3 r24-1: under the title of the open notice, "체크할 일 외 2개" when there are more than [NOTICE_TASKS]. */
         fun noticeSummary():String? = if(noticeMore>0) "체크할 일 외 ${noticeMore}개" else null
         /** What the locked screen may show when the user allows it ("잠금 화면에서도 이름과 한 줄 보기", DESIGN_V4 3.1-5): the name
@@ -104,11 +91,10 @@ internal class CallCardView(context:Context):LinearLayout(context) {
              * (cut at a space, as on the card, never with an ellipsis). */
             const val NOTICE_TASKS=3
             const val NOTICE_CHARS=30
-            /** v4.7 r28-1: the open notice's lines at most (big text, about four lines): today's line on top, the last ones go first. */
-            const val NOTICE_LINES=4
             /** v4.3 r24-1: the notice's day of the last call ("11/20"), KST. */
             fun dayWords(ms:Long):String { val d=CallRecordStore.kstDay(ms);return "${d.monthValue}/${d.dayOfMonth}" }
-            /** A due date this close (days) or past makes an item the first line; a summary this recent (days) comes before work under way. */
+            /** A due date from yesterday to this many days ahead makes an item the first line; a summary this recent (days) comes
+             * before work under way. */
             const val DUE_DAYS=7L
             const val SUMMARY_DAYS=14L
             const val DAY_MS=86_400_000L
@@ -148,13 +134,13 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 listOfNotNull(ago(lastMs,now)?.let { "$it 통화" },if(calls30>0) "30일간 ${calls30}번" else null).joinToString(", ").ifEmpty { "정리된 통화가 아직 없어요" }
             /** v3.5 r15-0 (user 11/6: no deadline words, no "지났어요"): where an item stands, from what came after it. A later
              * text, mail or call that left its note on the item says it ("11/5 메일: 끝난 것으로 보여요" -> "메일에서 끝난 것으로
-             * 보여요"); an item the analysis thinks finished asks "끝났는지 확인"; otherwise the day it was asked for ("오늘 요청",
-             * "어제 요청", "3일 전 요청"), or the agreed time when there is one. */
+             * 보여요"); otherwise the day it was asked for ("오늘 요청",
+             * "어제 요청", "3일 전 요청"), or the agreed time when there is one (v6.7: not for an item
+             * that looks finished; the card no longer asks whether it is). */
             fun statusWords(t:ContactCard.Task,now:Long=System.currentTimeMillis()):String {
-                if(t.status=="needs_confirmation") return "끝났는지 확인"
                 noteWords(t.aiNote)?.takeIf { t.checkReason==null }?.let { return it }
                 // v6.3: an agreed time today or later says more than the day it was asked for ("오늘 14:00").
-                return DueTime.words(t.dueMs?.let { CallRecordStore.kstDay(it).toString() },t.dueTime,CallRecordStore.kstDay(now)) ?: requestedWords(t.requestedMs,now)
+                return (if(t.status==CONFIRM) null else DueTime.words(t.dueMs?.let { CallRecordStore.kstDay(it).toString() },t.dueTime,CallRecordStore.kstDay(now))) ?: requestedWords(t.requestedMs,now)
             }
             /** "11/5 메일: 끝난 것으로 보여요" -> "메일에서 끝난 것으로 보여요"; the part after a comma (the changed words) is left out. */
             internal fun noteWords(note:String?):String? {
@@ -172,15 +158,20 @@ internal class CallCardView(context:Context):LinearLayout(context) {
             private val PHONE=Regex("(?<![0-9])(?:\\+?82[- ]?)?0[0-9]{1,2}[- .]?[0-9]{3,4}[- .]?[0-9]{4}(?![0-9])")
             private fun safe(s:String?)=s?.let { PrivacyRules.removePhoneTokens(it).replace(PHONE,"").replace(Regex("\\s+")," ").trim() }?.takeIf { it.isNotEmpty() }
             private fun unsure(t:ContactCard.Task)=t.checkReason!=null || t.tentative
-            /** Where an open item ranks (4.2-3): due within [DUE_DAYS] or past ([RANK_DUE]), "확인 필요" ([RANK_CHECK]), else work under way. */
-            private fun rank(t:ContactCard.Task,now:Long):Int {
-                val due=t.dueMs
-                if(due!=null && ChronoUnit.DAYS.between(CallRecordStore.kstDay(now),CallRecordStore.kstDay(due))<=DUE_DAYS) return RANK_DUE
-                return if(unsure(t)) RANK_CHECK else RANK_ONGOING
+            private const val CONFIRM="needs_confirmation"
+            /** v6.7: the places of an open item, in the order the card names them: due from yesterday to [DUE_DAYS] ahead; a number to
+             * check; no date or a later one; due before yesterday; looks finished. The last two never make the first line ([leads]). */
+            private const val DUE=0;private const val CHECK=1;private const val REST=2;private const val PAST=3;private const val DONE=4
+            private fun place(t:ContactCard.Task,now:Long):Int {
+                if(t.status==CONFIRM) return DONE
+                val days=t.dueMs?.let { ChronoUnit.DAYS.between(CallRecordStore.kstDay(now),CallRecordStore.kstDay(it)) }
+                return when { days!=null && days in -1..DUE_DAYS -> DUE;unsure(t) -> CHECK;days!=null && days< -1 -> PAST;else -> REST }
             }
-            /** The open items in the order the card names them: by rank, then the earlier due date, then the latest request. */
+            private fun leads(t:ContactCard.Task,now:Long)=place(t,now)<=REST
+            private fun rank(t:ContactCard.Task,now:Long):Int=when(place(t,now)) { DUE -> RANK_DUE;CHECK -> RANK_CHECK;else -> RANK_ONGOING }
+            /** The open items in the order the card names them: by [place], those due soon by the earlier date, then the latest request. */
             internal fun ordered(tasks:List<ContactCard.Task>,now:Long):List<ContactCard.Task> =tasks.filter { safe(it.title)!=null }
-                .sortedWith(compareBy<ContactCard.Task>({ rank(it,now) },{ it.dueMs ?: Long.MAX_VALUE }).thenByDescending { it.requestedMs })
+                .sortedWith(compareBy<ContactCard.Task>({ place(it,now) },{ if(place(it,now)==DUE) it.dueMs!! else 0L }).thenByDescending { it.requestedMs })
             /** An item's words: the title and where it stands ([statusWords]: "견적서 보내기, 메일에서 끝난 것으로 보여요",
              * "견적서 보내기, 어제 요청"), within [max]. v3.5 r15-0: never a deadline. */
             private fun taskWords(t:ContactCard.Task,now:Long,max:Int):String {
@@ -189,11 +180,11 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 return cut(title,(max-status.length-2).coerceAtLeast(LINE_CHARS/2))+", "+status
             }
 
-            /** The card of [card] at [now] (KST), 4.2-3. The first line is, in this order: ① an open item due within 7 days or
-             * past, ② an item marked "확인 필요" (the badge goes in front), ③ the first sentence of the last call's summary when that
-             * call is within 14 days, ④ work under way (items without a usable due date, then the ongoing issues), ⑤ the thin
-             * line ("3일 전 통화, 30일간 5번"). Within a rank the earlier due date, then the latest request. Only phone numbers are
-             * taken out; amounts, dates and counts stay. */
+            /** The card of [card] at [now] (KST), 4.2-3. The first line is, in this order: ① an open item due from yesterday to 7 days
+             * ahead, ② an item marked "확인 필요" (the badge goes in front), ③ the first sentence of the last call's summary when that
+             * call is within 14 days, ④ work under way (items without a date or with a later one, then the ongoing issues), ⑤ the thin
+             * line ("3일 전 통화, 30일간 5번"). v6.7: an item due before yesterday or one that looks finished never makes the first line
+             * ([ordered]). Only phone numbers are taken out; amounts, dates and counts stay. */
             fun of(card:ContactCard,now:Long=System.currentTimeMillis()):Content {
                 val thin=card.thin
                 val person=card.people.firstOrNull { safe(it.name)!=null }
@@ -207,9 +198,9 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 val calls30=if(thin!=null) maxOf(thin.calls30,card.calls30d) else card.calls30d
                 if(thin!=null) return Content(name,thinLine(card.lastCallMs,calls30,now),RANK_THIN,null,thin=true)
                 val personId=person?.personId?.takeIf { it.isNotBlank() }
-                // The second line: who, their company (when the name is a person's), how long ago the last call was.
-                val who=listOfNotNull(name,companyName.takeIf { person!=null },ago(card.lastCallMs,now)).joinToString(", ")
-                val whoBare=listOfNotNull(name,companyName.takeIf { person!=null }).joinToString(", ")
+                // The second line: who, their company (when the name is a person's). v6.7: not how long ago the last call was; an
+                // earlier call today may not be on the card yet.
+                val who=listOfNotNull(name,companyName.takeIf { person!=null }).joinToString(", ")
                 val tasks=ordered(card.openTasks,now)
                 val issues=card.issues.mapNotNull { i -> safe(i.title)?.let { t -> listOfNotNull(t,safe(ContactCards.firstSentence(i.status))).joinToString(", ") } }
                 val call=card.recent.firstOrNull { it.kind=="통화" && safe(it.summaryFirst)!=null && now-it.atMs<=SUMMARY_DAYS*DAY_MS }
@@ -219,7 +210,7 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                 when {
                     top!=null -> { first=taskWords(top,now,FIRST_CHARS);rank=rank(top,now);unsure=unsure(top);usedTask=top }
                     call!=null -> { first=cut(safe(call.summaryFirst)!!,FIRST_CHARS);rank=RANK_SUMMARY;unsure=call.unsure }
-                    tasks.isNotEmpty() -> { val t=tasks.first();first=taskWords(t,now,FIRST_CHARS);rank=RANK_ONGOING;unsure=unsure(t);usedTask=t }
+                    tasks.firstOrNull()?.let { leads(it,now) }==true -> { val t=tasks.first();first=taskWords(t,now,FIRST_CHARS);rank=RANK_ONGOING;unsure=unsure(t);usedTask=t }
                     issues.isNotEmpty() -> { first=cut(issues.first(),FIRST_CHARS);rank=RANK_ONGOING;usedIssue=true }
                     else -> { first=thinLine(card.lastCallMs,calls30,now);rank=RANK_THIN }
                 }
@@ -233,22 +224,11 @@ internal class CallCardView(context:Context):LinearLayout(context) {
                     ?.let { r -> "${dayWords(r.atMs)} 통화: "+cut(safe(r.summaryFirst)!!,NOTICE_CHARS)+if(r.unsure) ", $UNSURE" else "" }
                 // The badge takes the room of about four letters.
                 return Content(name,first,rank,who,unsure,next?.let { cut(safe(CallUi.clean(it.title))!!,if(unsure(it)) ROW_CHARS-4 else ROW_CHARS) },next?.let(::unsure)==true,
-                    (rest.size-1).coerceAtLeast(0),issue,companyName.takeIf { person!=null },tasks.firstOrNull()?.let { safe(it.title) },
-                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId,whoBare=whoBare)
+                    (rest.size-1).coerceAtLeast(0),issue,companyName.takeIf { person!=null },tasks.firstOrNull()?.takeIf { leads(it,now) }?.let { safe(it.title) },
+                    noticeTasks=noticeTasks,noticeMore=(tasks.size-NOTICE_TASKS).coerceAtLeast(0),lastCall=lastCall,personId=personId)
             }
             /** A number without a card (only when the user asked for those): what the phone's call log says of it, if anything. */
             fun unknown(logLine:String?)=Content(UNKNOWN,UNKNOWN,RANK_UNKNOWN,safe(logLine) ?: "통화기록에 없는 번호예요",unknown=true)
-            /** v4.7 r28-1: a number without a card (and numbers without one switched off) that was called today and not sorted out
-             * yet: only that line, under the same title as [unknown]; nothing to keep in view during the call. */
-            /** v4.7 r28-3: today's line without its time and length, for a card too tall for the whole line: "오늘 통화, 정리 중이에요",
-             * "오늘 2번 통화, 정리 중이에요", "오늘 통화". */
-            fun shortRepeat(line:String):String = line.replace(Regex("^오늘 [0-9]{2}:[0-9]{2} 통화(\\([^)]*\\))?"),"오늘 통화")
-                .replace(Regex("^오늘 ([0-9]+)번 통화\\(마지막 [0-9]{2}:[0-9]{2}\\)"),"오늘 $1번 통화")
-            /** v4.7 r28-4: the shortest form: "오늘 통화, 정리 중", "오늘 2번 통화, 정리 중", "오늘 통화", "오늘 2번 통화". */
-            fun shortestRepeat(line:String):String = shortRepeat(line).replace(", 정리 중이에요",", 정리 중")
-            /** v4.7 r28-4: the forms the card tries in order (the notice and TalkBack always have the whole line). */
-            fun repeatForms(line:String):List<String> = listOf(line,shortRepeat(line),shortestRepeat(line)).distinct()
-            fun repeatOnly(line:String)=Content(UNKNOWN,line,RANK_UNKNOWN,null,unknown=true,repeat=line)
         }
     }
 
@@ -285,10 +265,8 @@ internal class CallCardView(context:Context):LinearLayout(context) {
     fun showAll(c:Content) { content=c;complete=true;rebuild() }
     fun setCollapsed(on:Boolean) { if(collapsed==on) return;collapsed=on;rebuild() }
 
-    /** v4.7 r28-3, r28-4: today's line on the open card, in the form that fits ([onMeasure]). */
-    private var repeatView:TextView?=null
     private fun rebuild() {
-        removeAllViews();optional.clear();repeatView=null
+        removeAllViews();optional.clear()
         val c=content ?: return
         background=CallUi.sheet(a,CallUi.CARD,CallUi.LINE,20)
         elevation=dp(8).toFloat()
@@ -310,9 +288,6 @@ internal class CallCardView(context:Context):LinearLayout(context) {
             addView(button("닫기","card_close") { onClose() }.apply { (layoutParams as LayoutParams).marginStart=dp(8) })
             layoutParams=LayoutParams(-1,-2).apply { topMargin=dp(4) }
         })
-        // v4.7 r28-1: today's line on top (18, ink), read first by TalkBack; never left out for height (the lower rows go first).
-        // r28-4: on the card the longest form that fits one line ([Content.repeatForms]); left out for height after the lower rows.
-        repeatView=c.repeatRow?.let { r -> line(r).apply { tag="card_repeat";contentDescription=r;setPadding(0,dp(4),0,0) }.also { addView(it) } }
         // 1. The first line (20 bold, two lines): the badge in front when the item needs a check.
         addView(line(c.first,CallUi.HEADING,bold=true).apply { tag="card_first";text=withBadge(c.first,c.firstUnsure);setPadding(0,dp(4),0,dp(2)) })
         // 2. Who, their company, how long ago (18, ink).
@@ -390,27 +365,13 @@ internal class CallCardView(context:Context):LinearLayout(context) {
         val wide=MeasureSpec.getSize(widthSpec)>0
         // Every measure starts with all rows: a wider window (or a shorter line) may have room again.
         optional.forEach { it.visibility=VISIBLE }
-        // v4.7 r28-4: today's line in the longest of its forms that fits one line (whole, short, shortest; the shortest may wrap).
-        val rv=repeatView;val r=content?.repeatRow
-        if(rv!=null && r!=null) {
-            rv.visibility=VISIBLE
-            val forms=Content.repeatForms(r)
-            var chosen=forms.last()
-            for(f in forms) { if(rv.text.toString()!=f) rv.text=f;super.onMeasure(widthSpec,free);if(!wide || rv.lineCount<=1) { chosen=f;break } }
-            if(rv.text.toString()!=chosen) rv.text=chosen
-        }
         super.onMeasure(widthSpec,free)
         if(wide) {
             var i=0
             while(measuredHeight>maxHeightPx && i<optional.size) { optional[i++].visibility=GONE;super.onMeasure(widthSpec,free) }
-            // r28-4: then today's line; the name row and the first line stay to the end.
-            if(measuredHeight>maxHeightPx && rv!=null) { rv.visibility=GONE;super.onMeasure(widthSpec,free) }
         }
         if(measuredHeight>maxHeightPx) setMeasuredDimension(measuredWidth,maxHeightPx)
     }
-    /** v4.7 r28-4: today's line is on the card (not left out for height; a card of the line alone has it as its first line). */
-    val repeatVisible:Boolean get()=content?.let { it.repeat!=null && it.repeatRow==null }==true || repeatView?.visibility==VISIBLE
-
     /** Dragging moves the card; a press without moving opens the strip ([tapOpens]). */
     private inner class Drag(private val v:View,private val tapOpens:Boolean):OnTouchListener {
         private val slop=ViewConfiguration.get(a).scaledTouchSlop
