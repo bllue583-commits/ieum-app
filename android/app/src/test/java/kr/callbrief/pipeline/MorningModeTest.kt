@@ -80,6 +80,7 @@ class MorningModeTest:ProtectedTextHostTestBase() {
         assertEquals(CallDigestText.NOTHING_TITLE,old.title);assertEquals(listOf("옛 견적서",CallDigestText.UPDATE_LINE),old.lines);assertEquals(false,old.loud)
         assertEquals("calls summed up late alone",false,morning(late=2).loud);assertEquals(listOf("늦게 정리된 통화 2건"),morning(late=2).lines)
         assertEquals("looks finished",false,morning(item("d","끝난 듯한 일",status="needs_confirmation",due="2026-11-04",time="14:00")).loud)
+        assertEquals(CallDigestText.ONLY_FINISHED,morning(item("d","끝난 듯한 일",status="needs_confirmation")).text);assertEquals("체크할 일이 없어요",morning().text)
         assertEquals("over already, asked for long ago",false,CallDigestText.morningNew(listOf(item("b","3층 타설",day.minusDays(9),"2026-11-04","14:00")),day,at("15:00")).loud)
     }
     @Test fun weekendsAndHolidaysAreQuiet() {

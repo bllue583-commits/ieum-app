@@ -110,7 +110,7 @@ internal object CallDigestText {
         val first=appts.map { "오늘 ${it.time} ${name(it.title,it.who)}" }+made.map(::words)
         val next=(first.drop(1)+old.map(::words)).take(1)
         val lines=(next+listOfNotNull(UPDATE_LINE.takeIf { update },lateLine(late))).take(NEW_LINES)
-        return Message(first.firstOrNull() ?: NOTHING_TITLE,lines.firstOrNull() ?: if(first.isEmpty()) "체크할 일이 없어요" else "챙길 일은 이 하나예요",lines,loud=first.isNotEmpty() && MorningMode.workday(day))
+        return Message(first.firstOrNull() ?: NOTHING_TITLE,lines.firstOrNull() ?: if(first.isNotEmpty()) "챙길 일은 이 하나예요" else if(items.isEmpty()) "체크할 일이 없어요" else ONLY_FINISHED,lines,loud=first.isNotEmpty() && MorningMode.workday(day))
     }
     const val NEW_LINES=2
 
