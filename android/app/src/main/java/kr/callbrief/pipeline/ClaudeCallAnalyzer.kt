@@ -172,7 +172,7 @@ internal class ClaudeCallAnalyzer {
                 "quote" to str("자막이나 texts 원문 그대로, 8글자 이상"),"company" to nullable("string"),
                 "owner" to enum("me","them","unknown").put("description","일을 하는 쪽: 사용자 me, 상대 them, 애매하면 unknown"),
                 "certainty" to enum("sure","tentative").put("description","하기로 정해졌으면 sure, 알아보겠다 정도면 tentative"),
-                "nature" to enum("now","later").put("description","통화 뒤 그날 안에 저절로 끝나는 일이면 now, 그 밖이나 애매하면 later")),
+                "nature" to enum("now","later").put("description","통화 뒤 그날 안에 전달, 이동, 전화로 끝나는 일이면 now, 그 밖이나 애매하면 later")),
                 "체크할 일, 한 기록에 최대 5개"),
             "corrected" to array(obj("heard" to str("자막에 들린 표기"),"written" to str("[이름 목록]의 표기로 고쳐 쓴 것")),
                 "자막 오인을 고친 이름, 호칭, 업체명(숫자, 날짜, 규격은 고치지 않음), 없으면 빈 배열"))
@@ -397,7 +397,7 @@ internal class ClaudeCallAnalyzer {
                         ?.takeIf { timeOf(it,t.quote,found==PROOF_EXACT) }
                         ?.takeUnless { DueTime.past(it,v.due ?: if(t.op=="update") r.openTasks.firstOrNull { o -> o.id==t.taskId }?.due else null,callAt) }
                     // A new date that cannot be (before the call) moved the item all the same: its old time is as wrong as its old date.
-                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),now=NowJobs.sure(t.copy(due=due),t.dueTime!=null || t.timeNone,callDay),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
+                    t.copy(taskId=if(t.op=="create") null else t.taskId,company=seen(t.company),due=v.due,dueTime=time,timeDropped=given!=null && time==null,timeNone=t.op=="update" && given==null && (t.timeNone || (t.due!=null && v.due==null)),now=NowJobs.sure(t.copy(due=due,tentative=t.tentative || v.reasons.isNotEmpty()),t.dueTime!=null || t.timeNone,callDay),owner=owner(t.owner),quoteFuzzy=found!=PROOF_EXACT,
                         tentative=t.tentative || v.reasons.isNotEmpty(),guard=v.reasons)
                 } }.take(MAX_TASKS))
     }

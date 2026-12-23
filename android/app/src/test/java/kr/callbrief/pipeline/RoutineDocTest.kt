@@ -96,7 +96,7 @@ class RoutineDocTest {
         assertEquals(listOf("heard","written"),corrected.getJSONObject("items").getJSONObject("properties").keys().asSequence().toList())
         assertTrue(corrected.getString("description").contains("숫자, 날짜, 규격은 고치지 않음"))
         // v6.5 (v13): jobs that end the same day are marked, never left out by the routine.
-        listOf("바로 보내 드릴게요","dueTime이 있는 일, op가 update나 done_suggested인 것은 무조건 \"later\"","nature가 \"now\"여도 그 일을 빼지 말고").forEach { assertTrue(it,rules.contains(it)) }
+        listOf("바로 보내 드릴게요","dueTime이 있는 일, op가 update나 done_suggested인 것은 무조건 \"later\"","nature가 \"now\"여도 그 일을 빼지 말고","이 때문에 일을 더하거나 빼거나 다른 칸을 바꾸지 마세요").forEach { assertTrue(it,rules.contains(it)) }
         // The routine never logs a transcript.
         assertTrue(text.contains("\"loggedTranscript\":false"));assertTrue(text.contains("`loggedTranscript`: 자막이나 문자 원문을 출력하거나 로그에 남기지 않았으므로 항상 `false`"))
         // v8 (DESIGN_V4 4.3-1, 4.3-2, 4.3-7): the failure path, 20 items a run, its own self-report with repoOk and pushed, the
@@ -261,7 +261,7 @@ class RoutineDocTest {
          * v16: v6.3, the agreed time of today's items). */
         const val TIDY_VERSION=16
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
-        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "60db3b4036f7 2981b3650a0b")
+        val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00")
         /** True once ClaudeCallAnalyzer (r13-1's file) carries the doc's version (the orchestrator's integration step). */
         val codeAtDocVersion get()=ClaudeCallAnalyzer.PROMPT_VERSION>=DOC_VERSION
         /** Both routines find the inbox repository the same way. */

@@ -51,6 +51,8 @@ class NowJobsTest:ProtectedTextHostTestBase() {
         assertFalse("later",NowJobs.sure(t(n=false),false,day));assertFalse("a time was given",NowJobs.sure(t(),true,day))
         assertFalse("tomorrow",NowJobs.sure(t(due="2026-11-05"),false,day));assertFalse("an update",NowJobs.sure(t(op="update"),false,day))
         listOf("견적서 보내기","철근 3톤 확인","안전 점검 서류","도면 회신 확인").forEach { assertFalse(it,NowJobs.sure(t(it),false,day)) }
+        listOf("세 톤 지금 보낼게요","세 장 지금 보낼게요","두 시에 갈게요","내일 바로 갈게요","월요일에 갈게요","누수 보러 지금 갈게요","레미콘 지금 보내요","공문 바로 보낼게요","바로 이체할게요").forEach { assertFalse(it,NowJobs.sure(t(q=it),false,day)) }
+        assertFalse("only looked into",NowJobs.sure(t().copy(tentative=true),false,day));assertFalse("the day is not known",NowJobs.sure(t(),false,null))
         assertFalse("the quote counts too",NowJobs.sure(t(q="지금 바로 입금해 드릴게요"),false,day))
         listOf("ON","",null,true).forEach { v -> assertEquals(NowJobs.COUNT,NowJobs.mode(JSONObject().put(NowJobs.SWITCH,v ?: JSONObject.NULL))) }
     }

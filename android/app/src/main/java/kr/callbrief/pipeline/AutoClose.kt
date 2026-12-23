@@ -23,8 +23,9 @@ internal object AutoClose {
     const val ON="on"
     /** How it is counted. 2 (design v5.9 11절): closings fall on the next 05:00, [DONE], [TALK2] beside [TALK1], items merged after
      * the closing, the titles of today, items of the tidy apart. 3 (design v6.0 10절): a call is also about the companies its
-     * tasks name ([Event.about]), and an item without counterpart and company is held. A count of another version is not kept or sent. */
-    const val VERSION=3
+     * tasks name ([Event.about]), and an item without counterpart and company is held. 4 (v6.5): an item is held by the words it had
+     * at the closing, not by those a later call brought; one the user finished after a call had changed it again counts. A count of another version is not kept or sent. */
+    const val VERSION=4
     const val DAY=86_400_000L
     const val WINDOW=14*DAY
     /** Only closings this recent count: the full analyses are kept as long ([CallRecordStore.ANALYSIS_KEEP_DAYS]). */
@@ -140,8 +141,8 @@ internal object AutoClose {
     /** One thing heard after an item was made. [kind]: how it mentions the item, [DONE] and [NONE]: no [mention], only a chance to. */
     class Heard(val event:Event,val kind:Int)
     /** What the phone knew of an item from [knownMs] on: the call time of the last mention, the due date in force ("" none, null
-     * not known: cut) with the end of its day, and the call time of the last "done" a call said. */
-    class Step(val knownMs:Long,val lastMs:Long,val due:String?,val dueEnd:Long?,val doneMs:Long?)
+     * not known: cut) with the end of its day, and the call time of the last "done" a call said. [held]: by the words it had then. */
+    class Step(val knownMs:Long,val lastMs:Long,val due:String?,val dueEnd:Long?,val doneMs:Long?,val held:Boolean=false)
     /** An item's life as the analyses tell it. [held]: no rule closes it, for a [guarded] word or because neither counterpart nor
      * company is known: no later call could be told to be about it. [steps]: in the order things became known, the making first. [tidy]: made by the morning tidy, not by a call. */
     class Track(val item:Item,val birth:Event,val heard:List<Heard>,val steps:List<Step>,val held:Boolean,val tidy:Boolean)
@@ -169,20 +170,25 @@ internal object AutoClose {
             var due:String?=first.due.ifEmpty { if(birth.cut) null else "" }
             var last=birth.callMs;var done:Long?=if(saysDone(birth)) birth.callMs else null
             var end=due?.let(::dayAfter)
-            val steps=ArrayList<Step>();steps+=Step(birth.knownMs,last,due,end,done)
-            val heard=(keys.flatMap { byKey[it].orEmpty() }+byItem[item.id].orEmpty()).filter { it>at }.distinct().sorted().map { index ->
+            val later=(keys.flatMap { byKey[it].orEmpty() }+byItem[item.id].orEmpty()).filter { it>at }.distinct().sorted()
+            // The title and the quote in the store are the last change's: they hold from there on, from the making when there was none.
+            val changed=later.lastOrNull { i -> events[i].ops.any { it.itemId==item.id && it.op=="update" && it.applied } }
+            val said=linkedSetOf(first.title)
+            fun held(index:Int)=keys.isEmpty() || guarded(said.joinToString("\n")+if(changed==null || index>=changed) "\n"+item.title+"\n"+item.quote else "")
+            val steps=ArrayList<Step>();steps+=Step(birth.knownMs,last,due,end,done,held(at))
+            val heard=later.map { index ->
                 val e=events[index];val mine=e.ops.filter { it.itemId==item.id }
                 val kind=judge.kind(e,item.id,keys,known)
                 mine.filter { it.op=="update" && it.applied }.forEach { u ->
-                    if(u.title.isNotBlank()) known+=u.title
+                    if(u.title.isNotBlank()) { known+=u.title;said+=u.title }
                     if(u.due.isNotEmpty()) due=u.due else if(e.cut) due=null
                     end=due?.let(::dayAfter) }
                 if(saysDone(e)) done=maxOf(done ?: 0L,e.callMs)
                 if(mention(kind)) last=maxOf(last,e.callMs)
-                steps+=Step(e.knownMs,last,due,end,done)
+                steps+=Step(e.knownMs,last,due,end,done,held(index))
                 Heard(e,kind)
             }
-            Track(item,birth,heard,steps,guarded(item.title+"\n"+item.quote+"\n"+known.joinToString("\n")) || keys.isEmpty(),item.id !in born)
+            Track(item,birth,heard,steps,steps.last().held,item.id !in born)
         }
     }
 
@@ -208,31 +214,39 @@ internal object AutoClose {
     /** The counts, without day and ms: each rule's first closing of every item over the past, and what came after it. Pure. */
     fun replay(all:List<Event>,items:List<Item>,names:Collection<String>,now:Long,check:()->Unit={}):JSONObject {
         val tracks=tracks(all,items,names,now,check)
-        fun tally(said:Boolean,close:(Track)->Close?):JSONObject { val c=Count()
+        /** [skip]: for the items marked "now": two of its words said again count before a "done", which is what a now job comes to
+         * anyway, and an item the tidy joined with another is no sign that it came up again. */
+        fun tally(said:Boolean,skip:Boolean=false,close:(Track)->Close?):JSONObject { val c=Count()
             for(t in tracks) {
                 val x=close(t) ?: continue
                 if(x.at<now-SPAN) continue
                 val end=x.at+WINDOW;val gone=t.item.doneMs
-                if(t.item.status=="done" && (gone==null || gone<end)) continue
-                if(t.item.status=="merged" && (gone==null || gone<=x.at)) continue
-                if(t.held) { c.held++;continue }
+                val done=t.item.status=="done" && (gone==null || gone<end);val merged=t.item.status=="merged"
+                if(merged && (gone==null || gone<=x.at)) continue
+                val after=t.heard.filter { it.event.knownMs>x.at && it.event.callMs>x.anchor && it.event.callMs<=end && (!done || gone!=null && it.event.knownMs<=gone) }
+                // Finished by the user within the window: no telling, unless a call had changed it again before that.
+                if(done && after.none { it.kind==UPD }) continue
+                if((t.steps.lastOrNull { it.knownMs<=x.at } ?: t.steps.first()).held) { c.held++;continue }
                 if(t.tidy) { c.tidyMade++;continue }
                 if(end>now) { c.young++;continue }
-                val after=t.heard.filter { it.event.knownMs>x.at && it.event.callMs>x.anchor && it.event.callMs<=end }
                 // Joined with another item after the closing: the job came up again under that one.
-                val joined=t.item.status=="merged" && gone!!<=end
+                val joined=merged && gone!!<=end
+                if(joined && skip && after.isEmpty()) continue
                 if(after.isEmpty() && !joined) { c.quiet++;continue }
                 c.seen++;c.companies+=t.item.company?.let(::companyKey) ?: t.birth.keys.firstOrNull { it.startsWith("c:") } ?: t.birth.keys.minOrNull().orEmpty()
                 // "Done" said once more after R1 is no news.
-                val kind=minOf(after.minOfOrNull { if(said && it.kind==DONE) NONE else it.kind } ?: NONE,if(joined) NEAR else NONE)
+                val kinds=after.map { if(said && it.kind==DONE) NONE else it.kind }+if(joined && !skip) listOf(NEAR) else emptyList()
+                val kind=(kinds.minOrNull() ?: NONE).let { if(skip && it==DONE && TALK2 in kinds) TALK2 else it }
                 if(kind!=NONE) c.back[kind]++
             }
             return c.json() }
         fun count(said:Boolean,anchor:(Step)->Long={ it.lastMs },rule:(Step)->Long?)=tally(said) { firstClose(it,now,anchor,rule) }
         // v6.5: an item marked "now" as if it had not been made, looked at from the next day on: what the same day brings is the job itself.
         val fresh=all.filter { it.callMs>=now-SPAN }.flatMap { it.ops }.filter { it.now }
-        val skip=tally(false) { t -> if(t.birth.ops.none { it.now && it.itemId==t.item.id }) null
-            else dayAfter(CallRecordStore.kstDay(t.birth.callMs).toString())?.takeIf { it<=now }?.let { Close(it,it-1) } }
+        // A call analysed late made its item late: from the day after that on; its own day's calls are the job itself either way.
+        fun nextDay(ms:Long)=dayAfter(CallRecordStore.kstDay(ms).toString())
+        val skip=tally(false,true) { t -> if(t.birth.ops.none { it.now && it.itemId==t.item.id }) null
+            else nextDay(t.birth.knownMs)?.takeIf { it<=now }?.let { Close(it,(nextDay(t.birth.callMs) ?: it)-1) } }
             .put("made",fresh.count { it.applied }).put("left",fresh.count { !it.applied })
         val open=items.filter { it.status !in CLOSED };val today=java.time.Instant.ofEpochMilli(now).atZone(CallRecordStore.KST).toLocalDate().toString()
         val live=tracks.filter { it.item.status !in CLOSED }
