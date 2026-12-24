@@ -42,6 +42,13 @@ now_ms() { date +%s%3N; }
 shot() { adb exec-out screencap -p > "$shots/card_$1.png" 2>/dev/null || say "screenshot $1 failed"; }
 # The card's overlay window: its title, or this app's window drawn with the "draw over other apps" app op.
 window_up() { adb shell dumpsys window windows 2>/dev/null | grep -qE "이음 통화 카드|package=$pkg.*appop=SYSTEM_ALERT_WINDOW"; }
+# What the window manager says of the card's window: is it really on the screen? A window the lock screen hides stays added (window_up
+# is true) and the app is not told of it, so only this tells a hidden card from a shown one.
+card_seen_line() { adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | awk '
+  /^  Window #/ { on=(index($0,"이음 통화 카드")>0) }
+  on { while(match($0,/(isOnScreen|isVisible|mHasSurface|mPolicyVisibility|mForceHideNonSystemOverlayWindow)=[a-z]+/)) { printf "%s ",substr($0,RSTART,RLENGTH); $0=substr($0,RSTART+RLENGTH) } }'; }
+card_seen() { card_seen_line | grep -q "isVisible=true"; }
+keyguard_line() { adb shell dumpsys window policy 2>/dev/null | tr -d '\r' | grep -oE "(showing|occluded|secure|mKeyguardOccluded|mIsShowing)=[a-z]+" | tr '\n' ' '; }
 service_up() { adb shell dumpsys activity services "$pkg" 2>/dev/null | grep -q "CallCardService"; }
 # The card's heads-up notice (tag callcard, id 3011) or the service's own notice (id 741).
 notice_up() { adb shell dumpsys notification 2>/dev/null | grep -E "pkg=$pkg" | grep -qE "id=3011|id=741"; }
@@ -82,6 +89,12 @@ hang_up() { gsm cancel "$1"; adb shell input keyevent KEYCODE_ENDCALL >/dev/null
 b() { if "$@"; then echo true; else echo false; fi; }
 # r14-4 (DESIGN_V4 4.4-1): keeps the logcat of one case in the log, then clears it for the next case. r14-1's first run once had
 # no window at the first ring and no log to see why.
+# How busy the emulator is and when the app heard of the call: a card that comes late or not at all is told apart here from one
+# the app never put up (the log file is an artifact, these lines are in the job's own log). No number, no name.
+why_late() {
+  say "$1: load $(adb shell cat /proc/loadavg 2>/dev/null | tr -d '\r'), up $(adb shell cat /proc/uptime 2>/dev/null | cut -d. -f1) s, busiest: $(adb shell top -b -n 1 -m 4 -q -o %CPU,ARGS 2>/dev/null | tr -d '\r' | cut -c1-60 | tr '\n' ';')"
+  adb logcat -d -v time 2>/dev/null | tr -d '\r' | grep -E "Start proc.*$pkg|CallCardService|CallCardOverlay|new_outgoing_call|PHONE_STATE.*(delay|timeout)|ANR in" | cut -c1-160 | head -12 | while read -r l; do say "$1:   $l"; done
+}
 keep_log() {
   { echo "---- logcat: $1 ----"
     adb logcat -d -v threadtime -s CallCardService:V CallCardOverlay:V ContactCards:V CallSession:V CardStats:V \
@@ -96,17 +109,33 @@ unlock() { adb shell locksettings set-disabled true >/dev/null 2>&1 || true; adb
 
 checks="ringingWindow stripAfter3s goneAfterIdle serviceGone outgoing unknownOff personalNothing outgoingNoRole callWaiting coldWindow lockedSetup lockedNotice"
 for c in $checks; do eval "$c=false"; done
-ms_ringing=null; ms_noRole=null; ms_cold=null; locked_window=null
+ms_ringing=null; ms_noRole=null; ms_cold=null; locked_window=null; locked_seen=null
 write_result() {
   { printf '{'
     for c in $checks; do printf '"%s":%s,' "$c" "${!c}"; done
-    printf '"info":{"ringToWindowMs":%s,"noRoleDialToWindowMs":%s,"coldRingToWindowMs":%s,"lockedWindow":%s}}\n' \
-      "$ms_ringing" "$ms_noRole" "$ms_cold" "$locked_window"
+    printf '"info":{"ringToWindowMs":%s,"noRoleDialToWindowMs":%s,"coldRingToWindowMs":%s,"lockedWindow":%s,"lockedSeen":%s}}\n' \
+      "$ms_ringing" "$ms_noRole" "$ms_cold" "$locked_window" "$locked_seen"
   } > "$ev/call-card.json"
   cat "$ev/call-card.json"
 }
 finish() { keep_log "end"; write_result; }
 trap finish EXIT
+
+# The emulator is booted for this script, and a system still finishing its boot delivers a call's broadcast seconds late or after the
+# call (device-test 344 and 346: the first ring reached the app after 6 s, or not within 10 s, at a load of about 10; which case was
+# late changed from run to run). So the calls begin once the processors were mostly idle twice in a row, or after three minutes.
+cpu_idle() { # percent idle over two seconds
+  adb shell 'head -1 /proc/stat; sleep 2; head -1 /proc/stat' 2>/dev/null | tr -d '\r' | awk '
+    { t=0; for(i=2;i<=9;i++) t+=$i; if(NR==1) { t0=t; i0=$5 } else if(t>t0) printf "%d",100*($5-i0)/(t-t0) }'; }
+settle() {
+  local start calm=0 idle=0; start=$(now_ms)
+  while [ $(( $(now_ms)-start )) -lt 180000 ]; do
+    idle=$(cpu_idle); if [ "${idle:-0}" -ge 70 ]; then calm=$((calm+1)); else calm=0; fi
+    [ "$calm" -ge 2 ] && break
+    sleep 1
+  done
+  say "settled=$([ "$calm" -ge 2 ] && echo true || echo false) after $(( ($(now_ms)-start)/1000 )) s, idle ${idle:-?}%"
+}
 
 # ---- 준비 -------------------------------------------------------------------------------------------------------
 adb wait-for-device
@@ -122,6 +151,8 @@ adb shell svc power stayon true; unlock
 instrument seed || { say "seed failed"; exit 1; }
 # The app's process once up, as on a phone in use, then the home screen.
 adb shell am start -W -n "$pkg/.pipeline.MainActivity" >> "$log" 2>&1; sleep 3; adb shell input keyevent KEYCODE_HOME; sleep 1
+settle
+say "setup: load $(adb shell cat /proc/loadavg 2>/dev/null | tr -d '\r'), up $(adb shell cat /proc/uptime 2>/dev/null | cut -d. -f1) s"
 keep_log "setup"
 
 # ---- 수신: 벨 → 카드, 받음 → 3초 뒤 띠, 끊음 → 창과 서비스 없음 -----------------------------------------------
@@ -129,9 +160,10 @@ begin incoming
 start=$(now_ms); gsm call "$known"
 if wait_for 10 window_up; then
   took=$(( $(now_ms)-start )); ms_ringing=$took; say "ringing: card window after ${took} ms (limit ${limit_ms})"
-  [ "$took" -le "$limit_ms" ] && ringingWindow=true
-else say "ringing: no card window (pid=$(app_pid), service=$(b service_up), notice=$(b notice_up))"; fi
+  if [ "$took" -le "$limit_ms" ]; then ringingWindow=true; else why_late ringing; fi
+else say "ringing: no card window (pid=$(app_pid), service=$(b service_up), notice=$(b notice_up))"; why_late ringing; fi
 sleep 0.5; shot ringing
+say "ringing: card really visible=$(b card_seen) [$(card_seen_line)]"
 gsm accept "$known"
 sleep 1.5
 early=$(b logged CallCardOverlay "card collapsed")
@@ -286,6 +318,9 @@ if [ "$lockedSetup" = true ]; then
   gsm call "$known"
   l_notice=false; wait_for 10 notice_words && l_notice=true
   locked_window=$(b window_up)
+  # The call screen comes up over the lock screen a moment after the ring; the card is judged once it is there.
+  sleep 3; locked_seen=$(b card_seen)
+  say "locked: card really visible=$locked_seen [$(card_seen_line)] keyguard [$(keyguard_line)]"
   say "locked: $(call_state), pid=$(app_pid), any notice=$(b notice_up), service=$(b service_up)"; notice_lines
   sleep 0.5; shot locked
   say "locked: notice with words=$l_notice, window=$locked_window"

@@ -435,6 +435,39 @@ class CallCardOverlayTest:ProtectedTextHostTestBase() {
         assertTrue(notices.single().extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString().replace('\u00A0',' ').startsWith("철근 대금 50만원 입금 확인, 오늘 요청, 확인 필요"))
     }
 
+    /** v7.0.2: the card may show over the lock screen's call, with the locked screen's words only; unlocked it is the whole card
+     * and no longer shows over a lock (a phone locked again during the call hides it). */
+    @Suppress("DEPRECATION")
+    private fun overLock(v:View)=(v.layoutParams as WindowManager.LayoutParams).flags and WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED!=0
+    private fun words(v:View)=views(v).filterIsInstance<TextView>().joinToString("|") { it.text }
+    @Test fun lockedTheCardShowsOverTheCallWithTheLockScreensWordsOnly() {
+        val money=card().copy(openTasks=listOf(ContactCard.Task("wf_1","철근 대금 50만원 입금 확인",now,"open",null,tentative=true)))
+        ContactCards.write(app,mapOf(key to money),replaceAll=true)
+        CallCardOverlay.locked={ true }
+        ring();settle(50)
+        val v=windows.single();assertTrue(overLock(v));assertTrue(v.complete)
+        assertEquals("철근 대금 입금 확인",text(v,"card_first").trim());assertEquals("김민수 대표, 탄탄이엔씨",text(v,"card_who"))
+        listOf("50","만원","견적서","슬래브","골조","2222").forEach { assertFalse(it,words(v).contains(it)) }
+        assertEquals("the notice stays beside it",1,notices.size)
+        CallCardOverlay.locked={ false };app.sendBroadcast(Intent(Intent.ACTION_USER_PRESENT));settle(50)
+        assertFalse(overLock(windows.single()));assertTrue(words(windows.single()).contains("50만원"))
+        idle()
+    }
+    @Test fun theCardStaysBehindTheLockWhenThatIsTurnedOffAndWhenPutUpUnlocked() {
+        ring();settle(50);assertFalse(overLock(windows.single()));idle()
+        SecureSettings(app).update { it.put(CallCardOverlay.KEY_LOCK_DETAIL,false) }
+        CallCardOverlay.locked={ true }
+        ring();settle(50);assertFalse(overLock(windows.single()));idle()
+    }
+    @Test fun withoutAnItemTheLockedCardIsTheNameOnce() {
+        ContactCards.write(app,mapOf(key to card().copy(openTasks=emptyList())),replaceAll=true)
+        CallCardOverlay.locked={ true }
+        ring();settle(50)
+        val v=windows.single();assertEquals("김민수 대표, 탄탄이엔씨",text(v,"card_first"));assertNull(tagged(v,"card_who"))
+        assertEquals("김민수 대표, 탄탄이엔씨",v.content!!.strip())
+        idle()
+    }
+
     /** v3.3 (DESIGN_V4 3.1-5): a number only the call log knows shows a thin card, not "noCard". */
     @Test fun aThinCardShowsWhenTheLogKnowsTheNumber() {
         ContactCards.write(app,mapOf(key to ContactCard(key,emptyList(),null,now-3*day,"in",emptyList(),emptyList(),emptyList(),emptyList(),now,ContactCard.Thin("현장",2))),replaceAll=true)
