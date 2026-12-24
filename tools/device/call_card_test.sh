@@ -121,6 +121,22 @@ write_result() {
 finish() { keep_log "end"; write_result; }
 trap finish EXIT
 
+# The emulator is booted for this script, and a system still finishing its boot delivers a call's broadcast seconds late or after the
+# call (device-test 344 and 346: the first ring reached the app after 6 s, or not within 10 s, at a load of about 10; which case was
+# late changed from run to run). So the calls begin once the processors were mostly idle twice in a row, or after three minutes.
+cpu_idle() { # percent idle over two seconds
+  adb shell 'head -1 /proc/stat; sleep 2; head -1 /proc/stat' 2>/dev/null | tr -d '\r' | awk '
+    { t=0; for(i=2;i<=9;i++) t+=$i; if(NR==1) { t0=t; i0=$5 } else if(t>t0) printf "%d",100*($5-i0)/(t-t0) }'; }
+settle() {
+  local start calm=0 idle=0; start=$(now_ms)
+  while [ $(( $(now_ms)-start )) -lt 180000 ]; do
+    idle=$(cpu_idle); if [ "${idle:-0}" -ge 70 ]; then calm=$((calm+1)); else calm=0; fi
+    [ "$calm" -ge 2 ] && break
+    sleep 1
+  done
+  say "settled=$([ "$calm" -ge 2 ] && echo true || echo false) after $(( ($(now_ms)-start)/1000 )) s, idle ${idle:-?}%"
+}
+
 # ---- 준비 -------------------------------------------------------------------------------------------------------
 adb wait-for-device
 # A fresh app (the pipeline device test may have run before): no data but the preview day.
@@ -135,6 +151,7 @@ adb shell svc power stayon true; unlock
 instrument seed || { say "seed failed"; exit 1; }
 # The app's process once up, as on a phone in use, then the home screen.
 adb shell am start -W -n "$pkg/.pipeline.MainActivity" >> "$log" 2>&1; sleep 3; adb shell input keyevent KEYCODE_HOME; sleep 1
+settle
 say "setup: load $(adb shell cat /proc/loadavg 2>/dev/null | tr -d '\r'), up $(adb shell cat /proc/uptime 2>/dev/null | cut -d. -f1) s"
 keep_log "setup"
 
