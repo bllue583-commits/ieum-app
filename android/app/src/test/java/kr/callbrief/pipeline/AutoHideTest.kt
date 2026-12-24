@@ -113,9 +113,11 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         on();val id=quietItem();now+=day
         call("가나건재","창호 도면은 다 보냈다고 함",task("done_suggested","창호 도면 송부",id));assertTrue(shown().isEmpty())
         now+=day;night();assertEquals("by the call's word now",mapOf(id to "r1"),AutoHide.ids(context))
-        now+=day;call("가나건재","창호 치수를 다시 재기로 함");assertEquals(listOf(id),shown())
+        now+=day;call("가나건재","창호 치수를 다시 재기로 함");assertTrue(hidden().isEmpty())
+        // v7.0.3: one word of it does not say it is not done: with the ones that look finished, not in front.
+        assertTrue(shown().isEmpty());assertEquals(listOf(id),store { it.foldedItems() }.map { it.id })
         assertEquals(1,AutoHide.heartbeat(settings.snapshot()).getJSONObject("back").getInt("talk1"))
-        now+=day;night();assertEquals("and it stays",listOf(id),shown())
+        now+=day;night();assertTrue("and it stays",hidden().isEmpty())
     }
     /** v6.1: a member of staff speaks of the job, no company named: only the title tells it. The next nights leave it shown. */
     @Test fun whatAnotherCallerBroughtBackStaysAfterTheNight() {
@@ -176,22 +178,24 @@ class AutoHideTest:ProtectedTextHostTestBase() {
      * said: the lists, the tidy's state, the phone's report, the request, the call card and what a result changes are as before. */
     @Test fun switchedOffEverythingIsAsBefore() {
         val id=call("가나건재","인사",task("create","창호 도면 송부",due="2026-11-02")).single().itemId
-        val b=call("가나건재","인사",task("create","벽지 고르기")).single().itemId;sql { p -> p.execute("UPDATE workflow_items SET status='needs_confirmation' WHERE id=?",b) }
+        val b=call("가나건재","인사",task("create","벽지 고르기")).single().itemId
         now+=80*day;val both=setOf(id,b)
         for(mode in listOf("","count","off")) {
+            // v7.0.3: b looks finished: folded by the store itself, whatever the switch says, and open once it is asked for again.
+            sql { p -> p.execute("UPDATE workflow_items SET status='needs_confirmation' WHERE id=?",b) }
             val before=StatusLights.dbFile(context).readBytes()
             switch(if(mode.isEmpty()) "{}" else """{"tasks":{"autoClose":"$mode","rules":["r1","r1b","r2","r3","guard60","now"],"quietDays":14,"pastDays":7}}""")
-            now+=day;night();assertEquals(mode,both,shown().toSet())
+            now+=day;night();assertEquals(mode,setOf(id),shown().toSet());assertEquals(mode,listOf(b),store { it.foldedItems() }.map { it.id })
             val s=settings.snapshot();assertFalse(s.has(AutoHide.KEY));assertFalse(s.has(AutoHide.STATS));assertFalse(AutoHide.demotes(context))
             store { val t=it.tidyState(true,now);assertFalse(t.has("quiet"));assertFalse(t.has("demotePast"));assertEquals(2,t.getJSONArray("tasks").length()) }
             assertEquals("important",kr.callbrief.pipeline.report.ReportFetch.phoneReport(context,CallRecordStore.kstDay(now)).getJSONArray("today").getJSONObject(0).getString("tag"))
             assertArrayEquals(before,StatusLights.dbFile(context).readBytes())
-            // A call of the same company that names one of them again: sent with both, a duplicate as ever, and the card keeps both.
+            // A call of the same company that names one of them again: a duplicate as ever, and the card has both.
             val n=++calls;val t=CallTranscript("rec$n",1,"%064x".format(n),now,60_000,"010-5555-6666","자막 $n",emptyList(),"m","b".repeat(64),true);val r=CallRecordStore.recordId(t)
-            store { db -> db.insert(t);assertEquals(mode,2,db.request(db.record(r)!!).openTasks.size)
+            store { db -> db.insert(t);assertEquals(mode,1,db.request(db.record(r)!!).openTasks.size)
                 val a=db.applyAnalysis(r,ClaudeCallAnalysis.parse(JSONObject().put("summary","인사").put("keyPoints",JSONArray()).put("counterpartCompany","가나건재").put("tasks",JSONArray().put(task("create","벽지 고르기"))))).single()
                 assertTrue(a.duplicate);assertFalse(a.applied)
-                assertEquals("still to be checked","needs_confirmation",db.openItems().single { it.id==b }.status)
+                assertEquals("asked for again: open","open",db.openItems().single { it.id==b }.status)
                 ContactCards.flushPending(db);assertEquals(mode,both,ContactCards.get(context,"010-5555-6666")!!.openTasks.map { it.id }.toSet()) }
             assertFalse(settings.snapshot().has(AutoHide.STATS))
         }
@@ -234,7 +238,7 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     /** Asked for again, "끝났는지 확인" is over: the rule for those does not hide it again three days on. A call from before does not. */
     @Test fun askedForAgainItIsOpenAgain() {
         on();val id=quietItem()
-        fun status()=store { it.openItems() }.singleOrNull()?.status
+        fun status()=store { it.openItems()+it.foldedItems() }.singleOrNull()?.status
         sql { p -> p.execute("UPDATE workflow_items SET status='needs_confirmation' WHERE id=?",id) }
         val late=now;now=start-day;call("가나건재","인사",task("create","창호 도면 송부"));now=late;assertEquals("needs_confirmation",status())
         now+=20*day;night();assertTrue(shown().isEmpty())

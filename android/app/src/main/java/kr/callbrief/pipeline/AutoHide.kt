@@ -178,6 +178,8 @@ internal object AutoHide {
             .put("back",ways { k -> NAMES.sumOf { num(it,k) } })
             .put("hide",JSONObject().apply { NAMES.filter { by(n,it)!=null }.forEach { r -> put(r,ways { num(r,it) }.apply { for(k in listOf("hid","seen","stage","sinceMs")) put(k,num(r,k)) }) } })
             .put("dupAfterHide",(n?.opt("dup") as? Number)?.toLong() ?: 0L)
+            // v7.0.3: not this set's: the items that look finished ([CallRecordStore.FOLD_KEY]), four numbers so far.
+            .put("fold",stored(s.opt(CallRecordStore.FOLD_KEY)).let { f -> JSONObject().apply { CallRecordStore.FOLD_NAMES.forEach { put(it,(f?.opt(it) as? Number)?.toLong() ?: 0L) } } })
             .put("at",(o?.opt("atMs") as? Number)?.toLong() ?: JSONObject.NULL).put("hideErr",o?.optString("err")?.takeIf { it==AutoClose.FAILED } ?: JSONObject.NULL)
     }
 }

@@ -978,8 +978,8 @@ internal object CallUi {
     // ---- "확인 필요" (DESIGN_V4 3.1-2; moved here from the check rows in v3.3 r13-3) ----------------------------------------
     /** An item whose numbers or date may have been misheard (tentative). */
     const val UNSURE="확인 필요"
-    /** The pill of a check item's state: "끝났는지 확인" for an item the AI thinks is finished (so it is not mixed up with [UNSURE]). */
-    fun stateWords(status:String)=if(status=="needs_confirmation") "끝났는지 확인" else taskStatus(status)
+    /** The pill of a check item's state: for one the AI thinks is finished it says so and asks nothing (v7.0.3; not mixed up with [UNSURE]). */
+    fun stateWords(status:String)=if(status=="needs_confirmation") "끝난 것으로 보여요" else taskStatus(status)
     /** [title] without a leading "김민수 님께" / "김민수 과장에게" when it names [person], the one the META line shows (DESIGN_V4 3.1-4,
      * until rules v7 stop writing it). Nothing else of the title changes; a title that would be empty stays whole. */
     fun shortTitle(title:String,person:String?):String {

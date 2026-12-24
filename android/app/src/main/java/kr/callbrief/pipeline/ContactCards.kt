@@ -407,7 +407,7 @@ internal object ContactCards {
             FROM workflow_items i WHERE i.kind='TODO' AND i.status NOT IN ('done','merged','wrong')${store.shown()} AND (
               i.id IN (SELECT b.item_id FROM call_task_bindings b JOIN call_records c ON c.record_id=b.record_id WHERE $mine)
               OR i.id IN (SELECT item_id FROM task_companies WHERE company_id=?))
-            ORDER BY far,i.created_ms DESC LIMIT $TASKS""",*(mineArgs+mineArgs+listOf(companyId ?: "")).toTypedArray())
+            ORDER BY far,COALESCE(i.last_call_ms,i.created_ms) DESC LIMIT $TASKS""",*(mineArgs+mineArgs+listOf(companyId ?: "")).toTypedArray())
             .map { val tentative=it.long("tentative")==1L
                 ContactCard.Task(it.str("id")!!,PrivacyRules.removePhoneTokens(it.str("title").orEmpty()).trim(),it.long("created_ms") ?: 0,it.str("status").orEmpty(),it.str("ai_note"),tentative,
                     dueMs(it.str("due_text")),checkReason(tentative,it.str("ai_note")),it.str("due_time")) }
