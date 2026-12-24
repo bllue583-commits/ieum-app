@@ -56,6 +56,22 @@ class ScreensHomeCallsTest:ProtectedTextHostTestBase() {
         assertEquals("오늘은 아직 정리된 통화가 없어요",(tag(none,"home_story_none") as TextView).text.toString())
     }
 
+    /** v7.0.1: two readings at once, the older one ending last. */
+    @Test fun anOlderReadingThatEndsLateIsNotDrawnOverTheNewerOne() {
+        val a=launchQuietHome();settle { tag(a,"home_today")!=null || tag(a,"retry_card")!=null }
+        fun snap(calls:Int)=HomeScreen.Snapshot(folder=true,consent=true,model="READY",calls=calls,working=0,newTasks=0,due=0,overdue=0,lastAnalyzedMs=0)
+        val order=java.util.concurrent.atomic.AtomicInteger();val started=java.util.concurrent.CountDownLatch(1)
+        val hold=java.util.concurrent.CountDownLatch(1);val ended=java.util.concurrent.CountDownLatch(1)
+        HomeScreen.readHook={ if(order.incrementAndGet()==1) { started.countDown();hold.await(20,java.util.concurrent.TimeUnit.SECONDS);ended.countDown();snap(3) } else snap(4) }
+        try {
+            a.home.enter();assertTrue(started.await(20,java.util.concurrent.TimeUnit.SECONDS))
+            a.home.enter();settle { texts(a).contains("녹음 4개 중 정리 0개") }
+            hold.countDown();assertTrue(ended.await(20,java.util.concurrent.TimeUnit.SECONDS))
+            repeat(30) { shadowOf(Looper.getMainLooper()).idle();Thread.sleep(10) }
+            assertTrue(texts(a).contains("녹음 4개 중 정리 0개"));assertFalse(texts(a).contains("녹음 3개 중 정리 0개"))
+        } finally { hold.countDown();HomeScreen.readHook=null }
+    }
+
     @Test fun homeCountsCallsLikeTheCallListAndShowsTodaysChecksFirst() {
         PreviewSeed.ensure(app)
         val a=launchMain(Screen.HOME)

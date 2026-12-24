@@ -183,6 +183,54 @@ class RecordingPairTest:ProtectedTextHostTestBase() {
         assertEquals(2L,FirstPass.match(listOf(r("a",t,"010-2000-0001")),listOf(e(1,number(1),null,t-10*min),e(2,number(1),null,t-30_000L)))["a"]?.id)
     }
 
+    // ---- v7.0.1: 12/23, the 2 s recording of 14:56 became text before the 8 s one of 14:50 --------------------------------
+    @Test fun aShortRecordingDoesNotTakeAnotherCallOfThePersonWhoseCallIsRightThere() {
+        val first=e(1,number(1),null,t-6*min,8_000L);val long=e(2,number(1),null,t-10_000L,256_000L)
+        val two=r("two",t,"010-2000-0001",2_000L);val eight=r("eight",t-6*min+5_000L,"010-2000-0001",8_000L)
+        var st:FirstPass.MatchStats?=null
+        // The pass with only the 2 s recording: its own call is the long one, and 2 s are not all of that call.
+        assertTrue(FirstPass.match(listOf(two),listOf(first,long),stats={ st=it }).isEmpty())
+        assertEquals(1,st!!.length);assertEquals(0,st!!.noCandidate)
+        // The next pass, with the 8 s recording.
+        assertEquals(mapOf("eight" to 1L),FirstPass.match(listOf(two,eight),listOf(first,long)).mapValues { it.value.id })
+        // The long call has its own recording already: it is still the call right there, and is not given twice.
+        assertTrue(FirstPass.match(listOf(two),listOf(first),taken=listOf(long),stats={ st=it }).isEmpty())
+        assertEquals(1,st!!.several)
+        // Another person's call or a missed one right there says nothing about this person's.
+        assertEquals(1L,FirstPass.match(listOf(two),listOf(first,e(3,number(2),null,t,256_000L)))["two"]?.id)
+        assertEquals(1L,FirstPass.match(listOf(two),listOf(first),taken=listOf(long.copy(numberKey=number(2))))["two"]?.id)
+        assertEquals(1L,FirstPass.match(listOf(two),listOf(first,long.copy(type=CallLog.Calls.MISSED_TYPE,durationMs=0)))["two"]?.id)
+    }
+
+    @Test fun aFileNamedByTheEndOfItsCallKeepsItThoughThePersonCalledAgainRightAfter() {
+        val len=10*min;val own=e(1,number(1),null,t-len,len);val again=e(2,number(1),null,t+10_000L,30_000L)
+        assertEquals(1L,FirstPass.match(listOf(r("a",t,"010-2000-0001",len)),listOf(own,again))["a"]?.id)
+        assertEquals("the second call is paired already",1L,FirstPass.match(listOf(r("a",t,"010-2000-0001",len)),listOf(own),taken=listOf(again))["a"]?.id)
+    }
+
+    @Test fun theOrderInWhichRecordingsBecomeTextDoesNotShiftTheirCalls() {
+        val at=now-3*3_600_000L
+        val log=listOf(FirstPass.LogEntry(1,number(3),null,at-6*min,8_000L,CallLog.Calls.INCOMING_TYPE),
+            FirstPass.LogEntry(2,number(3),null,at-10_000L,256_000L,CallLog.Calls.INCOMING_TYPE))
+        fun pass()=CallRecordStore(context){ now }.use { it.reconcileCallLog(log) }
+        seed("two",fileName(3,at),2_000L) { it };pass()
+        assertTrue(linked().isEmpty())
+        seed("eight",fileName(3,at-6*min),8_000L) { it };pass()
+        assertEquals(mapOf("eight" to 1L),linked())
+    }
+
+    @Test fun aCallThatHasItsRecordingStillKeepsAShortOneFromAnotherCall() {
+        val at=now-3*3_600_000L
+        val log=listOf(FirstPass.LogEntry(1,number(3),null,at-6*min,8_000L,CallLog.Calls.INCOMING_TYPE),
+            FirstPass.LogEntry(2,number(3),null,at-10_000L,256_000L,CallLog.Calls.INCOMING_TYPE))
+        fun pass()=CallRecordStore(context){ now }.use { it.reconcileCallLog(log) }
+        seed("long",fileName(3,at-10_000L),254_000L) { it };pass()
+        seed("two",fileName(3,at),2_000L) { it };pass()
+        assertEquals(mapOf("long" to 2L),linked())
+        seed("eight",fileName(3,at-6*min),8_000L) { it };pass()
+        assertEquals(mapOf("long" to 2L,"eight" to 1L),linked())
+    }
+
     @Test fun withoutAPersonInTheFileNameTheUsualRuleHolds() {
         assertEquals(1L,FirstPass.match(listOf(r("a",t,null)),listOf(e(1,number(1),null,t-30_000L)))["a"]?.id)
         assertNull(FirstPass.match(listOf(r("a",t,null)),listOf(e(1,number(1),null,t-10*min)))["a"])

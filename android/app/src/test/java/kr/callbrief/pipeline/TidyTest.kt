@@ -103,6 +103,18 @@ class TidyTest:ProtectedTextHostTestBase() {
         assertTrue(store().use { it.dueItems(LocalDate.of(2026,10,30)) }.none { it.id==b.id })
     }
 
+    @Test fun theItemKeptWasLastHeardOfWhenEitherWas() {
+        seed()
+        val a=item("견적서 보내기");val b=item("견적 메일");val c=item("계약서 초안 받기")
+        fun <T> sql(work:(AndroidSqlPort)->T):T=AndroidSqlPort(context,GeneralLocalStore.DATABASE,context.assets.open("call_core_schema.sql")).use(work)
+        fun heard(id:String,ms:Long?)=sql { p -> p.execute("UPDATE workflow_items SET last_call_ms=? WHERE id=?",ms,id) }
+        fun heard(id:String)=sql { p -> (p.query("SELECT last_call_ms FROM workflow_items WHERE id=?",id).single()["last_call_ms"] as? Number)?.toLong() }
+        fun merge(from:String,into:String)=store().use { it.applyTidy(JSONObject().put("rev",1).put("tasks",JSONArray().put(JSONObject().put("op","merge").put("id",from).put("into",into)))) }
+        heard(a.id,now+1_000L);heard(b.id,now+9_000L);heard(c.id,now+5_000L)
+        assertEquals(1,merge(b.id,a.id));assertEquals("the later call",now+9_000L,heard(a.id))
+        assertEquals(1,merge(c.id,a.id));assertEquals("an earlier one changes nothing",now+9_000L,heard(a.id))
+    }
+
     // ---- v2.6 (문제 12): the state carries each item's rev, a proposal on an item changed since is skipped -----------------
     @Test fun stateCarriesRevAndMergeCandidates() {
         seed()

@@ -131,6 +131,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
         internal fun gapBanner(c:android.content.Context)=runCatching { (gapHook ?: RecordingGap::banner)(c) }.getOrNull()
         internal fun updateState(c:android.content.Context)=runCatching { (updateHook ?: CallUpdate::state)(c) }.getOrDefault(CallUpdate.UpdateState())
         internal fun installStep(c:android.content.Context)=runCatching { (setupStepHook ?: CallUpdate::setupStep)(c) }.getOrDefault(false)
+        @androidx.annotation.VisibleForTesting @Volatile internal var readHook:((HomeScreen)->Snapshot)?=null
         @androidx.annotation.VisibleForTesting @Volatile internal var checkHook:((android.content.Context,(CallUpdate.UpdateState)->Unit)->Unit)?=null
         /** [지금 확인]: r12-2's [CallUpdate.checkNow] ([done] on the main thread with the new state). */
         internal fun checkNow(c:android.content.Context,done:(CallUpdate.UpdateState)->Unit) {
@@ -214,14 +215,18 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
     }
     private fun metered()=runCatching { a.getSystemService(android.net.ConnectivityManager::class.java)?.let { it.activeNetwork!=null && it.isActiveNetworkMetered } }.getOrNull()==true
 
+    /** v7.0.1: readings begun, and the newest one drawn: an older reading that ends after a newer one is not drawn over it. */
+    private var begun=0;private var drawn=0
     private fun load() {
         // Nothing of home on the page yet (it was just opened): the greeting and "불러오는 중이에요" at once.
         if(body.findViewWithTag<View>("home_today")==null && body.findViewWithTag<View>("loading")==null) {
             body.removeAllViews();CallUi.band(body,CallUi.greeting(),eyebrow=CallUi.date(CallUi.today()),logo=true);CallUi.loading(body)
         }
+        val mine=++begun
         a.lifecycleScope.launch {
-            val snap=withContext(Dispatchers.IO) { runCatching { read() }.getOrNull() }
-            if(!live())return@launch
+            val snap=withContext(Dispatchers.IO) { runCatching { (readHook ?: HomeScreen::read)(this@HomeScreen) }.getOrNull() }
+            if(!live() || mine<drawn) return@launch
+            drawn=mine
             render(snap)
         }
     }
