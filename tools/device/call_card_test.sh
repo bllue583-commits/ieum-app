@@ -42,6 +42,13 @@ now_ms() { date +%s%3N; }
 shot() { adb exec-out screencap -p > "$shots/card_$1.png" 2>/dev/null || say "screenshot $1 failed"; }
 # The card's overlay window: its title, or this app's window drawn with the "draw over other apps" app op.
 window_up() { adb shell dumpsys window windows 2>/dev/null | grep -qE "이음 통화 카드|package=$pkg.*appop=SYSTEM_ALERT_WINDOW"; }
+# What the window manager says of the card's window: is it really on the screen? A window the lock screen hides stays added (window_up
+# is true) and the app is not told of it, so only this tells a hidden card from a shown one.
+card_seen_line() { adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | awk '
+  /^  Window #/ { on=(index($0,"이음 통화 카드")>0) }
+  on { while(match($0,/(isOnScreen|isVisible|mHasSurface|mPolicyVisibility|mForceHideNonSystemOverlayWindow)=[a-z]+/)) { printf "%s ",substr($0,RSTART,RLENGTH); $0=substr($0,RSTART+RLENGTH) } }'; }
+card_seen() { card_seen_line | grep -q "isVisible=true"; }
+keyguard_line() { adb shell dumpsys window policy 2>/dev/null | tr -d '\r' | grep -oE "(showing|occluded|secure|mKeyguardOccluded|mIsShowing)=[a-z]+" | tr '\n' ' '; }
 service_up() { adb shell dumpsys activity services "$pkg" 2>/dev/null | grep -q "CallCardService"; }
 # The card's heads-up notice (tag callcard, id 3011) or the service's own notice (id 741).
 notice_up() { adb shell dumpsys notification 2>/dev/null | grep -E "pkg=$pkg" | grep -qE "id=3011|id=741"; }
@@ -96,12 +103,12 @@ unlock() { adb shell locksettings set-disabled true >/dev/null 2>&1 || true; adb
 
 checks="ringingWindow stripAfter3s goneAfterIdle serviceGone outgoing unknownOff personalNothing outgoingNoRole callWaiting coldWindow lockedSetup lockedNotice"
 for c in $checks; do eval "$c=false"; done
-ms_ringing=null; ms_noRole=null; ms_cold=null; locked_window=null
+ms_ringing=null; ms_noRole=null; ms_cold=null; locked_window=null; locked_seen=null
 write_result() {
   { printf '{'
     for c in $checks; do printf '"%s":%s,' "$c" "${!c}"; done
-    printf '"info":{"ringToWindowMs":%s,"noRoleDialToWindowMs":%s,"coldRingToWindowMs":%s,"lockedWindow":%s}}\n' \
-      "$ms_ringing" "$ms_noRole" "$ms_cold" "$locked_window"
+    printf '"info":{"ringToWindowMs":%s,"noRoleDialToWindowMs":%s,"coldRingToWindowMs":%s,"lockedWindow":%s,"lockedSeen":%s}}\n' \
+      "$ms_ringing" "$ms_noRole" "$ms_cold" "$locked_window" "$locked_seen"
   } > "$ev/call-card.json"
   cat "$ev/call-card.json"
 }
@@ -132,6 +139,7 @@ if wait_for 10 window_up; then
   [ "$took" -le "$limit_ms" ] && ringingWindow=true
 else say "ringing: no card window (pid=$(app_pid), service=$(b service_up), notice=$(b notice_up))"; fi
 sleep 0.5; shot ringing
+say "ringing: card really visible=$(b card_seen) [$(card_seen_line)]"
 gsm accept "$known"
 sleep 1.5
 early=$(b logged CallCardOverlay "card collapsed")
@@ -286,6 +294,9 @@ if [ "$lockedSetup" = true ]; then
   gsm call "$known"
   l_notice=false; wait_for 10 notice_words && l_notice=true
   locked_window=$(b window_up)
+  # The call screen comes up over the lock screen a moment after the ring; the card is judged once it is there.
+  sleep 3; locked_seen=$(b card_seen)
+  say "locked: card really visible=$locked_seen [$(card_seen_line)] keyguard [$(keyguard_line)]"
   say "locked: $(call_state), pid=$(app_pid), any notice=$(b notice_up), service=$(b service_up)"; notice_lines
   sleep 0.5; shot locked
   say "locked: notice with words=$l_notice, window=$locked_window"
