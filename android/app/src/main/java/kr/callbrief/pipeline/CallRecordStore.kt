@@ -958,6 +958,10 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         val confused=mutableMapOf<Int,String>()
         // v7.0.3: an item that looks finished is taken as a hidden one here too: asked for again, it is open again (with or without a date).
         val hidden=AutoHide.ids(cardContext).keys+confirmIds()
+        // Said to be done and asked for once more in this one call ("보냈어요, 고쳐서 다시 보낼게요"): the first goes away, so it does not
+        // stand in the way of the new one.
+        val doneNow=a.tasks.filter { it.op=="done_suggested" }.mapNotNull { it.taskId }.filter { ownedRev(it)!=null &&
+            (rows("SELECT COALESCE(last_call_ms,created_ms) AS m FROM workflow_items WHERE id=?",it).single().long("m") ?: 0)<=callMs }.toSet()
         // v6.5: read only when the analysis marked one; settings that cannot be read leave everything as before.
         val nowMode=if(a.tasks.none { it.now }) NowJobs.OFF else runCatching { NowJobs.mode(kr.callbrief.SecureSettings(cardContext).snapshot()) }.getOrDefault(NowJobs.OFF)
         val markNow=nowMode!=NowJobs.OFF
@@ -968,9 +972,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     val named=t.company?.takeIf { normName(it)!=null }?.let { findCompany(it) ?: "?" }
                     val dupCompany=if(t.company?.let { normName(it) }!=null) named else companyId
                     // v6.0: a hidden item of another company does not stand in the way; the call would bring back the wrong one.
-                    val found=if(hasRecording) duplicateOf(t.title,dupCompany,now,hiddenElsewhere(hidden,dupCompany)) else null
+                    val found=if(hasRecording) hiddenElsewhere(hidden,dupCompany).let { other -> duplicateOf(t.title,dupCompany,now) { i,c -> i in doneNow || other(i,c) } } else null
                     // v6.3: the open items of the same title it may be; another company's only when this company has none.
-                    val twins=if(found==null || found.second || found.first in hidden) emptyList() else openTwins(t.title,hidden)
+                    val twins=if(found==null || found.second || found.first in hidden) emptyList() else openTwins(t.title,hidden+doneNow)
                     val own=twins.filter { r -> val c=r.str("cid")
                         // Neither says a company: the same number then, when both are known.
                         if(c==null && dupCompany==null) ckey==null || r.str("ckey").let { it==null || it==ckey } else c==null || dupCompany==null || c==dupCompany }
@@ -984,6 +988,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                         val was=rows("SELECT status,COALESCE(last_call_ms,created_ms) AS m FROM workflow_items WHERE id=?",dup.first).single()
                         val newer=(was.long("m") ?: 0)<callMs
                         if(newer && was.str("status")=="needs_confirmation") fold("backCreate")
+                        // v7.0.3: a new revision: what the tidy proposes tonight from the state of before is not for it any more.
+                        if(newer) ownedRev(dup.first)?.let { rev -> port.execute("UPDATE workflow_items SET revision=? WHERE id=?",rev+1,dup.first)
+                            port.execute("UPDATE call_task_bindings SET last_revision=? WHERE item_id=?",rev+1,dup.first) }
                         port.execute("UPDATE workflow_items SET last_call_ms=MAX(COALESCE(last_call_ms,created_ms),CAST(? AS INTEGER))${if(newer) ",$NEW_DUE,status=CASE WHEN status='needs_confirmation' THEN 'open' ELSE status END" else ""} WHERE id=?",callMs,*(if(newer) newDue(t) else emptyArray<Any?>()),dup.first) }
                     // v6.3: the same title asked for again in a later call: its date and time count now, by the rule of an update. Not
                     // for a title that is only near (it may be another job), another company's item, or one that is closed or the user's
@@ -1030,7 +1037,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                             // v7.0.3: only a call or the tidy says "looks finished" (never the user), so news takes it back here too: one
                             // the tidy made comes this way.
                             val again=t.op=="update" && row.str("status")=="needs_confirmation";if(again) { fold("backUpdate");revived+=item }
-                            port.execute("UPDATE workflow_items SET ai_note=?,last_call_ms=?${if(again) ",status='open'" else ""} WHERE id=?",note,callMs,item);noted=true
+                            // And said to be done, the tidy's own looks finished like any other (the user's stays as it is, with the line).
+                            val over=t.op=="done_suggested" && row.str("status")!="needs_confirmation" && ownedRev(item)!=null;if(over) fold("markCall")
+                            port.execute("UPDATE workflow_items SET ai_note=?,last_call_ms=?${if(again) ",status='open'" else if(over) ",status='needs_confirmation',revision=revision+1" else ""} WHERE id=?",note,callMs,item);noted=true
                             // v6.3: their date stays, but a time this call changed is not shown (nor rung at) any more.
                             if(t.op=="update" && otherTime(t,row)) port.execute("UPDATE workflow_items SET due_time=NULL WHERE id=?",item)
                             Applied(t.op,item,t.title,t.due,false,note)
@@ -1118,6 +1127,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** Every item that looks finished, shown or not. Only for the duplicates of [applyAnalysis] and [applyTidy]: never part of
      * [AutoHide]'s set, whose numbers would mean something else. */
     private fun confirmIds():Set<String> =rows("SELECT id FROM workflow_items WHERE kind='TODO' AND status='needs_confirmation'").mapNotNull { it.str("id") }.toSet()
+    /** The revision of an open AI-owned item: made by an analysis and not changed since, or a follow-up the tidy made (round 2: those
+     * can be tidied too). Null for the user's own, a finished or an unknown one. */
+    private fun ownedRev(id:String):Long?=rows("""SELECT i.revision FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.id=?
+        AND (i.revision=b.last_revision OR (b.item_id IS NULL AND i.recording_id='tidy:followups'))
+        AND i.status NOT IN ('done','merged','wrong') AND NOT EXISTS(SELECT 1 FROM workflow_item_history h WHERE h.item_id=i.id)""",id).singleOrNull()?.long("revision")
     /** v6.0: the open items gone quiet, newest first ("조용해진 일"). */
     fun quietItems():List<OpenItem> { val ids=AutoHide.ids(cardContext).keys
         return if(ids.isEmpty()) emptyList() else anyOpenRows("AND i.id IN (${ids.joinToString(",") { "'$it'" }}) ORDER BY i.created_ms DESC") }
@@ -1485,10 +1499,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
      * An item whose "rev" is not its revision now changed after the state went up (a call that night): skipped. A proposal
      * without "rev" (the routine before v2.6) is applied as before. "create" has no rev. */
     fun applyTidy(o:JSONObject):Int=port.transaction {
-        // AI-owned: made by an analysis and not changed since, or a follow-up the tidy made (round 2: those can be tidied too).
-        fun owned(id:String)=rows("""SELECT i.revision FROM workflow_items i LEFT JOIN call_task_bindings b ON b.item_id=i.id WHERE i.id=?
-            AND (i.revision=b.last_revision OR (b.item_id IS NULL AND i.recording_id='tidy:followups'))
-            AND i.status NOT IN ('done','merged','wrong') AND NOT EXISTS(SELECT 1 FROM workflow_item_history h WHERE h.item_id=i.id)""",id).singleOrNull()?.long("revision")
+        fun owned(id:String)=ownedRev(id)
         fun bump(id:String,rev:Long) { port.execute("UPDATE call_task_bindings SET last_revision=? WHERE item_id=?",rev+1,id) }
         var n=0;folds.clear()
         // v7.0.3: with the ones that look finished: nothing the user sees is joined into one of those, and one of another company blocks no new item.

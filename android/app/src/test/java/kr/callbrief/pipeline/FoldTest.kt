@@ -125,6 +125,26 @@ class FoldTest:ProtectedTextHostTestBase() {
         call("가나건재",task("update","타일 색상 다시 회신",id))
         val i=store { it.openItems() }.single();assertEquals("open",i.status);assertEquals("타일 색상 회신",i.title);assertNotNull(i.aiNote);assertEquals(1,counts().getInt("backUpdate"))
     }
+    /** And said to be done it looks finished like any other, not first on home because it was spoken of today. */
+    @Test fun anItemTheTidyMadeLooksFinishedWhenACallSaysSo() {
+        tidy(JSONObject().put("op","create").put("title","타일 색상 회신").put("basis","11/5"));val id=shown().single();now+=day
+        call("가나건재",task("done_suggested","타일 색상 회신",id));assertTrue(shown().isEmpty());assertEquals(listOf(id),folded());assertEquals(1,counts().getInt("markCall"))
+    }
+    /** "보냈어요. 고쳐서 다시 보낼게요": in either order the first goes and the new one is made. */
+    @Test fun doneAndAskedForOnceMoreInOneCallIsANewItem() {
+        for(first in listOf(true,false)) {
+            val id=call("가나건재",task("create",if(first) "창호 도면 송부" else "벽지 고르기")).single().itemId;val title=if(first) "창호 도면 송부" else "벽지 고르기";now+=day
+            val ops=listOf(task("done_suggested",title,id),task("create",title));val made=call("가나건재",*(if(first) ops else ops.reversed()).toTypedArray()).single { it.op=="create" }
+            assertTrue(made.applied);assertTrue(made.itemId in shown());assertTrue(id in folded());now+=day
+        }
+    }
+    /** Brought back with a new date after the state went up: the night's proposal from before leaves it alone. */
+    @Test fun aProposalFromBeforeItCameBackIsSkipped() {
+        val id=finished();val rev=store { it.tidyState(true,now) }.getJSONArray("tasks").getJSONObject(0).getLong("rev")
+        call("가나건재",task("create","창호 도면 송부",due=date(2)))
+        assertEquals(0,tidy(JSONObject().put("op","rewrite").put("id",id).put("title","창호 도면 송부").put("due","").put("rev",rev)))
+        assertEquals(date(2),store { it.openItems() }.single().due)
+    }
     /** One brought back after long is read past newer ones, and not folded with the old ones. */
     @Test fun broughtBackAfterLongItIsNotPastTheLimit() {
         val id=finished();now+=30*day
