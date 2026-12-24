@@ -86,7 +86,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
                 if(end>start && text[end-1]=='\n') { fm.descent+=px;fm.bottom+=px }
             }
         }
-        /** "먼저 볼 체크할 일" (design G3, review #17): the open to-dos asked for today and the ones asking for a check, those first. */
+        /** "먼저 볼 체크할 일" (design G3, review #17): the open to-dos asked for today (v7.0.3: or spoken of again today). */
         /** v4.4 r25-2: the board of today's report as the phone fetched it at 05:30; null without one or when it is empty. */
         /** v4.5 r26-2: with the forecast kept on the phone ([kr.callbrief.pipeline.report.Weather.usable]); a day with nothing on
          * the board but today's or tomorrow's weather still gives a board (home shows that line under 이번 주 일정). */
@@ -98,7 +98,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
             return out.takeIf { !it.isEmpty || kr.callbrief.pipeline.report.Weather.nearLine(wx,today)!=null }
         }
         internal fun firstLook(open:List<OpenItem>,today:java.time.LocalDate)=
-            TaskActions.ordered(open).filter { it.status=="needs_confirmation" || (it.createdMs>0 && CallRecordStore.kstDay(it.createdMs)==today) }
+            TaskActions.ordered(open).filter { it.askedMs>0 && CallRecordStore.kstDay(it.askedMs)==today }
         /** The memo list's words when today has calls but none is sorted out yet. */
         /** v3.9 r20-1: no number here (the story's heading above says "녹음 n개 중 정리 m개" once). */
         fun sortingWords(@Suppress("UNUSED_PARAMETER") calls:Int)="오늘 통화를 정리하고 있어요. 끝나면 여기에 메모가 보여요"
@@ -347,7 +347,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
             CallUi.onTap(this) { a.calls.show(CallUi.today(),null);a.switchTo(Screen.CALLS) }
         })
 
-        // The to-dos to look at first (no scrolling needed): asked for today and asking for a check, at most five, each with its
+        // The to-dos to look at first (no scrolling needed): asked for today, at most five, each with its
         // own [다 됐어요]; the rest of the open ones are one tap away (design G3, review #17).
         val first=s.tasks.take(FIRST_TASKS);val more=left-first.size
         body.addView(CallUi.section(a,"먼저 볼 체크할 일",if(more>0) "외 ${more}개 보기 ›" else null) { a.switchTo(Screen.TASKS) }.apply { tag="home_tasks_head" })
@@ -356,7 +356,7 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
             addView(CallUi.text(a,if(left>0) "오늘 요청된 체크할 일이 없어요" else "체크할 일이 없어요",CallUi.BODY,color=CallUi.SUBTLE)) })
         // The same row as the check tab (G3): only an item from a call opens that call, the rest show no press (r8-5).
         else body.addView(CallUi.lift(CallUi.list(a,first.map { item ->
-            CheckRows.row(a,item,status=if(item.status=="needs_confirmation") "" else item.status,onDone={ row -> TaskActions.complete(a,item,row) { load() } },
+            CheckRows.row(a,item,status=item.status,onDone={ row -> TaskActions.complete(a,item,row) { load() } },
                 onWrong={ row -> TaskActions.wrong(a,item,row) { load() } },
                 personId=item.recordId?.let(s.people::get)).apply { tag="home_task_${item.id}" }
         },inset=16)).apply { tag="home_tasks" })

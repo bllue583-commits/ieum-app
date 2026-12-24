@@ -166,7 +166,7 @@ internal class CallsScreen(a:MainActivity):AppScreen(a) {
                     runCatching { s.transcribingStarts(from-NEAR_MS,to+NEAR_MS) }.getOrDefault(emptyList()),
                     runCatching { SecureSettings(storage).snapshot() }.getOrDefault(org.json.JSONObject()),
                     runCatching { s.personIdsOf(dayCalls.map { it.recordId }) }.getOrDefault(emptyMap()),
-                    runCatching { (s.openItems()+s.quietItems()).associateBy { it.id } }.getOrDefault(emptyMap()),
+                    runCatching { (s.openItems()+s.quietItems()+s.foldedItems()).associateBy { it.id } }.getOrDefault(emptyMap()),
                     runCatching { s.wrongIds(0).toSet() }.getOrDefault(emptySet()),
                     runCatching { s.failedTextStarts(from-NEAR_MS,to+NEAR_MS) }.getOrDefault(emptyList()))
             } }

@@ -87,11 +87,12 @@ class CallDigestTest:ProtectedTextHostTestBase() {
             };null
         } }
         CallRecordStore(context).use { s ->
-            assertEquals(listOf("i2","i1"),s.dueItems(LocalDate.of(2026,10,29)).map { it.id })
+            // v7.0.3: i2 looks finished and its day is over: in no list.
+            assertEquals(listOf("i1"),s.dueItems(LocalDate.of(2026,10,29)).map { it.id })
             // The morning report lists every open item (round 2), not only those with a date.
             val m=CallDigestText.morning(s,LocalDate.of(2026,10,29))
-            // v6.7: the title is the first thing to do, the one that looks finished comes last and is not asked about.
-            assertEquals("할 일 i1",m.title);assertEquals(4,m.lines.size);assertEquals("할 일 i2",m.lines.last())
+            // v6.7: the title is the first thing to do.
+            assertEquals("할 일 i1",m.title);assertEquals(3,m.lines.size);assertFalse(m.text,m.text.contains("할 일 i2"))
             assertTrue(m.lines.none { it.contains("지남") || it.contains("까지") || it.contains("—") })
             assertTrue((m.lines+m.text+m.title).none { it.contains("끝났는지") || it.contains("지금 할 일") })
         }

@@ -76,7 +76,8 @@ class CallUiSeniorTest:ProtectedTextHostTestBase() {
         fun item(id:String,at:Long,status:String="open")=OpenItem(id,id,"",status,1,"",null,createdMs=at)
         val a=launchMain(Screen.TASKS)
         val groups=a.tasks.groups(listOf(item("old",now-5*day),item("today",now),item("yesterday",now-day),item("check",now,"needs_confirmation")))
-        assertEquals(listOf("끝났는지 확인해 주세요","오늘 요청한 일","어제 요청한 일","그전에 요청한 일"),groups.map{it.first})
+        assertEquals("v7.0.3: no group asks whether it is done",listOf("오늘 요청한 일","어제 요청한 일","그전에 요청한 일"),groups.map{it.first})
+        assertEquals(listOf("today","check"),groups.first().second.map { it.id })
         assertEquals("오늘 요청",CallUi.requested(now))
     }
 
@@ -117,7 +118,7 @@ class CallUiSeniorTest:ProtectedTextHostTestBase() {
         assertTrue(sizeOk(CallUi.meta(a,"김민수 님, 오늘 요청")));assertTrue(sizeOk(CallUi.caption(a,"선택 단계예요")))
         assertEquals(18f,sp(CallUi.caption(a,"선택 단계예요")),0.01f)
         assertTrue(sizeOk(CallUi.pill(a,"진행 중",CallUi.ACCENT)))
-        assertEquals("끝났는지 확인",CallUi.stateWords("needs_confirmation"));assertEquals("진행 중",CallUi.stateWords("in_progress"))
+        assertEquals("끝난 것으로 보여요",CallUi.stateWords("needs_confirmation"));assertEquals("진행 중",CallUi.stateWords("in_progress"))
         // A check row's META line is the 16sp one; the rest of the row is reading size.
         val row=CallUi.taskRow(a,"견적서 보내기",System.currentTimeMillis(),"탄탄이엔씨","김민수",unsure=true)
         val small=views(row).filterIsInstance<TextView>().filter { sp(it)<18f }

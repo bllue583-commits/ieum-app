@@ -47,7 +47,7 @@ class TidyTest:ProtectedTextHostTestBase() {
                 .put(ClaudeCallAnalyzerTest.task("create",null,"계약서 초안 받기","계약서 초안은 다음 주 월요일에 받기로 하죠"))))) }
         return id
     }
-    private fun item(title:String)=store().use { db -> db.openItems().single { it.title==title } }
+    private fun item(title:String)=store().use { db -> (db.openItems()+db.foldedItems()).single { it.title==title } }
 
     @Test fun nightlyStateHasOpenItemsAndSummariesButNoNumbers() {
         val id=seed()

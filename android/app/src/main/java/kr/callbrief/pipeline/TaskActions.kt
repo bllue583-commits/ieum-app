@@ -97,6 +97,6 @@ internal object TaskActions {
     }
 
 
-    /** Priority for the short list on home: ones to check first, then the newest. */
-    fun ordered(all:List<OpenItem>)=all.sortedWith(compareByDescending<OpenItem> { it.status=="needs_confirmation" }.thenByDescending { it.createdMs })
+    /** Priority for the short list on home: the one asked for (or spoken of) last first. */
+    fun ordered(all:List<OpenItem>)=all.sortedByDescending { it.askedMs }
 }

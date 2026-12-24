@@ -84,9 +84,9 @@ class ScreensHomeCallsTest:ProtectedTextHostTestBase() {
         val waiting=CallTranscriptionStore.withoutRecord(today) { sql,args -> db.cardRows(sql,*args) }
         assertEquals(calls.count { it.kind=="통화" }+waiting,snap.calls)
         assertEquals(TodayStory.summarized(calls),snap.summarized)
-        // The short list: asked for today or asking for a check, the checks first, at most five.
+        // The short list: asked for (or spoken of again) today, at most five; v7.0.3: none that only asks for a check.
         assertTrue(snap.tasks.isNotEmpty())
-        assertTrue(snap.tasks.all { it.status=="needs_confirmation" || CallRecordStore.kstDay(it.createdMs)==today })
+        assertTrue(snap.tasks.all { CallRecordStore.kstDay(it.askedMs)==today })
         val open=db.openItems()
         assertTrue(open.size>snap.tasks.size)
         settle { tagged(a,"home_task_").any { it.tag!="home_task_mix" } }

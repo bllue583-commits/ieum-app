@@ -105,16 +105,16 @@ class R25BoardTest:ProtectedTextHostTestBase() {
         val dues=listOf(due("due_tomorrow",now-10*day,today.plusDays(1)),due("due_past",now-13*day,today.minusDays(3)),
             due("due_later",now-10*day,today.plusDays(2)),due("due_old",now-20*day,today.minusDays(1)))
         val (open,past)=TasksScreen.split(all+dues,listOf("old_reported"),today)
-        // r25 review: asking for a check stays open (the group that was always shown), and so does what is due by tomorrow
-        // when it was asked for within 14 days.
-        assertEquals(setOf("new","six","old_reported","old_talked","old_check","due_tomorrow","due_past"),open.map { it.id }.toSet())
-        assertEquals("newest first",listOf("eight","due_later","due_old","unknown"),past.map { it.id })
+        // r25 review: what is due by tomorrow stays open when it was asked for within 14 days. v7.0.3: one that looks finished is
+        // like any other here (the store leaves out the ones without a day ahead).
+        assertEquals(setOf("new","six","old_reported","old_talked","due_tomorrow","due_past"),open.map { it.id }.toSet())
+        assertEquals("newest first",listOf("eight","due_later","old_check","due_old","unknown"),past.map { it.id })
         assertEquals(listOf("b","a"),TasksScreen.reportIds(JSONObject().put("today",JSONArray(listOf(JSONObject().put("id","b"),JSONObject().put("id","a"),JSONObject().put("id","b"),JSONObject())))))
         assertTrue(TasksScreen.reportIds(null).isEmpty())
         val a=launchMain(Screen.TASKS)
         val groups=a.tasks.groups(open,listOf("old_reported","missing","six"))
         assertEquals(TasksScreen.REPORT_GROUP,groups[0].first);assertEquals("in the report's order",listOf("old_reported","six"),groups[0].second.map { it.id })
-        assertEquals("끝났는지 확인해 주세요",groups[1].first)
+        assertEquals("오늘 요청한 일",groups[1].first)
         assertTrue(groups.drop(1).none { g -> g.second.any { it.id=="old_reported" || it.id=="six" } })
     }
     @Test fun theTaskListFoldsWhatIsOlderThanAWeek() {
