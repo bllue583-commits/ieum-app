@@ -1494,9 +1494,13 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                     // v6.1: never into an item gone quiet: the one the user sees would vanish with it.
                     if(into==id || into in hidden || rows("SELECT 1 FROM workflow_items WHERE id=? AND status NOT IN ('done','merged','wrong')",into).isEmpty()) continue
                     // The one kept takes the date when it has none, with its time (v6.3); on the same date it takes a time it lacks.
-                    val from=rows("SELECT due_text,due_time FROM workflow_items WHERE id=?",id).single();val fromDue=from.str("due_text").orEmpty()
+                    val from=rows("SELECT due_text,due_time,last_call_ms,created_ms,recording_id FROM workflow_items WHERE id=?",id).single();val fromDue=from.str("due_text").orEmpty()
                     if(fromDue.isNotEmpty()) port.execute("UPDATE workflow_items SET due_time=CASE WHEN due_text='' THEN ? ELSE COALESCE(due_time,?) END,due_text=? WHERE id=? AND due_text IN ('',?)",
                         from.str("due_time"),from.str("due_time"),fromDue,into,fromDue)
+                    // v7.0.1: a call about the merged one was about this job: the one kept was last heard of then. One the tidy made has no
+                    // call of its own (its created_ms is the night's).
+                    (from.long("last_call_ms") ?: from.long("created_ms")?.takeIf { from.str("recording_id")!="tidy:followups" })?.let { heard ->
+                        port.execute("UPDATE workflow_items SET last_call_ms=? WHERE id=? AND COALESCE(last_call_ms,created_ms)<CAST(? AS INTEGER)",heard,into,heard) }
                     port.execute("UPDATE workflow_items SET status='merged',revision=?,done_ms=? WHERE id=?",rev+1,clock(),id) }
                 "done_suggested" -> port.execute("UPDATE workflow_items SET status='needs_confirmation',revision=? WHERE id=?",rev+1,id)
                 else -> continue
@@ -1528,6 +1532,7 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** v5.0 r31-1 (11-6 H2, M3, M4): whether this pass's time check ran through, and the excluded entries paired this pass
      * (their calls are forgotten; they are no candidates for another recording). */
     data class TimeCheck(val ok:Boolean,val pairedExcluded:Set<Long>)
+    private fun logEntry(r:Map<String,Any?>)=FirstPass.LogEntry(r.long("log_id")!!,r.str("number_key"),r.str("name"),r.long("start_ms")!!,r.long("duration_ms")!!,(r.long("type") ?: 0).toInt())
     private fun reconcileInTransaction(log:List<FirstPass.LogEntry>,storedExcluded:((String?,String?)->Boolean)?,onStats:(FirstPass.MatchStats)->Unit):Pair<List<MatchRecord>,Set<Long>> =port.transaction {
         // Every call since 10/1 is kept (missed, rejected, unrecorded, numbers found personal); only the user's own
         // exclusion rule keeps an entry out, and one stored before the rule was added goes now.
@@ -1545,12 +1550,15 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
         // to an entry is held again every pass (nothing is marked "tried"), so the ones stored before this fix pair now.
         val open=matchRecords()
         val free=rows("SELECT * FROM call_log WHERE log_id NOT IN (SELECT log_id FROM call_record_log)")
-            .map { FirstPass.LogEntry(it.long("log_id")!!,it.str("number_key"),it.str("name"),it.long("start_ms")!!,it.long("duration_ms")!!,(it.long("type") ?: 0).toInt()) }+log.filter { it.excluded }
+            .map(::logEntry)+log.filter { it.excluded }
         val noTime=(rows("""SELECT COUNT(*) AS n FROM call_records WHERE started_ms IS NULL AND recording_id NOT LIKE 'sms:%' AND recording_id NOT LIKE 'mail:%'
             AND record_id NOT IN (SELECT record_id FROM call_record_log)""").single().long("n") ?: 0).toInt() // after [matchRecords] filled what it could
         val day=clock()-86_400_000L
         var stats:FirstPass.MatchStats?=null
-        val paired=FirstPass.match(open.map { it.r },free,clock()) { stats=it }
+        // v7.0.1: the calls that have their recording already, near the ones still open.
+        val taken=if(open.isEmpty()) emptyList() else rows("SELECT l.* FROM call_log l JOIN call_record_log c ON c.log_id=l.log_id WHERE l.start_ms>=? AND l.start_ms<=?",
+            open.minOf { it.r.startedMs }-120_000L,open.maxOf { it.r.startedMs }+60_000L).map(::logEntry)
+        val paired=FirstPass.match(open.map { it.r },free,clock(),taken) { stats=it }
         // r12-7 (user 11/5): a record whose file name gave only a phone-book name and that found no entry still gets that
         // person's number when the stored call log knows exactly one number under that name; then the ledger can hold it.
         var byPhoneBook=0
