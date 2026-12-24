@@ -89,6 +89,12 @@ hang_up() { gsm cancel "$1"; adb shell input keyevent KEYCODE_ENDCALL >/dev/null
 b() { if "$@"; then echo true; else echo false; fi; }
 # r14-4 (DESIGN_V4 4.4-1): keeps the logcat of one case in the log, then clears it for the next case. r14-1's first run once had
 # no window at the first ring and no log to see why.
+# How busy the emulator is and when the app heard of the call: a card that comes late or not at all is told apart here from one
+# the app never put up (the log file is an artifact, these lines are in the job's own log). No number, no name.
+why_late() {
+  say "$1: load $(adb shell cat /proc/loadavg 2>/dev/null | tr -d '\r'), up $(adb shell cat /proc/uptime 2>/dev/null | cut -d. -f1) s, busiest: $(adb shell top -b -n 1 -m 4 -q -o %CPU,ARGS 2>/dev/null | tr -d '\r' | cut -c1-60 | tr '\n' ';')"
+  adb logcat -d -v time 2>/dev/null | tr -d '\r' | grep -E "Start proc.*$pkg|CallCardService|CallCardOverlay|new_outgoing_call|PHONE_STATE.*(delay|timeout)|ANR in" | cut -c1-160 | head -12 | while read -r l; do say "$1:   $l"; done
+}
 keep_log() {
   { echo "---- logcat: $1 ----"
     adb logcat -d -v threadtime -s CallCardService:V CallCardOverlay:V ContactCards:V CallSession:V CardStats:V \
@@ -129,6 +135,7 @@ adb shell svc power stayon true; unlock
 instrument seed || { say "seed failed"; exit 1; }
 # The app's process once up, as on a phone in use, then the home screen.
 adb shell am start -W -n "$pkg/.pipeline.MainActivity" >> "$log" 2>&1; sleep 3; adb shell input keyevent KEYCODE_HOME; sleep 1
+say "setup: load $(adb shell cat /proc/loadavg 2>/dev/null | tr -d '\r'), up $(adb shell cat /proc/uptime 2>/dev/null | cut -d. -f1) s"
 keep_log "setup"
 
 # ---- 수신: 벨 → 카드, 받음 → 3초 뒤 띠, 끊음 → 창과 서비스 없음 -----------------------------------------------
@@ -136,8 +143,8 @@ begin incoming
 start=$(now_ms); gsm call "$known"
 if wait_for 10 window_up; then
   took=$(( $(now_ms)-start )); ms_ringing=$took; say "ringing: card window after ${took} ms (limit ${limit_ms})"
-  [ "$took" -le "$limit_ms" ] && ringingWindow=true
-else say "ringing: no card window (pid=$(app_pid), service=$(b service_up), notice=$(b notice_up))"; fi
+  if [ "$took" -le "$limit_ms" ]; then ringingWindow=true; else why_late ringing; fi
+else say "ringing: no card window (pid=$(app_pid), service=$(b service_up), notice=$(b notice_up))"; why_late ringing; fi
 sleep 0.5; shot ringing
 say "ringing: card really visible=$(b card_seen) [$(card_seen_line)]"
 gsm accept "$known"
