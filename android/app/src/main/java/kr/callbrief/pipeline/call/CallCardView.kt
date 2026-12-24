@@ -53,7 +53,7 @@ internal class CallCardView(context:Context):LinearLayout(context) {
          * instead of folding into a strip (4.2-2). */
         val hasBody:Boolean get()=rank in RANK_DUE..RANK_ONGOING
         /** The folded strip: the name and the first line, cut for two lines. */
-        fun strip():String = if(unknown) first else "$name, ${short(first)}"
+        fun strip():String = if(unknown || first==noticeTitle()) first else "$name, ${short(first)}"
         /** The lines of the heads-up notice (its title is [name]), in the card's order: the first line, the second line without
          * the name, the check item, the ongoing work. */
         fun noticeLines():List<String> = listOfNotNull(
@@ -84,6 +84,13 @@ internal class CallCardView(context:Context):LinearLayout(context) {
         fun publicTitle():String = name
         fun publicText():String? = listOfNotNull(company,publicTask?.let { "체크할 일: "+noAmounts(it) }?.takeIf { it.length>"체크할 일: ".length })
             .joinToString(", ").takeIf { it.isNotEmpty() }
+        /** v7.0.2: the card over the lock screen: the same words as [publicTitle] and [publicText], nothing else (no summary, no
+         * day, no ongoing work). The check item first, as on the open card; without one the name stands there. */
+        fun forLock():Content {
+            val item=publicTask?.let { cut(noAmounts(it),FIRST_CHARS) }?.takeIf { it.isNotEmpty() }
+            val who=listOfNotNull(name,company).joinToString(", ")
+            return Content(name,item ?: who,rank,who.takeIf { item!=null },company=company,publicTask=publicTask,unknown=unknown,thin=thin,personId=personId)
+        }
 
         companion object {
             /** Where the first line came from (4.2-3), in the order they are picked. */

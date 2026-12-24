@@ -54,6 +54,8 @@ import java.util.concurrent.TimeUnit
  *   While the screen is locked (4.2-1) the window is added anyway and the notice goes up beside it (a policy may hide the window
  *   without the view hearing of it); `ACTION_USER_PRESENT` takes the notice away. While [CallCardService] runs, the notice takes
  *   the service's own slot ([CallCardService.NOTIFICATION_ID]): one notice, not two.
+ *   v7.0.2: the window may show over the lock screen's call ([overLock]) with the locked screen's words only ([onScreen]); the
+ *   notice stays beside it as before, for a policy that still hides the window.
  * - A number without a contact card only when the user turned on [KEY_UNKNOWN] ("아직 정리된 통화가 없는 번호예요" and what the
  *   phone's call log says of it). The ringing path reads the card file and the call log only, never the call store.
  * - On the locked screen the notice shows the name, company and one check item unless "잠금 화면에서도 이름과 한 줄 보기" is off.
@@ -389,8 +391,8 @@ internal object CallCardOverlay {
             val first=content==null
             content=data;loading=false
             if(first) { place(c,nameOnly=true);shownAt=clock();tell(c,firstOutcome());if(data.staleFirst) worker.execute { runCatching { onStaleFirst(c) }.onFailure(::warn) } }
-            else view?.let { if(it.complete) it.showAll(data) }
-            if(rest) main.postDelayed({ runCatching { if(gen==generation && content===data) { view?.showAll(data);relayout();if(noticeUp) notice(c,data) } }.onFailure(::warn) },
+            else view?.let { if(it.complete) it.showAll(onScreen(c,data)) }
+            if(rest) main.postDelayed({ runCatching { if(gen==generation && content===data) { view?.showAll(onScreen(c,data));relayout();if(noticeUp) notice(c,data) } }.onFailure(::warn) },
                 if(first) REST_DELAY_MS else 0L)
             afterState()
         }.onFailure(::warn)
@@ -550,7 +552,8 @@ internal object CallCardOverlay {
         // v4.0 r21-2: a later try puts up the same window again (never two cards).
         spare?.let { (v,p) -> spare=null
             runCatching { wm.removeViewImmediate(v) } // not attached: nothing to take away
-            v.maxHeightPx=maxHeight(c,v);if(!v.complete) { if(nameOnly) v.showName(data) else v.showAll(data) }
+            v.maxHeightPx=maxHeight(c,v);if(!v.complete) { if(nameOnly) v.showName(onScreen(c,data)) else v.showAll(onScreen(c,data)) }
+            overLock(c,p)
             attach(c,wm,v,p,data,draw);return }
         val dm=c.resources.displayMetrics
         val v=CallCardView(c).apply {
@@ -559,7 +562,7 @@ internal object CallCardOverlay {
             onMoveBy={ dy -> moveBy(dy) };onMoveEnd={ savePosition() }
             // r24 review 4: a window that stops being visible during the call: the notice when the check now says no or the lock is on.
             onHidden={ main.post { runCatching { val x=app;if(x!=null && view===this && !closed && content!=null && state!=CallSession.State.IDLE) place(x) }.onFailure(::warn) } }
-            if(nameOnly) showName(data) else showAll(data)
+            if(nameOnly) showName(onScreen(c,data)) else showAll(onScreen(c,data))
         }
         val side=CallUi.dp(c,12)
         val width=minOf(dm.widthPixels-2*side,CallUi.dp(c,560))
@@ -568,12 +571,27 @@ internal object CallCardOverlay {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT).apply {
             gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
             title="이음 통화 카드"
+            overLock(c,this)
             y=clampY(c,if(topOpen(v)) (OUT_TOP*height(c)).toInt() else (positionFraction(c)*height(c)).toInt(),v)
         }
         // A new height (the second drawing step, folding, larger letters) is checked against the limits again.
         v.addOnLayoutChangeListener { _,_,top,_,bottom,_,oldTop,_,oldBottom -> if(bottom-top!=oldBottom-oldTop) main.post { if(view===v) relayout() } }
         attach(c,wm,v,p,data,draw)
     }
+    /** v7.0.2: a call rings over the lock screen most of the time (12/24: 370 of 420 calls coming in on the watched phone), and there
+     * Android hides an overlay window that does not say it may show when locked, without telling the app. With "잠금 화면에서도
+     * 이름과 한 줄 보기" on, a card put up behind the lock says so and shows only what that setting allows ([onScreen]). A card put
+     * up unlocked never says so, and one unlocked stops saying so ([onUnlocked]): a phone locked again during the call hides the
+     * whole card as before. */
+    @Suppress("DEPRECATION")
+    private fun overLock(c:Context,p:WindowManager.LayoutParams) {
+        val f=WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+        p.flags=if(runCatching { locked(c) }.getOrDefault(false) && lockDetail(c)) p.flags or f else p.flags and f.inv()
+    }
+    /** What the card may draw now: while the phone is locked only what the locked screen may show ([CallCardView.Content.forLock]);
+     * the lock unreadable counts as locked. [onUnlocked] draws the whole card. */
+    private fun onScreen(c:Context,data:CallCardView.Content):CallCardView.Content =
+        if(runCatching { locked(c) }.getOrDefault(true)) data.forLock() else data
     private fun attach(c:Context,wm:WindowManager,v:CallCardView,p:WindowManager.LayoutParams,data:CallCardView.Content,draw:Boolean) {
         val gen=generation
         if(!retrying) worker.execute { runCatching { val pr=probe(c);if(gen==generation) probed=pr }.onFailure(::warn) }
@@ -656,7 +674,8 @@ internal object CallCardOverlay {
         // v3.6.1: a window not judged yet (the lock covered it) is judged a while after the unlock.
         if(!judged && view!=null) { main.removeCallbacks(judgeLater);main.postDelayed(judgeLater,HIDDEN_AFTER_MS) }
         if(state==CallSession.State.IDLE || closed || content==null) return
-        place(c);view?.let { v -> content?.let { if(!v.complete) v.showAll(it) } };relayout();afterState()
+        params?.let { overLock(c,it) }
+        place(c);view?.let { v -> content?.let { if(!v.complete || v.content!==it) v.showAll(it) } };relayout(force=true);afterState()
     }
     /** The heads-up notice of [data] (also what r11-1's service may show as its own notice). */
     fun buildNotice(c:Context,data:CallCardView.Content,alertOnce:Boolean=true):Notification {
