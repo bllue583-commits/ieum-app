@@ -10,8 +10,9 @@ name: inbox-watch
 
 on:
   schedule:
-    - cron: '40 21 * * *'          # 06:40 KST: also today's tidy and its report
-    - cron: '10 0,4,8,12 * * *'    # 09:10, 13:10, 17:10, 21:10 KST
+    # GitHub starts these hours late and drops some: of five a day, three ran (12/24-26), the 06:40 one always at 10:50. So it is
+    # asked every hour, and each run judges the last of the five times of day in SLOTS. A slot is told once, however many runs see it.
+    - cron: '23 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -32,7 +33,6 @@ jobs:
           INBOX: ${{ github.repository_owner }}/ieum-inbox
           INBOX_TOKEN: ${{ secrets.IEUM_INBOX_TOKEN }}
           ISSUE_TOKEN: ${{ github.token }}
-          SCHEDULE: ${{ github.event.schedule }}
           # One scheduled run fails on purpose for each new value, to see that the alarm reaches the owner's phone. 'off' for none.
           FAIL_ONCE: ${{ vars.WATCH_FAIL_ONCE || 'v6.6' }}
         run: |
@@ -42,8 +42,8 @@ jobs:
           API = os.environ["GITHUB_API_URL"]
           REPO, OWNER = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_OWNER"]
           LABEL, TITLE = "inbox-watch", "이음 감시: 확인이 필요해요"
-          MORNING, DAY = "40 21 * * *", "10 0,4,8,12 * * *"
-          SLOTS = {MORNING: [(21, 40)], DAY: [(h, 10) for h in (0, 4, 8, 12)]}  # UTC
+          MORNING = (6, 40)
+          SLOTS = [MORNING, (9, 10), (13, 10), (17, 10), (21, 10)]  # KST
           LATE_H = 3
           # At 06:40 the last run is 04:34's. With 3 hours that one run missing (03:34's is 3 hours old) would already alarm.
           LATE_MORNING_H = 4
@@ -80,44 +80,39 @@ jobs:
                       return {"ended": ended / 1000 if number else 0, "written": o.get("reportWritten") is True}, 200
               return None, status
 
-          def slot(now, schedule):
-              """When this check was due: GitHub may start a schedule hours late, and at night no analysis runs."""
-              known = SLOTS.get(schedule) or [t for v in SLOTS.values() for t in v]
-              times = [(now - dt.timedelta(days=d)).replace(hour=h, minute=m, second=0, microsecond=0) for d in (0, 1) for h, m in known]
+          def slot(now):
+              """The last time of day in SLOTS, in KST. The hours since then are not judged: at night no analysis runs."""
+              times = [(now.astimezone(KST) - dt.timedelta(days=d)).replace(hour=h, minute=m, second=0, microsecond=0) for d in (0, 1) for h, m in SLOTS]
               return max(t for t in times if t <= now)
 
-          def look(now, schedule):
-              """(what is wrong, whether all is well): all is well needs today's tidy too, a daytime check does not fail for it."""
-              due = slot(now, schedule)
-              morning = (due.hour, due.minute) in SLOTS[MORNING]
+          def look(due):
+              """What is wrong, as {key: text}. A key is told once: the analysis once a slot, the tidy once a day."""
+              at, day = f"{due:%Y-%m-%dT%H:%M}", f"{due:%Y-%m-%d}"
               hourly, hs = report("hourly")
               tidy, ts = report("tidy")
-              wrong = []
+              wrong = {}
               if hourly is None or tidy is None:
-                  wrong.append(f"우편함을 읽지 못했어요 (응답 {hs if hourly is None else ts})")
-              late = False
+                  wrong[f"mailbox-{at}"] = f"우편함을 읽지 못했어요 (응답 {hs if hourly is None else ts})"
               if hourly is not None:
                   hours = max(0.0, (due.timestamp() - hourly["ended"]) / 3600)
-                  late = hours > (LATE_MORNING_H if morning else LATE_H)
-                  print(f"hourly: last run {min(hours, 9999):.1f}h before the check, late={late}")
+                  late = hours > (LATE_MORNING_H if (due.hour, due.minute) == MORNING else LATE_H)
+                  print(f"hourly: last run {min(hours, 9999):.1f}h before {due:%H:%M}, late={late}")
                   if late:
-                      wrong.append(f"분석이 {int(hours)}시간째 없어요" if hourly["ended"] else "분석 기록에 시각이 없어요")
-              ran = written = False
+                      wrong[f"hourly-{at}"] = f"분석이 {int(hours)}시간째 없어요" if hourly["ended"] else "분석 기록에 시각이 없어요"
               if tidy is not None:
-                  ran = dt.datetime.fromtimestamp(tidy["ended"], KST).date() >= due.astimezone(KST).date()
-                  written = ran and tidy["written"]
-                  print(f"tidy: ran today={ran}, report written={written}")
-                  if morning and not written:
-                      wrong.append("오늘 새벽 정리가 보고서를 쓰지 못했어요" if ran else "오늘 새벽 정리가 없어요")
-              return wrong, not wrong and written
+                  ran = dt.datetime.fromtimestamp(tidy["ended"], KST).date() >= due.date()
+                  print(f"tidy: ran that day={ran}, report written={ran and tidy['written']}")
+                  if not (ran and tidy["written"]):
+                      wrong[f"tidy-{day}"] = "오늘 새벽 정리가 보고서를 쓰지 못했어요" if ran else "오늘 새벽 정리가 없어요"
+              return wrong
 
           def main():
               now = dt.datetime.now(dt.timezone.utc)
               if os.environ.get("WATCH_NOW"):
                   now = dt.datetime.fromisoformat(os.environ["WATCH_NOW"]).astimezone(dt.timezone.utc)
-              event, schedule, token = os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("SCHEDULE", ""), os.environ["ISSUE_TOKEN"]
+              event, token = os.environ.get("GITHUB_EVENT_NAME"), os.environ["ISSUE_TOKEN"]
               print(f"actor is the owner: {os.environ.get('GITHUB_ACTOR') == OWNER}")
-              wrong, well = look(now, schedule)
+              wrong = look(slot(now))
               status, issues = call("GET", f"repos/{REPO}/issues?labels={LABEL}&state=all&per_page=100", token)
               listed = status == 200 and isinstance(issues, list)
               issues = [i for i in issues if isinstance(i, dict) and "pull_request" not in i] if listed else []
@@ -127,26 +122,35 @@ jobs:
               marker = f"<!-- fail-once: {once} -->"
               if (event == "schedule" and listed and not wrong and not opened and once != "off" and re.fullmatch(r"[A-Za-z0-9._-]{1,20}", once)
                       and not any(marker in (i.get("body") or "") for i in issues)):
-                  wrong = ["알림이 오는지 보려고 일부러 한 번 낸 실패예요. 고장이 아니고, 다음 확인 때 저절로 닫혀요"]
+                  wrong = {"once": "알림이 오는지 보려고 일부러 한 번 낸 실패예요. 고장이 아니고, 다음 확인 때 저절로 닫혀요"}
               else:
                   marker = ""
 
               if not wrong:
-                  print(f"all well: {well}")
-                  if well:
-                      for n in opened:
-                          call("POST", f"repos/{REPO}/issues/{n}/comments", token, {"body": "정상으로 돌아왔어요."})
-                          s, _ = call("PATCH", f"repos/{REPO}/issues/{n}", token, {"state": "closed"})
-                          print(f"issue closed: {s == 200}")
+                  print("all well: True")
+                  for n in opened:
+                      call("POST", f"repos/{REPO}/issues/{n}/comments", token, {"body": "정상으로 돌아왔어요."})
+                      s, _ = call("PATCH", f"repos/{REPO}/issues/{n}", token, {"state": "closed"})
+                      print(f"issue closed: {s == 200}")
                   return 0
-              for w in wrong:
-                  print(f"::error title=inbox-watch::{w}")
-              text = "\n".join(f"- {w}" for w in wrong)
               if opened:
-                  s, _ = call("POST", f"repos/{REPO}/issues/{opened[0]}/comments", token, {"body": text})
+                  since = (now - dt.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  _, comments = call("GET", f"repos/{REPO}/issues/{opened[0]}/comments?since={since}&per_page=100", token)
+                  before = [i for i in issues if i["number"] == opened[0]] + (comments if isinstance(comments, list) else [])
+                  told = " ".join(t for i in before if isinstance(i, dict) for t in re.findall(r"<!-- told: (.*?) -->", i.get("body") or "")).split()
+                  wrong = {k: w for k, w in wrong.items() if k not in told}
+                  if not wrong:
+                      print("still wrong, told already")  # not a failure: each one sends a mail
+                      return 0
+              for w in wrong.values():
+                  print(f"::error title=inbox-watch::{w}")
+              text = "\n".join(f"- {w}" for w in wrong.values())
+              keys = f"<!-- told: {' '.join(wrong)} -->"
+              if opened:
+                  s, _ = call("POST", f"repos/{REPO}/issues/{opened[0]}/comments", token, {"body": f"{text}\n{keys}"})
               elif listed:
                   call("POST", f"repos/{REPO}/labels", token, {"name": LABEL, "color": "D93F0B"})  # there already: fine
-                  body = text + "\n\n이 이슈는 Claude 밖에서 도는 감시가 열었어요. 정상으로 돌아오면 저절로 닫혀요." + (f"\n{marker}" if marker else "")
+                  body = text + "\n\n이 이슈는 Claude 밖에서 도는 감시가 열었어요. 정상으로 돌아오면 저절로 닫혀요.\n" + (marker or keys)
                   new = {"title": TITLE, "body": body, "labels": [LABEL], "assignees": [OWNER]}
                   s, _ = call("POST", f"repos/{REPO}/issues", token, new)
               else:

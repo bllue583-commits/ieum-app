@@ -4,7 +4,6 @@ import datetime as dt, http.server, json, os, re, subprocess, sys, textwrap, thr
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "..", "..", ".github", "workflows", "inbox-watch.yml")
 KST = dt.timezone(dt.timedelta(hours=9))
-MORNING, DAY = "40 21 * * *", "10 0,4,8,12 * * *"
 SECRET = "현장 이야기 010-0000-0000"
 
 
@@ -46,6 +45,11 @@ class Api(http.server.BaseHTTPRequestHandler):
         if (self.command, path) == ("POST", "/repos/o/app/issues"):
             s.issues.append({"number": 100 + len(s.issues), "state": "open", "title": body["title"], "body": body["body"]})
             return self.answer(201, {})
+        if path == "/repos/o/app/issues/100/comments":
+            if self.command == "GET":
+                return self.answer(200, s.comments)
+            s.comments.append(body)
+            return self.answer(201, {})
         m = re.fullmatch(r"/repos/o/app/issues/(\d+)", path)
         if m and self.command == "PATCH":
             next(i for i in s.issues if i["number"] == int(m.group(1)))["state"] = body["state"]
@@ -58,7 +62,7 @@ class Api(http.server.BaseHTTPRequestHandler):
 class InboxWatchTest(unittest.TestCase):
     def setUp(self):
         self.api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
-        self.api.calls, self.api.issues, self.api.list_status = [], [], 200
+        self.api.calls, self.api.issues, self.api.list_status, self.api.comments = [], [], 200, []
         self.at(hourly=kst(23, 4, 38), tidy=kst(23, 5, 12))
         threading.Thread(target=self.api.serve_forever, daemon=True).start()
         self.addCleanup(self.api.server_close)
@@ -69,9 +73,9 @@ class InboxWatchTest(unittest.TestCase):
             return {"endedMs": int(t.timestamp() * 1000), "note": SECRET, **more}
         self.api.files = {"hourly": r(hourly), "tidy": r(tidy, reportWritten=written)}
 
-    def run_at(self, now, schedule=DAY, event="schedule", once="off"):
+    def run_at(self, now, event="schedule", once="off"):
         env = {"PATH": os.environ["PATH"], "GITHUB_API_URL": f"http://127.0.0.1:{self.api.server_port}", "GITHUB_REPOSITORY": "o/app",
-               "GITHUB_REPOSITORY_OWNER": "o", "GITHUB_ACTOR": "o", "GITHUB_EVENT_NAME": event, "SCHEDULE": schedule if event == "schedule" else "",
+               "GITHUB_REPOSITORY_OWNER": "o", "GITHUB_ACTOR": "o", "GITHUB_EVENT_NAME": event,
                "INBOX": "o/ieum-inbox", "INBOX_TOKEN": "inbox-tok", "ISSUE_TOKEN": "issue-tok", "FAIL_ONCE": once,
                "WATCH_NOW": now.isoformat(), "WATCH_PAUSE_S": "0", "no_proxy": "*", "PYTHONIOENCODING": "utf-8"}
         self.api.calls.clear()
@@ -87,23 +91,23 @@ class InboxWatchTest(unittest.TestCase):
         return [c[2] for c in self.api.calls if c[0] == "POST" and c[1] == path]
 
     def test_a_good_morning(self):
-        self.assertEqual(0, self.run_at(kst(23, 6, 41), MORNING)[0])
+        self.assertEqual(0, self.run_at(kst(23, 6, 41))[0])
         self.assertEqual(["GET"] * 3, [c[0] for c in self.api.calls])
         self.assertEqual({"Bearer inbox-tok"}, {c[3] for c in self.api.calls if "ieum-inbox" in c[1]})
         self.assertEqual({"Bearer issue-tok"}, {c[3] for c in self.api.calls if "/app/" in c[1]})
 
     def test_a_check_that_starts_late_judges_the_time_it_was_due(self):
-        self.assertEqual(0, self.run_at(kst(23, 7, 50), MORNING)[0], "no analysis between 04:34 and 07:34")
+        self.assertEqual(0, self.run_at(kst(23, 7, 50))[0], "no analysis between 04:34 and 07:34")
         self.at(hourly=kst(23, 20, 40), tidy=kst(23, 5, 12))
-        self.assertEqual(0, self.run_at(kst(24, 0, 30), DAY)[0], "21:10's check at half past midnight")
+        self.assertEqual(0, self.run_at(kst(24, 0, 30))[0], "21:10's check at half past midnight")
         self.at(hourly=kst(23, 22, 40), tidy=kst(23, 5, 12))
         self.assertEqual(0, self.run_at(kst(24, 2, 0), event="workflow_dispatch")[0], "by hand at night")
 
     def test_one_missed_run_at_dawn_is_no_alarm(self):
         self.at(hourly=kst(23, 3, 36), tidy=kst(23, 5, 12))
-        self.assertEqual(0, self.run_at(kst(23, 6, 41), MORNING)[0])
+        self.assertEqual(0, self.run_at(kst(23, 6, 41))[0])
         self.at(hourly=kst(22, 22, 38), tidy=kst(23, 5, 12))
-        self.assertEqual(1, self.run_at(kst(23, 6, 41), MORNING)[0], "both missed")
+        self.assertEqual(1, self.run_at(kst(23, 6, 41))[0], "both missed")
 
     def test_the_analysis_stopped(self):
         self.at(hourly=kst(23, 9, 38), tidy=kst(23, 5, 12))
@@ -114,22 +118,38 @@ class InboxWatchTest(unittest.TestCase):
         # Still: a comment on the same issue.
         self.assertEqual(1, self.run_at(kst(23, 17, 12))[0])
         self.assertEqual([], self.posted("/repos/o/app/issues"))
-        self.assertEqual([{"body": "- 분석이 7시간째 없어요"}], self.posted("/repos/o/app/issues/100/comments"))
+        said, = self.posted("/repos/o/app/issues/100/comments")
+        self.assertTrue(said["body"].startswith("- 분석이 7시간째 없어요\n"))
         # Back: closed.
         self.at(hourly=kst(23, 20, 38), tidy=kst(23, 5, 12))
         self.assertEqual(0, self.run_at(kst(23, 21, 12))[0])
         self.assertEqual("closed", self.api.issues[0]["state"])
 
-    def test_the_tidy_is_judged_in_the_morning_and_keeps_the_issue_open(self):
+    def test_a_slot_is_told_once_however_often_it_is_looked_at(self):
+        self.at(hourly=kst(23, 9, 38), tidy=kst(23, 5, 12))
+        self.assertEqual(1, self.run_at(kst(23, 13, 23))[0])
+        code, out = self.run_at(kst(23, 14, 23))
+        self.assertEqual((0, True), (code, "told already" in out), "no second mail")
+        self.assertEqual({"GET"}, {c[0] for c in self.api.calls})
+        self.assertEqual("open", self.api.issues[0]["state"])
+        self.assertEqual(1, self.run_at(kst(23, 17, 23))[0])
+        self.assertEqual(0, self.run_at(kst(23, 18, 23))[0], "told in a comment")
+        self.assertEqual(1, len(self.api.comments))
+
+    def test_a_morning_check_that_starts_four_hours_late_still_tells_of_the_tidy(self):
+        self.at(hourly=kst(26, 10, 38), tidy=kst(25, 5, 12))
+        self.assertEqual(1, self.run_at(kst(26, 10, 50))[0], "the 06:40 one never started")
+        self.assertIn("오늘 새벽 정리가 없어요", self.api.issues[0]["body"])
+
+    def test_the_tidy_is_told_once_a_day_and_keeps_the_issue_open(self):
         self.at(hourly=kst(23, 4, 38), tidy=kst(22, 5, 12))
-        code, _ = self.run_at(kst(23, 6, 41), MORNING)
-        self.assertEqual(1, code)
+        self.assertEqual(1, self.run_at(kst(23, 6, 41))[0])
         self.assertIn("오늘 새벽 정리가 없어요", self.api.issues[0]["body"])
         self.at(hourly=kst(23, 8, 38), tidy=kst(22, 5, 12))
         self.assertEqual(0, self.run_at(kst(23, 9, 12))[0], "once a day is enough")
         self.assertEqual("open", self.api.issues[0]["state"], "but it is not over")
         self.at(hourly=kst(24, 4, 38), tidy=kst(24, 5, 12), written=False)
-        self.assertEqual(1, self.run_at(kst(24, 6, 41), MORNING)[0])
+        self.assertEqual(1, self.run_at(kst(24, 6, 41))[0])
         self.assertIn("보고서를 쓰지 못했어요", self.posted("/repos/o/app/issues/100/comments")[0]["body"])
 
     def test_a_mailbox_that_cannot_be_read_is_a_failure(self):
@@ -139,17 +159,17 @@ class InboxWatchTest(unittest.TestCase):
         self.assertIn("응답 401", self.api.issues[0]["body"])
         self.assertEqual(3, sum("last-run-hourly" in c[1] for c in self.api.calls), "tried again first")
         self.api.files["hourly"] = [1]
-        self.assertEqual(1, self.run_at(kst(23, 9, 12))[0])
+        self.assertEqual(1, self.run_at(kst(23, 13, 12))[0])
 
     def test_no_second_issue_when_the_list_fails(self):
         self.api.list_status = 500
         self.api.files["tidy"] = 404
-        self.assertEqual(1, self.run_at(kst(23, 6, 41), MORNING)[0])
+        self.assertEqual(1, self.run_at(kst(23, 6, 41))[0])
         self.assertEqual({"GET"}, {c[0] for c in self.api.calls})
 
     def test_the_deliberate_failure_happens_once(self):
         self.assertEqual(0, self.run_at(kst(23, 6, 41), event="workflow_dispatch", once="v6.6")[0], "a run by hand proves nothing")
-        self.assertEqual(1, self.run_at(kst(23, 6, 41), MORNING, once="v6.6")[0])
+        self.assertEqual(1, self.run_at(kst(23, 6, 41), once="v6.6")[0])
         self.assertIn("일부러", self.api.issues[0]["body"])
         self.at(hourly=kst(23, 8, 38), tidy=kst(23, 5, 12))
         self.assertEqual(0, self.run_at(kst(23, 9, 12), once="v6.6")[0])
@@ -160,8 +180,7 @@ class InboxWatchTest(unittest.TestCase):
 
     def test_the_file(self):
         t = text()
-        for c in (MORNING, DAY):
-            self.assertIn(f"- cron: '{c}'", t)
+        self.assertEqual(["23 * * * *"], re.findall(r"- cron: '(.*)'", t))
         self.assertIn("permissions:\n  contents: read\n  issues: write\n", t)
         self.assertNotIn("uses:", t, "nothing else runs next to the mailbox's token")
         self.assertEqual(1, t.count("secrets."))
