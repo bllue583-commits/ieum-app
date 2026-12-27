@@ -64,6 +64,7 @@ class R31PrivacyTimeTest:ProtectedTextHostTestBase() {
     private fun settings()=JSONObject().put(PipelineSettingsKeys.CONSENT_GRANTED,true)
     private fun sentJobs(inbox:FakeInbox)=inbox.files.keys.count { it.startsWith(CallInbox.INBOX+"/") }
     private val family="01020009103";private val work="01020009102"
+    /** v7.0.4: past the first 2 hours, where a call without its entry is not sent at all ([SendHold]). */
     private val at=now-3*3_600_000L
 
     @Test fun aRecordingOfAnotherNameNearAnExcludedCallIsForgottenNotSent() {

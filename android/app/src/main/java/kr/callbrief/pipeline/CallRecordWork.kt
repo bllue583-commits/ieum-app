@@ -31,6 +31,8 @@ internal class CallRecordAnalysisRunner(
     private val onNewVersion:(Int)->Unit={ CallUpdate.checkSoon(context) },
     /** This build's version code (tests set another). */
     private val runningCode:Int=kr.callbrief.BuildConfig.VERSION_CODE,
+    /** v7.0.4: a call goes on now ([SendHold.telecomInCall]); null when the phone does not say. */
+    private val inCall:()->Boolean?={ SendHold.telecomInCall(context) },
 ) {
     /** Requests this runner put in the inbox (one batch counts once). */
     var sent=0;private set
@@ -79,16 +81,22 @@ internal class CallRecordAnalysisRunner(
           fun sentNow(id:String) { if(unsentUnlinked.remove(id)) note(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED) }
           // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted at its end.
           val resent=LinkedHashMap<String,Long>()
+          // v7.0.4: the call recordings not sent in this pass because the call log cannot speak about them yet ([SendHold]);
+          // null until the pass came to deciding.
+          var holding:Int?=null
           // Review M1: the exclusion rules kept on the phone, for a number or a name of a file name (exact, PrivacyRules).
           val rules=kr.callbrief.LocalPrivacy.rules(settings())
           val excludedRule:(String?,String?)->Boolean={ name,phone -> if(phone!=null) rules.excluded(phone,phone) else name!=null && rules.excluded(name) }
           try {
-            // v5.0 r31-1 (DESIGN_V8 11-6 M3): this pass's read of the call log is kept for the time check before sending; not
-            // read (null): the calls go up as before (11-3, review H2 of 11/19).
+            // v7.0.4: asked before the call log is read: a call that ends in between then counts as going on, not as "no call,
+            // no entry" (its entry is written only when it ends).
+            val busy=runCatching { inCall() }.getOrNull()
+            // v5.0 r31-1 (DESIGN_V8 11-6 M3): this pass's read of the call log is kept for the time check before sending; the
+            // read failed (null): calls without their entry wait, at most [SendHold.MAX_MS] (v7.0.4; before, they went up).
             val logRead=runCatching { callLog() }.getOrNull()
             // v5.4 (E9): the same rule for the stored entries the phone no longer lists; unread, they are left as they are.
             val storedRule=runCatching { FirstPass.excludedBy(rules) }.getOrNull()
-            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,storedRule) }.getOrNull() }
+            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,storedRule,holdRecent=busy==true) }.getOrNull() }
             var timeFailNoted=timeCheck?.ok==false // the store counted that pass's failure
             // Each edit goes up first; those that went are then taken off in one transaction (review data #2).
             val sentEdits=mutableListOf<String>()
@@ -155,6 +163,7 @@ internal class CallRecordAnalysisRunner(
             runCatching { noteLatency(db) }
             runCatching { takeTidy(store,db,consent,appliedNow) }
 
+            holding=0
             fun due(r:CallRecord):Boolean {
                 // v3.7: mail is gone; a mail record left from before is dropped, not sent.
                 if(r.kind=="메일") { db.dropUnsentMail(r.recordId);return false }
@@ -167,6 +176,9 @@ internal class CallRecordAnalysisRunner(
                 // whatever that pass could read. A check that fails is "not confirmed": the record goes up (review H2).
                 val unlinked=r.kind=="통화" && !db.linked(r.recordId)
                 if(unlinked && runCatching { db.forgetIfExcluded(r,excludedRule) }.getOrDefault(false)) { note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
+                // v7.0.4: an entry is written only when its call ends, so "no excluded call near it" may mean "not known yet"
+                // (12/26: sent 9 minutes into an excluded call). Not this time; before the time check, which wipes words.
+                if(unlinked) SendHold.why(clock(),r.startedMs ?: r.createdMs,r.createdMs,busy,logRead?.size)?.let { note(it.key);holding=(holding ?: 0)+1;return false }
                 // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2, M3): an excluded call near its time in this pass's call log: forgotten or
                 // held (counted by the store). The pass's time check failed, or this one cannot tell: not sent this time.
                 if(unlinked && logRead!=null) {
@@ -174,13 +186,21 @@ internal class CallRecordAnalysisRunner(
                     val v=runCatching { db.verdictByTime(r.recordId,logRead,timeCheck?.pairedExcluded ?: emptySet()) }
                     if(v.isFailure) { if(!timeFailNoted) note(CallRecordStore.PRIVACY_N_TIME_CHECK_FAILED);timeFailNoted=true;return false }
                     v.getOrNull()?.let { db.applyVerdictByTime(r.recordId,it);return false }
+                    // v7.0.4, counted only: a second recording beside an excluded call whose entry another one took.
+                    val pairedNow=timeCheck?.pairedExcluded.orEmpty()
+                    if(pairedNow.isNotEmpty() && runCatching { db.verdictByTime(r.recordId,logRead,emptySet()) }.getOrNull()!=null) note(CallRecordStore.PRIVACY_N_NEAR_PAIRED_EXCLUDED)
                 }
                 if(db.isPersonal(r.counterpartKey)) { db.keepPersonal(r.recordId);if(unlinked) note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
                 if(unlinked && runCatching { db.personalByFileName(r) }.getOrDefault(false)) { db.keepPersonal(r.recordId);note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
                 // Sent and answered (the answer waits to be applied): never again. Sent and silent for 6 hours: again.
                 if(db.receivedMs(r.recordId)!=null) return false
                 val sentBefore=db.sentMs(r.recordId)
-                if(sentBefore==null && unlinked) unsentUnlinked+=r.recordId
+                if(sentBefore==null && unlinked) {
+                    unsentUnlinked+=r.recordId
+                    // v7.0.4, counted only: let go without a read of the call log; begun in the middle of an excluded call.
+                    if(logRead==null) note(CallRecordStore.PRIVACY_N_NO_READ_PASSED)
+                    else if(SendHold.inside(r.startedMs ?: r.createdMs,logRead)) note(CallRecordStore.PRIVACY_N_INSIDE_EXCLUDED)
+                }
                 return sentBefore?.let { clock()-it>=RESEND_MS } ?: true
             }
             val user=userInfo(s)
@@ -254,6 +274,8 @@ internal class CallRecordAnalysisRunner(
                 val late=privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_ROWS] ?: 0
                 if(late>0) o.put(CallRecordStore.PRIVACY_LATE_RULE_LAST,JSONObject().put("ms",clock()).put("rows",late)
                     .put("unlinked",privacyCounts[CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED] ?: 0).toString()) } }
+            // v7.0.4: how many wait now: the call-log work after a call asks for a pass when there are any.
+            holding?.let { n -> if(settings().optInt(SendHold.HOLDING_KEY,0)!=n) runCatching { save { it.put(SendHold.HOLDING_KEY,n) } } }
             if(consent) runCatching { warnIfStalled(db) } // from data on the phone, whatever failed above
             if(sent>0) runCatching { afterSend() }
             // v6.4: an item made or moved, or hidden in the night: the next line before an agreed time is set again.
@@ -519,6 +541,42 @@ internal fun tidyWindow(now:Long):Boolean {
 internal fun tidyHash(state:JSONObject):String {
     val body=JSONObject(state.toString()).apply { remove("generatedMs") }.toString()
     return java.security.MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).joinToString("") { "%02x".format(it) }
+}
+
+/** v7.0.4 (ieum-design-v7.0.4-hold): when a call recording without its call-log entry is not sent yet. The phone writes the
+ * entry only when the call ends, so until then the log cannot tell an excluded call from one it does not know. Only "not in
+ * this pass": the record stays TRANSCRIBED and nothing is wiped; what stays unknown goes up in the end (user 11/19). */
+internal object SendHold {
+    /** After the recording's start: longer than most calls, and past the moments the entry takes to be written. */
+    const val SETTLE_MS=2*3_600_000L
+    /** During a call, or with the call log unread; also the most any record waits after it was stored (the stall warning
+     * comes at 6 hours). */
+    const val MAX_MS=3*3_600_000L
+    /** Settings key: how many the last pass held. */
+    const val HOLDING_KEY="privacyHoldingNow"
+    /** [key]: its counter in settings (one for each recording and pass). */
+    enum class Why(val key:String) { SETTLE("privacyHeldSettle"),IN_CALL("privacyHeldInCall"),NO_READ("privacyHeldNoRead") }
+    /** A call goes on; null when the phone does not say (no READ_PHONE_STATE, an error). */
+    fun telecomInCall(context:Context):Boolean? {
+        if(context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+        return runCatching { context.getSystemService(android.telecom.TelecomManager::class.java)?.isInCall }.getOrNull()
+    }
+    /** Pure. [logRows]: entries in this pass's read of the call log (null: the read failed; 0: no permission, waiting tells
+     * nothing). Ages are taken either way, so a recording dated ahead by a wrong clock is not held for good. */
+    fun why(now:Long,startedMs:Long,createdMs:Long,inCall:Boolean?,logRows:Int?):Why? {
+        if(kotlin.math.abs(now-createdMs)>=MAX_MS) return null
+        return when {
+            logRows==null -> Why.NO_READ
+            logRows==0 -> null
+            inCall==true && recent(now,startedMs) -> Why.IN_CALL
+            kotlin.math.abs(now-startedMs)<SETTLE_MS -> Why.SETTLE
+            else -> null
+        }
+    }
+    /** May belong to the call going on: not held against the call log during it. */
+    fun recent(now:Long,startedMs:Long)=kotlin.math.abs(now-startedMs)<MAX_MS
+    /** Counted only: begun during an answered excluded call of [log], too late after its start for the time check's window. */
+    fun inside(atMs:Long,log:List<FirstPass.LogEntry>)=log.any { it.excluded && FirstPass.answered(it) && atMs>it.startMs+120_000L && atMs<=it.startMs+it.durationMs }
 }
 
 internal class CallAnalysisWork(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
