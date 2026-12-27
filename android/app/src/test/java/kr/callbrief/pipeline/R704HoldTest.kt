@@ -122,6 +122,15 @@ class R704HoldTest:ProtectedTextHostTestBase() {
         assertEquals(0,sent());assertFalse(linked("x"));assertEquals(1L,n(CallRecordStore.PRIVACY_N_MATCH_SKIPPED))
     }
 
+    @Test fun aSecondRecordingOfAnExcludedCallIsHeldAndForgottenInTheNextPass() {
+        seed("f",file("우리집",at+5_000),12*min,at+15*min);seed("x",file("홍길동",at+11_000),20_000,at+15*min)
+        val log=listOf(earlier,entry(2,family,"우리집",at,12*min,excluded=true))
+        pass(at+15*min,false,log)
+        assertEquals(0,sent());assertNull(record("f"))
+        pass(at+75*min,false,log)
+        assertEquals(0,sent());assertNull(record("x"))
+    }
+
     @Test fun aRecordingTiedBeforeTheCallGoesUpDuringIt() {
         seed("w",file("김과장",at-20*min),2*min,at-10*min)
         val log=listOf(earlier,entry(2,work,"김과장",at-20*min,2*min))

@@ -78,7 +78,9 @@ internal class CallRecordAnalysisRunner(
           fun note(key:String) { privacyCounts[key]=(privacyCounts[key] ?: 0)+1 }
           // Review L: unpaired calls are counted once they really went up (after markSent).
           val unsentUnlinked=HashSet<String>()
-          fun sentNow(id:String) { if(unsentUnlinked.remove(id)) note(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED) }
+          // v7.0.4, counted only, with them: let go without a read of the call log; begun in the middle of an excluded call.
+          val openWhy=HashMap<String,String>()
+          fun sentNow(id:String) { if(unsentUnlinked.remove(id)) note(CallRecordStore.PRIVACY_N_UPLOADED_UNLINKED);openWhy.remove(id)?.let(::note) }
           // v5.4 D1: calls sent again in this pass (recording id → the upload time being overwritten), noted at its end.
           val resent=LinkedHashMap<String,Long>()
           // v7.0.4: the call recordings not sent in this pass because the call log cannot speak about them yet ([SendHold]);
@@ -178,7 +180,9 @@ internal class CallRecordAnalysisRunner(
                 if(unlinked && runCatching { db.forgetIfExcluded(r,excludedRule) }.getOrDefault(false)) { note(CallRecordStore.PRIVACY_N_KEPT_BY_NAME);return false }
                 // v7.0.4: an entry is written only when its call ends, so "no excluded call near it" may mean "not known yet"
                 // (12/26: sent 9 minutes into an excluded call). Not this time; before the time check, which wipes words.
-                if(unlinked) SendHold.why(clock(),r.startedMs ?: r.createdMs,r.createdMs,busy,logRead?.size)?.let { note(it.key);holding=(holding ?: 0)+1;return false }
+                if(unlinked) SendHold.why(clock(),r.startedMs ?: r.createdMs,r.createdMs,busy,logRead?.size)?.let {
+                    if(db.sentMs(r.recordId)==null) { note(it.key);holding=(holding ?: 0)+1 } // one sent before only waits for its answer
+                    return false }
                 // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2, M3): an excluded call near its time in this pass's call log: forgotten or
                 // held (counted by the store). The pass's time check failed, or this one cannot tell: not sent this time.
                 if(unlinked && logRead!=null) {
@@ -197,9 +201,8 @@ internal class CallRecordAnalysisRunner(
                 val sentBefore=db.sentMs(r.recordId)
                 if(sentBefore==null && unlinked) {
                     unsentUnlinked+=r.recordId
-                    // v7.0.4, counted only: let go without a read of the call log; begun in the middle of an excluded call.
-                    if(logRead==null) note(CallRecordStore.PRIVACY_N_NO_READ_PASSED)
-                    else if(SendHold.inside(r.startedMs ?: r.createdMs,logRead)) note(CallRecordStore.PRIVACY_N_INSIDE_EXCLUDED)
+                    if(logRead==null) openWhy[r.recordId]=CallRecordStore.PRIVACY_N_NO_READ_PASSED
+                    else if(SendHold.inside(r.startedMs ?: r.createdMs,logRead)) openWhy[r.recordId]=CallRecordStore.PRIVACY_N_INSIDE_EXCLUDED
                 }
                 return sentBefore?.let { clock()-it>=RESEND_MS } ?: true
             }
