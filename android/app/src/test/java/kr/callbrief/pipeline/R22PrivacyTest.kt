@@ -296,7 +296,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
             assertEquals(setOf(1L,2L),stored(db))
             assertTrue(db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") }.isEmpty())
             // No rule given (not read): left alone too.
-            db.reconcileCallLog(emptyList(),null);assertEquals(setOf(1L,2L),stored(db))
+            db.reconcileCallLog(emptyList(),storedExcluded=null);assertEquals(setOf(1L,2L),stored(db))
         }
     }
 }
