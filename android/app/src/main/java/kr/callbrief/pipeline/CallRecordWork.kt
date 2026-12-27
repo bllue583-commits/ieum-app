@@ -98,7 +98,7 @@ internal class CallRecordAnalysisRunner(
             val logRead=runCatching { callLog() }.getOrNull()
             // v5.4 (E9): the same rule for the stored entries the phone no longer lists; unread, they are left as they are.
             val storedRule=runCatching { FirstPass.excludedBy(rules) }.getOrNull()
-            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,storedRule,holdRecent=busy==true) }.getOrNull() }
+            val timeCheck=logRead?.let { l -> runCatching { db.reconcileCallLog(l,busy==true,storedRule) }.getOrNull() }
             var timeFailNoted=timeCheck?.ok==false // the store counted that pass's failure
             // Each edit goes up first; those that went are then taken off in one transaction (review data #2).
             val sentEdits=mutableListOf<String>()

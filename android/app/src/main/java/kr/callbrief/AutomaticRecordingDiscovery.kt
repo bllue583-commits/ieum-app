@@ -253,7 +253,7 @@ class CallLogDiscoveryWorker(context:Context,parameters:WorkerParameters):Worker
             // v7.0.4: the call is over and its entry is there: recordings that waited for it are decided now, not at the hourly tick.
             // Before the match: that one may fail, the pass reads the log on its own.
             if(!busy && s.optInt(kr.callbrief.pipeline.SendHold.HOLDING_KEY,0)>0) kr.callbrief.pipeline.CallPipelineStartup.enqueueAnalysis(app)
-            kr.callbrief.IeumApplication.store(app).reconcileCallLog(kr.callbrief.pipeline.FirstPass.readCallLog(app,rules),kr.callbrief.pipeline.FirstPass.excludedBy(rules),holdRecent=busy) }
+            kr.callbrief.IeumApplication.store(app).reconcileCallLog(kr.callbrief.pipeline.FirstPass.readCallLog(app,rules),busy,kr.callbrief.pipeline.FirstPass.excludedBy(rules)) }
         // Success even on a failed pass: the next trigger is appended to this work and would fail with it. The code stays.
         return Result.success(workDataOf("automation_state" to code))
     }

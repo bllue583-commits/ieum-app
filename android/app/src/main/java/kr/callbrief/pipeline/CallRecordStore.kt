@@ -1563,11 +1563,11 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
     /** Stores the call log and ties each recorded call to its entry. A call known only by a phone-book name gets
      * the entry's number as its key, so it reaches the same person as calls named by number. */
     fun reconcileCallLog(log:List<FirstPass.LogEntry>,
-                         /** v5.4 (E9): [FirstPass.excludedBy] for the stored entries the phone no longer lists (null: left alone). */
-                         storedExcluded:((number:String?,name:String?)->Boolean)?=null,
                          /** v7.0.4: a call goes on: recordings that may be of it ([SendHold.recent]) are left out this time (their
                           * entry is not written yet, and a short piece could be tied to the call just before it). */
-                         holdRecent:Boolean=false):TimeCheck {
+                         holdRecent:Boolean=false,
+                         /** v5.4 (E9): [FirstPass.excludedBy] for the stored entries the phone no longer lists (null: left alone). */
+                         storedExcluded:((number:String?,name:String?)->Boolean)?=null):TimeCheck {
         var stats:FirstPass.MatchStats?=null
         val (open,pairedExcluded)=reconcileInTransaction(log,storedExcluded,holdRecent) { stats=it }
         // v5.0 r31-1 (DESIGN_V8 11-3, 11-6 H2): the time check in a transaction of its own, so its failure keeps the pairing
