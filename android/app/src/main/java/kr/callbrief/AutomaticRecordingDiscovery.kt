@@ -248,8 +248,12 @@ class CallLogDiscoveryWorker(context:Context,parameters:WorkerParameters):Worker
         val code=AutomaticRecordingDiscovery.runCallLogTrigger(applicationContext,{isStopped},{active=it})
         // A call that just ended (a missed one too) is in the call list soon, without the screen matching the log (r8-1).
         if(!isStopped && !BuildConfig.LOCAL_PREVIEW) runCatching { val app=applicationContext
-            val rules=LocalPrivacy.rules(SecureSettings(app).snapshot())
-            kr.callbrief.IeumApplication.store(app).reconcileCallLog(kr.callbrief.pipeline.FirstPass.readCallLog(app,rules),kr.callbrief.pipeline.FirstPass.excludedBy(rules)) }
+            val s=SecureSettings(app).snapshot();val rules=LocalPrivacy.rules(s)
+            val busy=kr.callbrief.pipeline.SendHold.telecomInCall(app)==true // v7.0.4: before the call log is read
+            // v7.0.4: the call is over and its entry is there: recordings that waited for it are decided now, not at the hourly tick.
+            // Before the match: that one may fail, the pass reads the log on its own.
+            if(!busy && s.optInt(kr.callbrief.pipeline.SendHold.HOLDING_KEY,0)>0) kr.callbrief.pipeline.CallPipelineStartup.enqueueAnalysis(app)
+            kr.callbrief.IeumApplication.store(app).reconcileCallLog(kr.callbrief.pipeline.FirstPass.readCallLog(app,rules),busy,kr.callbrief.pipeline.FirstPass.excludedBy(rules)) }
         // Success even on a failed pass: the next trigger is appended to this work and would fail with it. The code stays.
         return Result.success(workDataOf("automation_state" to code))
     }

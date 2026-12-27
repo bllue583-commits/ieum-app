@@ -255,7 +255,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
             db.takePrivacyNotes()
             // The phone now lists only a newer call; the user excludes the family number.
             val rules=phoneRule(family)
-            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),FirstPass.excludedBy(rules))
+            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),storedExcluded=FirstPass.excludedBy(rules))
             assertEquals("the excluded entry goes, the other dropped one stays",setOf(2L,3L),stored(db))
             assertFalse(db.linked(rid("x")))
             // Unlinked, the recording meets the send gate: the same rule forgets it.
@@ -264,7 +264,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
             assertEquals(mapOf(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS to 1L,CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED to 1L),
                 db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") })
             // Nothing left to remove: no count on the next pass.
-            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),FirstPass.excludedBy(rules))
+            db.reconcileCallLog(listOf(entry(3,work,"현장",now-min,min)),storedExcluded=FirstPass.excludedBy(rules))
             assertTrue(db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") }.isEmpty())
         }
     }
@@ -275,7 +275,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
         CallRecordStore(context){ now }.use { it.reconcileCallLog(log) }
         seed("p",file("박반장",now-3*3_600_000L),2*min)
         CallRecordStore(context){ now }.use { db ->
-            db.reconcileCallLog(listOf(entry(3,work,null,now-10*3_600_000L,min)),FirstPass.excludedBy(aliasRule("우리집")))
+            db.reconcileCallLog(listOf(entry(3,work,null,now-10*3_600_000L,min)),storedExcluded=FirstPass.excludedBy(aliasRule("우리집")))
             assertEquals(setOf(2L,3L),stored(db))
             assertNotEquals("the phone-book name must not give the excluded entry's number",friend,db.record(rid("p"))!!.counterpartKey)
         }
@@ -296,7 +296,7 @@ class R22PrivacyTest:ProtectedTextHostTestBase() {
             assertEquals(setOf(1L,2L),stored(db))
             assertTrue(db.takePrivacyNotes().filterKeys { it.startsWith("privacyLateRule") }.isEmpty())
             // No rule given (not read): left alone too.
-            db.reconcileCallLog(emptyList(),null);assertEquals(setOf(1L,2L),stored(db))
+            db.reconcileCallLog(emptyList(),storedExcluded=null);assertEquals(setOf(1L,2L),stored(db))
         }
     }
 }

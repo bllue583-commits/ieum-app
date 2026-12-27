@@ -497,6 +497,13 @@ internal object PhoneStatus {
         .put("lateRuleRows",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_ROWS,0)).put("lateRuleUnlinked",s.optLong(CallRecordStore.PRIVACY_N_LATE_RULE_UNLINKED,0))
         .put("lateRuleLast",runCatching { JSONObject(s.optString(CallRecordStore.PRIVACY_LATE_RULE_LAST)).let { l ->
             JSONObject().put("ms",l.optLong("ms")).put("rows",l.optLong("rows")).put("unlinked",l.optLong("unlinked")) } }.getOrNull() ?: JSONObject.NULL)
+        // v7.0.4: calls not sent yet because the call log could not speak about them (each recording and pass counts; `now`: the
+        // last pass), and the holes left open, counted only.
+        .put("hold",JSONObject().put("settle",s.optLong(SendHold.Why.SETTLE.key,0)).put("inCall",s.optLong(SendHold.Why.IN_CALL.key,0))
+            .put("noRead",s.optLong(SendHold.Why.NO_READ.key,0)).put("now",s.optInt(SendHold.HOLDING_KEY,0))
+            .put("matchSkipped",s.optLong(CallRecordStore.PRIVACY_N_MATCH_SKIPPED,0)).put("noReadPassed",s.optLong(CallRecordStore.PRIVACY_N_NO_READ_PASSED,0)))
+        .put("open",JSONObject().put("pairedNearExcluded",s.optLong(CallRecordStore.PRIVACY_N_PAIRED_NEAR_EXCLUDED,0))
+            .put("nearPairedExcluded",s.optLong(CallRecordStore.PRIVACY_N_NEAR_PAIRED_EXCLUDED,0)).put("insideExcluded",s.optLong(CallRecordStore.PRIVACY_N_INSIDE_EXCLUDED,0)))
     /** v3.8 r18-lock: the certificate check and the number hash salt, yes/no and counts only (never the salt). */
     internal fun security(s:JSONObject):JSONObject { val o=UpdateCert.heartbeat(s);val p=kr.callbrief.LocalPrivacy.heartbeat(s)
         for(k in p.keys()) o.put(k,p.get(k));return o }
