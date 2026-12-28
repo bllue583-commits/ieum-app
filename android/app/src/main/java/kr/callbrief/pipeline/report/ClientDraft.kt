@@ -33,11 +33,14 @@ internal object ClientDraft {
     /** [draft], or why there is none ([drop], a code); both null: the report has no draft. */
     data class Read(val draft:Draft?,val drop:String?=null)
 
-    private val MONEY=Regex("\\d\\s*(?:원|만|천|백|억|%|퍼센트|프로(?!젝|그))|[십백천만억]\\s*원(?![가-힣]*형)|대금|기성|입금|선지급|단가")
-    private val REASON=Regex("때문|탓|실수|달라(?![지진졌집질])|바람에|인해|관계로|사정")
+    /** The same as report_check.py's CLIENT_MONEY_RE and CLIENT_REASON_RE. */
+    private val MONEY=Regex("\\d\\s*(?:원|만|천|백|억|%|퍼센트|프로(?!젝|그))|[십백천만억]\\s*원(?![가-힣]*형)|[십백천]\\s*만(?![가-힣])|" +
+        "[일이삼사오육칠팔구십백천]\\s*(?:억|퍼센트|프로(?!젝|그))|(?:비용|금액)[가-힣 ]*[일이삼사오육칠팔구십백천]{2}|" +
+        "(?:두|세|네|몇|\\d)\\s*배(?![가-힣]*[관선수전])|대금|기성|입금|선지급|단가")
+    private val REASON=Regex("때문|탓|실수(?!량|전)|달라(?![지진졌집질고는])|바람에|(?<!확)인해|관계로|사정")
     /** Dates and numbers with their unit; a digit left over after these is a number nobody can check. */
-    private val DATED=Regex("(?:\\d{1,2}월\\s*)?\\d{1,2}\\s*일?\\s*[~∼-]\\s*\\d{1,2}\\s*일|(?:\\d{1,2}월\\s*)?\\d{1,2}\\s*일|\\d{1,2}월\\s*(?:초|중순|말|중)|(?<!\\d)\\d{1,2}/\\d{1,2}(?!\\d)|" +
-        "\\d+(?:[.,]\\d+)?\\s*(?:시|분|층|동|호|차|대|개|곳|명|주|번|회|장|mm|cm|m|톤)")
+    private val DATED=Regex("(?<!\\d)\\d{1,2}(?:/\\d{1,2}\\s*[~∼-]\\s*\\d{1,2}(?![\\d/])|:\\d{2}(?!\\d))|(?:\\d{1,2}월\\s*)?\\d{1,2}\\s*일?\\s*[~∼-]\\s*\\d{1,2}\\s*일|(?:\\d{1,2}월\\s*)?\\d{1,2}\\s*일|\\d{1,2}월\\s*(?:초|중순|말|중)|(?<!\\d)\\d{1,2}/\\d{1,2}(?!\\d)|" +
+        "\\d+(?:[.,]\\d+)?\\s*(?:시|분|층|동|호|차|대|개|곳|명|주|번|회|장|단계|공구|구간|세대|월|mm|cm|m|톤)")
     private val END=Regex("니다\\.?$")
     private val AT=Regex("([01]\\d|2[0-3]):[0-5]\\d")
 

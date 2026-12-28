@@ -279,21 +279,32 @@ CLIENT_MEETING_RE = re.compile(r"발주처\s*(공정\s*)?회의|공정\s*회의"
 CLIENT_AT_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 CLIENT_TIME_RE = re.compile(r"(오전|오후)?\s*(\d{1,2})(?::(\d{2})|\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?)")
 CLIENT_SRC_RE = re.compile(r"^(?:(today|yesterday|late|inProgress|calls|waiting|changed)\[(\d+)\]|week\[(\d+)\]\.items\[(\d+)\])$")
-CLIENT_MONEY_RE = re.compile(r"\d\s*(?:원|만|천|백|억|%|퍼센트|프로(?!젝|그))|[십백천만억]\s*원(?![가-힣]*형)|대금|기성|입금|선지급|단가")
-CLIENT_REASON_RE = re.compile(r"때문|탓|실수|달라(?![지진졌집질])|바람에|인해|관계로|사정")
-CLIENT_FUZZY_RE = re.compile(r"목표|쯤|예상|정도|미정|불확실|확인 필요")
+CLIENT_CANCELLED_RE = re.compile(r"취소|연기")
+# Kept the same as ClientDraft.kt's MONEY and REASON.
+CLIENT_MONEY_RE = re.compile(r"\d\s*(?:원|만|천|백|억|%|퍼센트|프로(?!젝|그))|[십백천만억]\s*원(?![가-힣]*형)|[십백천]\s*만(?![가-힣])|"
+                             r"[일이삼사오육칠팔구십백천]\s*(?:억|퍼센트|프로(?!젝|그))|(?:비용|금액)[가-힣 ]*[일이삼사오육칠팔구십백천]{2}|"
+                             r"(?:두|세|네|몇|\d)\s*배(?![가-힣]*[관선수전])|대금|기성|입금|선지급|단가")
+CLIENT_REASON_RE = re.compile(r"때문|탓|실수(?!량|전)|달라(?![지진졌집질고는])|바람에|(?<!확)인해|관계로|사정")
+# A date that is not settled. "쯤" and "정도" count only on the date itself ("9일쯤"), not on an hour or an amount ("5대 정도").
+CLIENT_FUZZY_RE = re.compile(r"목표|예상|미정|불확실|확인 필요|재협의|이나 |(?:\d일|\d/\d{1,2}|[월화수목금토일]요일|주|초|순|말)\s*(?:쯤|정도|경)")
+# A line with a date says how sure the date is.
+CLIENT_GRADE_RE = re.compile(r"목표|예상|미정|예정|확정은 아닙니다")
+CLIENT_WHEN_RE = re.compile(r"(?:이번|다음|다다음)\s?(?:주|달)|주말|연말|월말|글피|열흘|이틀|사흘|보름|오전|오후")
+CLIENT_COUNT_RE = re.compile(r"(?<![가-힣])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?(?:대(?!상)|개|명|곳|장(?!소|비)|번|층|동|차례)")
 CLIENT_PHRASES = ("정해지면 말씀드리겠습니다", "금액은 정리해 따로 말씀드리겠습니다", "확인 부탁드립니다")
 CLIENT_PROMISE_RE = re.compile(r"겠습니다|드릴|드리|부탁")
-CLIENT_DOING_RE = re.compile(r"([가-힣]+) 중(?=입니다|이며|이고|이라|인|에|[\s.,]|$)|([가-힣]{2,})중(?=입니다|이며|이고|이라|인\s)")
+CLIENT_DOING_RE = re.compile(r"[가-힣]+ 중(?! 하나| 한 | 어느)(?=입니다|이며|이고|이라|인|에|으로|[\s.,]|$)|[가-힣]{2,}중(?=입니다|이며|이고|이라|인\s|에|으로)")
+CLIENT_GOING_RE = re.compile(r"([가-힣]+)하고 있")
 CLIENT_PART_RE = re.compile(r"(\d{1,2})월\s*(초|중순|말|중)(?![가-힣]*일)")
-# "1월 27~29일", "1월 27일", "29일", "1/27": month (or none), day, last day of a range (or none).
-CLIENT_DATE_RE = re.compile(r"(?:(\d{1,2})월\s*)?(\d{1,2})\s*(?:일)?\s*[~∼-]\s*(\d{1,2})\s*일|(?:(\d{1,2})월\s*)?(\d{1,2})\s*일|(?<!\d)(\d{1,2})/(\d{1,2})(?!\d)")
-CLIENT_UNIT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(시|분|층|동|호|차|대|개|곳|명|주|번|회|장|mm|cm|m|톤)")
+# "1/27~29", "1월 27~29일", "1월 27일", "29일", "1/27": month (or none), day, last day of a range (or none).
+CLIENT_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})\s*[~∼-]\s*(\d{1,2})(?![\d/])|(?:(\d{1,2})월\s*)?(\d{1,2})\s*(?:일)?\s*[~∼-]\s*(\d{1,2})\s*일|(?:(\d{1,2})월\s*)?(\d{1,2})\s*일|(?<!\d)(\d{1,2})/(\d{1,2})(?!\d)")
+CLIENT_UNIT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(시|분|층|동|호|차|대|개|곳|명|주|번|회|장|단계|공구|구간|세대|월|mm|cm|m|톤)")
+CLIENT_CLOCK_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
 CLIENT_WEEKDAY_RE = re.compile(r"([월화수목금토일])요일")
 CLIENT_NEAR = (("오늘", 0), ("내일", 1), ("모레", 2), ("어제", -1))
 # Words in a `who` that name no one: titles, and what a side is called instead of its name.
 CLIENT_TITLES = ("대표", "대표이사", "이사", "소장", "단장", "부장", "과장", "차장", "팀장", "실장", "반장", "사장", "전무", "상무", "주임", "대리", "기사", "사원", "직원", "담당자")
-CLIENT_ROLES = ("발주처", "감리단", "설계사", "시공사", "사무소", "사무실", "레미콘", "크레인", "지게차", "포크레인", "엘리베이터", "승강기", "협력사")
+CLIENT_ROLES = ("발주처", "본사", "감리", "현장", "설계", "설비", "전기", "현장소장", "안전팀장", "감리단", "설계사", "시공사", "사무소", "사무실", "레미콘", "크레인", "지게차", "포크레인", "엘리베이터", "승강기", "협력사")
 
 
 def squeeze(text):
@@ -318,27 +329,39 @@ def client_names(report, ledger=None):
 
     def person(v):
         # "바닥재 시공업체" describes a side; it is no name.
-        if not isinstance(v, str) or v.strip().endswith("업체"):
+        if not isinstance(v, str) or v.strip().endswith(("업체", "담당")):
             return
-        people.update(re.split(r"[\s()/,]+", v))
+        words = [w for w in re.split(r"[\s()/,]+", v) if w]
+        for i, w in enumerate(words):
+            title = max((t for t in CLIENT_TITLES if w.endswith(t)), key=len, default="")
+            bare = w[:len(w) - len(title)]
+            # Two-letter words of a `who` ("장비", "판넬") are words of the site, so a short name counts only with its title.
+            if len(bare) >= 3:
+                people.add(bare)
+            elif bare and title:
+                people.add(w)
+            elif bare and i + 1 < len(words) and words[i + 1] in CLIENT_TITLES:
+                people.add(w + words[i + 1])
+
+    def company(v):
+        if isinstance(v, str):
+            companies.add(squeeze(re.sub(r"\((?:주|유)\)|㈜|주식회사|[()]", "", v)))
     for section in ("yesterday", "today", "check", "late", "calls", "waiting", "doneCheck"):
         for item in report.get(section) or [] if isinstance(report.get(section), list) else []:
             if isinstance(item, dict):
                 person(item.get("who"))
-                companies.add(item.get("company"))
+                company(item.get("company"))
     if isinstance(ledger, dict):
         for c in ledger.get("companies") or []:
             if isinstance(c, dict):
-                companies.add(c.get("name"))
+                for v in [c.get("name")] + list(c.get("aliases") or []):
+                    company(v)
         for p in ledger.get("people") or []:
             if isinstance(p, dict):
-                companies.add(p.get("company"))
+                company(p.get("company"))
                 for v in [p.get("name")] + list(p.get("aliases") or []):
                     person(v)
-    whole = {squeeze(c) for c in companies if isinstance(c, str)}
-    # A person's name has three letters or more; two-letter words of a `who` ("장비", "판넬") are words of the site.
-    names = {w for w in people if len(w) >= 3 and not w.endswith(CLIENT_TITLES)}
-    return {n for n in whole | names if len(n) >= 2 and n not in CLIENT_ROLES and n not in CLIENT_TITLES}
+    return {n for n in companies | people if len(n) >= 2 and n not in CLIENT_ROLES and n not in CLIENT_TITLES}
 
 
 def client_dates(text):
@@ -346,6 +369,10 @@ def client_dates(text):
     out = []
     for m in CLIENT_DATE_RE.finditer(text):
         g = m.groups()
+        if g[0]:
+            out += [(int(g[0]), int(g[1])), (int(g[0]), int(g[2]))]
+            continue
+        g = g[3:]
         if g[1]:
             out += [(int(g[0]) if g[0] else None, int(g[1])), (int(g[0]) if g[0] else None, int(g[2]))]
         elif g[4]:
@@ -376,11 +403,11 @@ def client_source(report, src):
 
 
 def client_times(text):
-    """The "HH:MM" readings of the times in a schedule line ("10시", "오후 2시 반"; "2시" alone reads as both)."""
+    """The times in a schedule line as "HH:MM" ("10시", "오후 2시 반"; "2시" alone is the afternoon)."""
     out = set()
     for half, hour, minute, minute_word, thirty in CLIENT_TIME_RE.findall(text):
         h, mi = int(hour), int(minute or minute_word or (30 if thirty else 0))
-        for v in ({h % 12 + 12} if half == "오후" else {h} if half or h > 7 else {h, h + 12}):
+        for v in ({h % 12 + 12} if half == "오후" else {h} if half or h > 6 else {h + 12}):
             out.add("%02d:%02d" % (v, mi))
     return out
 
@@ -409,23 +436,41 @@ def client_line_problems(p, text, sources, day, names):
         out.append(f"{p}: 정해진 세 말 밖의 약속이나 부탁")
     basis = " ".join(s[0] for s in sources)
     flat_basis = squeeze(basis)
-    if "예정입니다" in flat and CLIENT_FUZZY_RE.search(basis):
-        out.append(f"{p}: 근거 줄은 목표나 예상인데 '예정입니다'")
+    for m in CLIENT_GOING_RE.finditer(text):
+        if m.group(1) not in flat_basis:
+            out.append(f"{p}: 근거 줄에 없는 '~하고 있음'")
     for m in CLIENT_DOING_RE.finditer(text):
         if squeeze(m.group(0)) not in flat_basis:
             out.append(f"{p}: 근거 줄에 없는 '~중'")
     # Numbers: a date of the sources, or the number with its unit as a source has it; anything else is not known to be right.
-    dates = {(d.month, d.day) for _, d, _ in sources if d} | set(client_dates(basis))
+    dates = {(d.month, d.day) for _, d, _ in sources if d}
+    for m, d in client_dates(basis):
+        dates.add((m, d))
+        if m is None and day is not None:
+            # "10일" of a source is the nearest such day, from a week back on.
+            near = [x for x in (day + datetime.timedelta(days=n) for n in range(-7, 31)) if x.day == d]
+            dates.update((x.month, x.day) for x in near[:1])
     days = {d for _, d in dates}
+    if (client_dates(text) or CLIENT_WEEKDAY_RE.search(text)) and not CLIENT_GRADE_RE.search(text):
+        out.append(f"{p}: 날짜가 있는데 예정, 목표, 예상, 미정이 없음")
+    # "예정" for a date that its own part of a source calls a goal or a guess.
+    parts = [(set(client_dates(x)) or ({(d.month, d.day)} if d else set()), x) for s, d, _ in sources for x in s.split(",")]
+    for clause in re.split(r"[,.]", text):
+        if "예정" in clause and any(d == d2 and (m is None or m2 is None or m == m2) and CLIENT_FUZZY_RE.search(x)
+                                  for m, d in client_dates(clause) for have, x in parts for m2, d2 in have):
+            out.append(f"{p}: 근거 줄은 목표나 예상인데 '예정'")
+    for m in list(CLIENT_WHEN_RE.finditer(text)) + list(CLIENT_COUNT_RE.finditer(text)) + list(CLIENT_CLOCK_RE.finditer(text)):
+        if squeeze(m.group(0)) not in flat_basis:
+            out.append(f"{p}: 근거 줄에 없는 때나 수")
     left = text
     for m in CLIENT_PART_RE.finditer(text):
         if squeeze(m.group(0)) not in flat_basis:
             out.append(f"{p}: 근거 줄에 없는 날짜")
     left = CLIENT_PART_RE.sub(" ", left)
     for month, d in client_dates(left):
-        if (month, d) not in dates and not ((month is None or (None, d) in dates) and d in days):
+        if (month, d) not in dates and not (month is None and d in days):
             out.append(f"{p}: 근거 줄에 없는 날짜")
-    left = CLIENT_DATE_RE.sub(" ", left)
+    left = CLIENT_CLOCK_RE.sub(" ", CLIENT_DATE_RE.sub(" ", left))
     units = {squeeze(m.group(0)) for m in CLIENT_UNIT_RE.finditer(basis)}
     for m in CLIENT_UNIT_RE.finditer(left):
         if squeeze(m.group(0)) not in units:
@@ -456,7 +501,7 @@ def check_client(report, ledger=None):
         day = None
     week = report.get("week")
     meeting = [i for d in week if isinstance(d, dict) and d.get("date") == report.get("day") and isinstance(d.get("items"), list)
-               for i in d["items"] if isinstance(i, str) and CLIENT_MEETING_RE.search(i)] if isinstance(week, list) else []
+               for i in d["items"] if isinstance(i, str) and CLIENT_MEETING_RE.search(i) and not CLIENT_CANCELLED_RE.search(i)] if isinstance(week, list) else []
     if not meeting:
         out.append("client: 오늘 일정에 발주처 회의가 없음")
     at = client.get("at")

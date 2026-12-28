@@ -1034,10 +1034,10 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals("SHAPE",ClientDraft.read(JSONObject().put("client","글")).drop);assertEquals("SHAPE",ClientDraft.read(JSONObject().put("client",client())).drop)
         assertEquals("SHAPE",drop("시공 예정"));assertEquals("SHAPE",drop("가".repeat(69)+"니다"));assertEquals("SHAPE",drop(*Array(5) { "시공합니다." }))
         assertEquals("three texts","SHAPE",ClientDraft.read(JSONObject().put("client",client(*Array(5) { "가".repeat(65)+"합니다." }))).drop)
-        for(l in listOf("비용은 1,450만 원입니다.","10% 늘어납니다.","천만 원이 더 듭니다.","기성을 정리했습니다.")) assertEquals(l,"MONEY",drop(l))
+        for(l in listOf("비용은 1,450만 원입니다.","10% 늘어납니다.","천만 원이 더 듭니다.","기성을 정리했습니다.","추가 비용은 천오백 정도입니다.","비용이 두 배로 늘어납니다.")) assertEquals(l,"MONEY",drop(l))
         assertEquals("REASON",drop("실이 달라 다시 시공합니다."));assertEquals("NUMBER",drop("두께는 1450입니다."))
         assertEquals("MASK",drop("010-1234-5678로 연락합니다."))
-        for(l in listOf("자재 차가 하루 5대 들어옵니다.","검사는 2월 초입니다.","10시 30분에 시작합니다.","1/27 검사입니다.","색이 달라집니다."))
+        for(l in listOf("자재 차가 하루 5대 들어옵니다.","검사는 2월 초입니다.","10시 30분에 시작합니다.","1/27~29 검사입니다.","색이 달라집니다.","색상을 확인해 주시면 시공합니다.","2단계 공사를 시작합니다.","14:00에 시작합니다.","두 배관을 다시 시공합니다."))
             assertNotNull(l,ClientDraft.read(JSONObject().put("client",client(l))).draft)
         assertEquals("a time it cannot read is left out","",ClientDraft.read(JSONObject().put("client",client(*said,at="10시"))).draft!!.at)
     }
