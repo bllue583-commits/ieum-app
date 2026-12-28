@@ -11,7 +11,7 @@ import kr.callbrief.pipeline.report.ClientDraft
 internal object HomeClient {
     const val TAG="home_client"
     const val COPY="복사";const val COPIED="복사했어요"
-    const val NOTE="통화에서 모은 초안이에요. 틀릴 수 있어요. 이미 말씀하신 것은 빼고 쓰세요"
+    const val NOTE="통화에서 모은 초안이에요. 틀릴 수 있어요. ${ClientDraft.LEFT_OUT}. 이미 말씀하신 것은 빼고 쓰세요"
     fun title(d:ClientDraft.Draft)=if(d.at.isEmpty()) "발주처 회의에서 말씀드릴 것" else "발주처 회의 ${d.at} 말씀드릴 것"
 
     fun add(a:MainActivity,body:LinearLayout,d:ClientDraft.Draft) {

@@ -1048,7 +1048,7 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals(d.numbered,t.flatMap { it.split("\n") });assertTrue(t[1].startsWith("3. ") || t[1].startsWith("4. "))
         for(mode in listOf(ClientDraft.ON,ClientDraft.GUIDE)) {
             val g=ClientDraft.guide(day,d.copy(at="10:00"),mode)
-            assertTrue(g.startsWith("[발주처 회의 11/7(토) 10:00] 말씀드릴 것 초안\n"));assertTrue(KakaoReport.length(g)<=KakaoReport.LIMIT) }
+            assertTrue(g.startsWith("[발주처 회의 11/7(토) 10:00] 말씀드릴 것 초안\n"));assertTrue(ClientDraft.LEFT_OUT in g);assertTrue(KakaoReport.length(g)<=KakaoReport.LIMIT) }
         assertTrue(ClientDraft.guide(day,d,ClientDraft.ON).startsWith("[발주처 회의 11/7(토)] "))
     }
     @Test fun theDraftFollowsTheReportWithoutAButton() = runBlocking {

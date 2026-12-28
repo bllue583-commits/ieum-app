@@ -66,10 +66,13 @@ internal object ClientDraft {
         }
         return out
     }
-    /** The text before the draft: what it is, that it may be wrong, and what to do with it. */
+    /** What the tidy leaves out on purpose (tidy.md 9-1 `client`): said, so the draft is not taken for all there is to say. */
+    const val LEFT_OUT="금액, 안전, 도면과 다르게 된 것은 넣지 않았어요"
+    /** The text before the draft: what it is, that it may be wrong, what is not in it, and what to do with it. */
     fun guide(day:LocalDate,d:Draft,mode:String):String = listOf(
         "[발주처 회의 ${KakaoReport.dayLabel(day)}${if(d.at.isEmpty()) "" else " ${d.at}"}] 말씀드릴 것 초안",
         "통화에서 모은 글이라 틀릴 수 있어요.",
+        LEFT_OUT+".",
         "이미 말씀하신 것은 빼고, 날짜를 확인한 뒤 보내세요.",
         if(mode==GUIDE) "이음 홈에서 [복사]를 눌러 쓰세요." else "아래 글을 복사해 쓰거나 이음 홈에서 [복사]를 누르세요.").joinToString("\n")
     /** Today's draft for home, from the report the phone keeps ([ReportFetch.REPORT_BODY]); null when it is off or there is none. */
