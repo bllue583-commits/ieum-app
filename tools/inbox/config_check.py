@@ -149,10 +149,13 @@ def problems(cfg):
             out.append("kakao must be an object")
         else:
             for k in kk:
-                if k != "webMax":
+                if k not in ("webMax", "client"):
                     out.append(f"kakao: unknown key {k}")
             if "webMax" in kk and not _int(kk["webMax"], 1000, 6000):
                 out.append("kakao.webMax must be a whole number 1000..6000")
+            # v7.1: the draft for the client's meeting (absent: on). The phone takes anything else as on, so a typo would not stop it.
+            if "client" in kk and kk["client"] not in ("on", "guide", "off"):
+                out.append('kakao.client must be "on", "guide" or "off"')
     # v4.5 r26-1: the forecast's site (absent: near Incheon City Hall). The phone takes anything else as the default.
     st = cfg.get("site")
     if st is not None:

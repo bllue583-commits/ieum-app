@@ -225,6 +225,11 @@ class RoutineDocTest {
         // r25 review: a v12 key that keeps failing the check is left out; the report is never deleted for it.
         listOf("틀린 그 키만 빼고","새 키 때문에 보고서를 지우지 않는다","모르면 빈 문자열 `\"\"`(그 줄을 빼지 않는다)","약속한 날이 아직 오지 않은 것은 넣지 않는다(`week`에 간다)",
             "같은 날이면 0","검사기가 `week`에는 금지어를 보지 않는다","개인 통화와 개인 기록(business가 false)은 넣지 않는다","꼬리는 떼고").forEach { assertTrue(it,section.contains(it)) }
+        // v20 (v7.1): the draft for the client's meeting, a key of its own that never takes the report with it.
+        val client=JSONObject("{"+section.substringAfter("한 열쇠를 더한다: `").substringBefore("`\n")+"}").getJSONObject("client")
+        assertEquals(listOf("at","lines"),client.keys().asSequence().toList());assertEquals(listOf("text","src"),client.getJSONArray("lines").getJSONObject(0).keys().asSequence().toList())
+        listOf("state 맨 위에 `clientDraft`가 `true`이고","최대 6줄","70자 이내","--ledger ledger/ledger.json","\"client만 실패\"","--drop-client","`client` 때문에 보고서를 지우지 않는다",
+            "\"정해지면 말씀드리겠습니다\"").forEach { assertTrue(it,section.contains(it)) }
         assertTrue(prompt.contains("\"## 답을 기다리는 중\" — 상대가 하기로 하고 아직 소식 없는 것, 오래된 것부터"))
     }
 
@@ -273,8 +278,8 @@ class RoutineDocTest {
         const val DOC_VERSION=14
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
-         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday; v19: v6.8, demotePast). */
-        const val TIDY_VERSION=19
+         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday; v19: v6.8, demotePast; v20: v7.1, client). */
+        const val TIDY_VERSION=20
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
         val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00",
             14 to "b5a261c34e24 9c10a2d63f00")

@@ -5,6 +5,7 @@ import kr.callbrief.DbFormat
 import kr.callbrief.DbLimit
 import kr.callbrief.DbRetire
 import kr.callbrief.SecureSettings
+import kr.callbrief.pipeline.report.ClientDraft
 import kr.callbrief.pipeline.report.KakaoReport
 import kr.callbrief.pipeline.report.SiteConfig
 
@@ -35,7 +36,7 @@ internal object RemoteConfig {
         runCatching { Remind.apply(settings,text) }
         // morning.mode (v6.9): a sound only when there is something to say.
         runCatching { MorningMode.apply(app,settings,text) }
-        // kakao.webMax (v4.4): the web view's fragment cap.
+        // kakao.webMax (v4.4): the web view's fragment cap; kakao.client (v7.1): the draft for the client's meeting.
         runCatching { KakaoConfig.apply(settings,text) }
         // site (v4.5): the site of the forecast (no phone location).
         runCatching { SiteConfig.apply(settings,text) }
@@ -77,11 +78,16 @@ internal object PowerConfig {
 internal object KakaoConfig {
     fun webMaxOf(text:String?):Int? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("kakao")?.opt("webMax") }.getOrNull()
         ?.let { KakaoReport.validWebMax(it) }
+    fun clientOf(text:String?):String? = runCatching { org.json.JSONObject(text ?: return null).optJSONObject("kakao")?.opt("client") }.getOrNull()
+        .let { ClientDraft.valid(it) }
     fun apply(settings:SecureSettings,text:String?) {
         val want=webMaxOf(text)
         val key=KakaoReport.WEB_MAX_KEY
         val snap=settings.snapshot()
         val stored=KakaoReport.validWebMax(snap.opt(key))
         if(want!=stored || (want==null && snap.has(key))) settings.update { if(want==null) it.remove(key) else it.put(key,want) }
+        // v7.1: `kakao.client` ("on", "guide", "off"); no such key, or anything else, is the default ([ClientDraft.DEFAULT]).
+        val client=clientOf(text);val now=snap.opt(ClientDraft.SWITCH)
+        if(client!=now) settings.update { if(client==null) it.remove(ClientDraft.SWITCH) else it.put(ClientDraft.SWITCH,client) }
     }
 }

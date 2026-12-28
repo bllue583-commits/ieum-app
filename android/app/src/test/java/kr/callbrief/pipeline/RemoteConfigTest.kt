@@ -77,6 +77,13 @@ class RemoteConfigTest:ProtectedTextHostTestBase() {
     @Test fun powerBudgetPct()=switch(PipelineSettingsKeys.POWER_BUDGET_PCT,"""{"power":{"budgetPct":10}}""",10,"""{"power":{"budgetPct":7}}""",7)
     @Test fun powerNightMin()=switch(PipelineSettingsKeys.POWER_NIGHT_MIN,"""{"power":{"nightMin":150}}""",150,"""{"power":{"nightMin":0}}""",0)
     @Test fun kakaoWebMax()=switch(KakaoReport.WEB_MAX_KEY,"""{"kakao":{"webMax":5900}}""",5900,"""{"kakao":{"webMax":3000}}""",3000)
+    @Test fun kakaoClient() {
+        val key=kr.callbrief.pipeline.report.ClientDraft.SWITCH
+        switch(key,"""{"kakao":{"webMax":5900,"client":"off"}}""","off","""{"kakao":{"client":"guide"}}""","guide")
+        // Back to the default when the key goes, or holds something else.
+        read("""{"kakao":{"webMax":5900}}""");assertFalse(s().has(key));assertEquals("on",kr.callbrief.pipeline.report.ClientDraft.mode(s()))
+        read("""{"kakao":{"client":"off"}}""");read("""{"kakao":{"client":false}}""");assertFalse(s().has(key))
+    }
     @Test fun site() {
         read("""{"site":{"lat":37.4,"lon":126.6,"label":"현장"}}""");assertEquals(37.4,Weather.siteIn(s()).lat,1e-9)
         read("{}");assertFalse(s().has(Weather.SITE_KEY))

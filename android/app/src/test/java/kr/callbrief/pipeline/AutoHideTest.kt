@@ -273,6 +273,12 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         assertEquals("important",tag("2026-12-16",true));assertEquals("request",tag("2026-12-15",true));assertEquals("important",tag("2026-12-15",false));assertEquals("important",tag("2026-12-23",true))
         switch("""{"tasks":{"autoClose":"on","rules":["guard60"]}}""");assertTrue(AutoHide.demotes(context));assertTrue(store { it.tidyState(true,now) }.getBoolean("demotePast"))
     }
+    /** v7.1: the tidy writes the draft for the client's meeting only for a phone that sends and shows it. */
+    @Test fun theStateAsksForTheClientsDraftUnlessItIsOff() {
+        assertTrue(store { it.tidyState(true,now) }.getBoolean("clientDraft"))
+        settings.update { it.put(kr.callbrief.pipeline.report.ClientDraft.SWITCH,"guide") };assertTrue(store { it.tidyState(true,now) }.getBoolean("clientDraft"))
+        settings.update { it.put(kr.callbrief.pipeline.report.ClientDraft.SWITCH,"off") };assertFalse(store { it.tidyState(true,now) }.has("clientDraft"))
+    }
     private fun only(rule:String)=switch("""{"tasks":{"autoClose":"on","rules":["$rule"]}}""")
     private fun hidden()=AutoHide.ids(context)
     /** "끝났는지 확인", three days from the last word on it, and never while its date is ahead. */

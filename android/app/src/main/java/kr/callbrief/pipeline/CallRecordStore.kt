@@ -1496,6 +1496,9 @@ internal class CallRecordStore(context:Context,private val clock:()->Long,
                 if(quiet.length()>0) put("quiet",quiet)
                 // v6.8 (tidy.md): what is long past its date is no longer "important".
                 if(AutoHide.demotes(cardContext)) put("demotePast",true)
+                // v7.1 (tidy.md v20): this phone sends and shows the draft for the client's meeting, so the tidy writes one.
+                if(runCatching { kr.callbrief.pipeline.report.ClientDraft.mode(kr.callbrief.SecureSettings(cardContext).snapshot()) }.getOrDefault(kr.callbrief.pipeline.report.ClientDraft.OFF)!=
+                    kr.callbrief.pipeline.report.ClientDraft.OFF) put("clientDraft",true)
                 wrongItems(now-TaskFeedback.STATE_DAYS*86_400_000L).takeIf { it.isNotEmpty() }?.let { put("wrong",JSONArray(it)) }
                 // r12-4: people on one number the migration did not merge by itself, [id, id] pairs (ledger ids where known).
                 personCandidates().takeIf { it.length()>0 }?.let { put("personCandidates",it) } }

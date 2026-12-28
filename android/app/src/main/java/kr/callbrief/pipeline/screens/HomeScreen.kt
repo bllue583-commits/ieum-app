@@ -61,7 +61,9 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
                                  /** v4.4 r25-2: today's board from the morning report ([HomeBoard]); null: no report today, or nothing on it. */
                                  val board:kr.callbrief.pipeline.report.MorningBoard.Board?=null,
                                  /** r25 review: every open to-do counted (the store reads the newest 300 only); -1: unknown, the read ones count. */
-                                 val openTotal:Int=-1)
+                                 val openTotal:Int=-1,
+                                 /** v7.1: the draft for today's meeting with the client ([HomeClient]); null: none today, or switched off. */
+                                 val client:kr.callbrief.pipeline.report.ClientDraft.Draft?=null)
     /** [audioMinutesLeft]: how long the recordings still to transcribe are, together. [lowBattery]: not charging and under half
      * the battery, so old recordings wait ([FirstPass.powerOk]). [stalled]: nothing came back for [FirstPass.STALL_MS], so no
      * new batch goes up (design C7). Either one shows the "잠시 쉬고 있어요" line (#20). */
@@ -279,7 +281,8 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
             granted(android.Manifest.permission.READ_SMS),granted(android.Manifest.permission.READ_CALL_LOG),granted(android.Manifest.permission.READ_PHONE_STATE),
             null,first,NotifyAsk.blocked(a),mm.partFile.path,people,
             CallCardAsk.overlayAllowed(a),true /* v3.4 (4.1-1): no role step */,installStep(a),gapBanner(a)?.text?.takeIf { it.isNotBlank() },updateState(a),partBytes,story,TodayStory.summarized(calls),
-            cardRequired=CallCardAsk.cardRequired(a,s),board=board(s,today),openTotal=runCatching { db.openCount() }.getOrDefault(-1))
+            cardRequired=CallCardAsk.cardRequired(a,s),board=board(s,today),openTotal=runCatching { db.openCount() }.getOrDefault(-1),
+            client=kr.callbrief.pipeline.report.ClientDraft.today(s,today))
     }
 
     /** While a new version or the voice model is coming, home looks every second whether it now needs the person (the update
@@ -346,6 +349,9 @@ internal class HomeScreen(a:MainActivity):AppScreen(a) {
                 tag="home_story_text";maxLines=STORY_LINES;setLineSpacing(0f,1.35f);setPadding(0,CallUi.dp(a,6),0,0) })
             CallUi.onTap(this) { a.calls.show(CallUi.today(),null);a.switchTo(Screen.CALLS) }
         })
+
+        // v7.1: what to tell the client at today's meeting, only on that day.
+        s.client?.let { HomeClient.add(a,body,it) }
 
         // The to-dos to look at first (no scrolling needed): asked for today, at most five, each with its
         // own [다 됐어요]; the rest of the open ones are one tap away (design G3, review #17).

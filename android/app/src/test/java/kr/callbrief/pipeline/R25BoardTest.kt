@@ -84,6 +84,20 @@ class R25BoardTest:ProtectedTextHostTestBase() {
         assertTrue(texts.none { it.text.contains('·') || it.text.contains('…') })
         assertTrue(texts.filter { it !is android.widget.Button }.all { it.textSize/it.resources.displayMetrics.scaledDensity>=((it.getTag(kr.callbrief.R.id.ui_min_sp) as? Float) ?: 18f)-0.01f })
     }
+    /** v7.1: the draft for today's meeting with the client, over the to-dos, copied whole. */
+    @Test fun theClientsDraftStandsOverTheToDosAndIsCopied() {
+        val d=kr.callbrief.pipeline.report.ClientDraft.Draft("10:00",listOf("전면 색판은 다시 시공합니다.","소방 검사는 10일 예정입니다."))
+        val a=home(snap(null).copy(client=d))
+        val all=views(a.window.decorView)
+        assertTrue(all.indexOf(tag(a,"home_story"))<all.indexOf(tag(a,HomeClient.TAG)) && all.indexOf(tag(a,HomeClient.TAG))<all.indexOf(tag(a,"home_tasks_head")))
+        assertEquals("발주처 회의 10:00 말씀드릴 것",HomeClient.title(d));assertEquals("발주처 회의에서 말씀드릴 것",HomeClient.title(d.copy(at="")))
+        assertEquals(d.numbered,all.filter { it.tag==HomeClient.TAG+"_line" }.map { (it as TextView).text.toString() })
+        val copy=tag(a,HomeClient.TAG+"_copy") as TextView
+        assertEquals(HomeClient.COPY,copy.text.toString());copy.performClick();shadowOf(Looper.getMainLooper()).idle();assertEquals(HomeClient.COPIED,copy.text.toString())
+        val clip=(a.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip!!
+        assertEquals(d.numbered.joinToString("\n"),clip.getItemAt(0).text.toString())
+        a.home.render(snap(null));shadowOf(Looper.getMainLooper()).idle();assertNull(tag(a,HomeClient.TAG))
+    }
     @Test fun noReportTodayDrawsNothingNew() {
         val a=home(snap(null))
         assertTrue(views(a.window.decorView).none { (it.tag as? String)?.startsWith(HomeBoard.TAG_PREFIX)==true })
