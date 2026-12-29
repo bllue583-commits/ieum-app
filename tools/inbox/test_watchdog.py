@@ -931,6 +931,7 @@ class V37RulesTest(unittest.TestCase):
         self.assertEqual([], got(midnight - 29 * 24 * H))
         self.assertEqual([w.T_CUTOFF_AHEAD], got(midnight - 28 * 24 * H))
         self.assertEqual([w.T_CUTOFF_AHEAD], got(NOW + 60 * 24 * H))
+        self.assertIn(w.kst_date(midnight - 28 * 24 * H), problems(phone=phone(dbRetire={"storedCutoffMs": midnight - 28 * 24 * H}))[0]["body"])
         self.assertEqual([], got(None))
 
     def test_the_store_in_bytes_above_16_mib(self):

@@ -307,8 +307,8 @@ internal object AutoClose {
         rules.confirm!=null && t.item.status=="needs_confirmation" && quietNow(t,now,two) { r1b(it,rules.confirm) } -> "r1b"
         rules.quiet!=null && quietNow(t,now,two) { r2(it,rules.quiet) } -> "r2"
         rules.past!=null && quietNow(t,now,two) { r3(it,rules.past) } -> "r3"
-        // v7.1.1: not on the day of its call: what is to be done today is still to be done today.
-        rules.now && t.birth.ops.any { it.now && it.itemId==t.item.id } && CallRecordStore.kstDay(t.birth.callMs)<CallRecordStore.kstDay(now) && (t.item.heardMs ?: 0L)<=maxOf(t.birth.callMs,t.steps.last().doneMs ?: 0L) && t.heard.none { mention(it.kind) && (!two || it.kind!=TALK1) } -> "now"
+        // v7.1.1: from the day after the phone knew of it on, as [replay] counts it: what is to be done today is still to be done today.
+        rules.now && t.birth.ops.any { it.now && it.itemId==t.item.id } && CallRecordStore.kstDay(t.birth.knownMs)<CallRecordStore.kstDay(now) && (t.item.heardMs ?: 0L)<=maxOf(t.birth.callMs,t.steps.last().doneMs ?: 0L) && t.heard.none { mention(it.kind) && (!two || it.kind!=TALK1) } -> "now"
         else -> null
     }
     /** v6.0: the open items a rule holds for now, each with its rule ([ruleOf]). The other way in to the same

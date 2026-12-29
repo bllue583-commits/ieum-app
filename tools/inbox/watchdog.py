@@ -859,7 +859,7 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
                 + "\n\n해야 할 일: 저장소 줄이기나 저장 방식 바꾸기의 다음 단계를 앞당겨 주세요.")
         cutoff = ms(sub(phone, "dbRetire"), "storedCutoffMs")
         if cutoff > kst_day_start(now_ms) - CUTOFF_DAYS * 24 * HOUR:
-            add(T_CUTOFF_AHEAD, f"이 날짜 앞의 녹음은 읽지 않아요: {kst(cutoff)}. 오늘에서 {CUTOFF_DAYS}일 전보다 늦어서 새 통화가 빠질 수 있어요.\n\n"
+            add(T_CUTOFF_AHEAD, f"이 날짜 앞의 녹음은 읽지 않아요: {kst_date(cutoff)}. 오늘에서 {CUTOFF_DAYS}일 전보다 늦어서 새 통화가 빠질 수 있어요.\n\n"
                 "추정 원인: 폰 시계가 앞서 있던 동안 녹음이 생겼어요. 해야 할 일: 설정 db.retireDays를 0으로 두고(내려가지는 않아요), 날짜를 내리는 새 버전을 배포해 주세요.")
         full = sub(phone, "dbFull")
         full_last = ms(full, "lastMs")

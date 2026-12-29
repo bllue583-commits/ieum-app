@@ -277,7 +277,7 @@ class AutoHideTest:ProtectedTextHostTestBase() {
         on();val id=call("가나건재","인사",task("create","창호 도면 송부")).single().itemId;now+=15*day
         slowNight();assertEquals("FAILED",err());assertTrue(hidden().isEmpty())
         night();assertEquals(org.json.JSONObject.NULL,err());assertEquals(mapOf(id to "r2"),hidden())
-        now+=day;numbers("r2",51,40,7);slowNight()
+        now+=day;numbers("r2",51,40,7);night(inCall=true);assertEquals("a call: nothing kept",0,hide("r2").getInt("stage"));assertEquals(51,hide("r2").getInt("hid"));slowNight()
         assertEquals(mapOf(id to "r2"),hidden());assertEquals(0,hide("r2").getInt("stage"));assertEquals(51,hide("r2").getInt("hid"))
         repeat(AutoHide.TRIES-1) { slowNight() };night();assertEquals("no more today","FAILED",err());assertEquals(mapOf(id to "r2"),hidden())
         now+=day;night();assertEquals(1,hide("r2").getInt("stage"));assertTrue(hidden().isEmpty())

@@ -52,6 +52,18 @@ class DbFormatTest : ProtectedTextHostTestBase() {
         assertEquals(setOf("proved","mismatches","errors","forced"),SecureSettings(app).snapshot().getJSONObject(DbFormat.STATS).keys().asSequence().toSet())
     }
 
+    /** Design v5.2 P3: the call store's one opening place puts the stored format in force before the first write. */
+    @Test fun openPortPutsTheStoredFormatInForce() {
+        SecureSettings(app).update { it.put(DbFormat.KEY,2) }
+        ProtectedDatabase.leanWrites(emptySet(),"host");st.last=0
+        GeneralLocalStore.openPort(app).use { it.execute("CREATE TABLE IF NOT EXISTS p3_probe(x)");it.execute("INSERT INTO p3_probe VALUES(1)") }
+        assertEquals("written in format 2",2,st.last)
+        GeneralLocalStore.openPort(app).use { assertEquals(2,st.opened);assertEquals(1,it.query("SELECT count(*) AS n FROM p3_probe").single()["n"].let { n -> (n as Number).toInt() }) }
+        SecureSettings(app).update { it.put(DbFormat.KEY,1) }
+        GeneralLocalStore.openPort(app).use { it.execute("INSERT INTO p3_probe VALUES(2)") }
+        assertEquals("and format 1 when that is stored",1,st.last)
+    }
+
     /** v5.7: a store proved under [DbFormat.PROOF_TAG] by an earlier build is written in format 2 without a
      * new proof; one proved under another tag is proved once. */
     @Test fun aStoreAlreadyProvedUnderTheTagIsNotProvedAgain() {

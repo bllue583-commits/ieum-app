@@ -55,7 +55,7 @@ internal object LedgerRetire {
         return maxOf(kr.callbrief.pipeline.FirstPass.FROM_MS,midnight-days*DAY_MS)
     }
 
-    /** How many recordings from the newest one the days are counted from (as [OldIntakes]). */
+    /** How many recordings from the newest one the days are counted from (as [OldIntakes], which with fewer takes the oldest of them). */
     const val FROM_NEWEST=5
     /** v5.7: the recording time of the newest file of the selection in force (the filename time first, else the modified time,
      * as [DiscoveryCutoff]); null when no row tells one. v7.1.1: of the [FROM_NEWEST]th newest, so that up to four calls recorded while the
