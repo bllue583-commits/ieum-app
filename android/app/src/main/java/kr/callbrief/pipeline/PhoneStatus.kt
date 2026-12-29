@@ -401,7 +401,7 @@ internal object PhoneStatus {
         try {
             store ?: return
             // v5.2 (design v5.2 P4): the store format's totals and the once-a-day format-1 size, before the heartbeat is built.
-            kr.callbrief.DbFormat.note(context.applicationContext,now)
+            kr.callbrief.DbFormat.note(context.applicationContext)
             kr.callbrief.DbWrite.note(context.applicationContext) // v5.7
             val input=collect(context.applicationContext,now)
             store.replace(PATH,build(input).toString())

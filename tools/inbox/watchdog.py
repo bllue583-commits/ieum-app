@@ -181,6 +181,14 @@ DB_HIGH_PERCENT = 70
 # v3.8 r18 (DESIGN_V7 4.1 S4): the sealed store refused a write for its size (dbFull.lastMs) within the last day.
 T_DB_REFUSED = "폰 저장소가 다 차서 저장이 안 돼요"
 DB_REFUSED_RECENT_MS = 24 * HOUR
+# v7.1.1 (design dbcap 4): the line before which recordings are never read again ran ahead of the calls (it is never lowered,
+# so new calls would be left out until a new build), and the store's real size once the limit is above 16 MiB (then the
+# shares above speak too late: format 1 as a fallback does not fit in the heap from 17 MiB on).
+T_CUTOFF_AHEAD = "옛 녹음을 거르는 날짜가 너무 앞서 있어요"
+CUTOFF_DAYS = 29
+T_DB_BYTES = "폰 저장소 크기가 안전선에 가까워요"
+DB_BYTES_NOTE = 15_000_000
+DB_BYTES_LINE = 17 * 1_048_576
 CHARGER_WAIT_MIN = 36 * 60
 # 12/11: the transcription run woke itself thousands of times an hour (budgetSkips 9025 in a day; the month's daily sum of
 # skips was 101 at most). Any of: the day's skips over 300, three minutes with more than 10 wakes that only decided, or 300
@@ -844,6 +852,15 @@ def evaluate(now_ms, phone, last_run, inbox_oldest_ms, inbox_count, version=None
                 + ("큰 표: " + ", ".join(f"{w_code(t.get('name'))} {num(t.get('chars')) or 0}자" for t in top) + ".\n" if top else "")
                 + prune_words(phone)
                 + "\n추정 원인: 자막 보존(7일, 60%부터 3일)이 줄이는 것보다 빨리 쌓여요. 저장소 줄이기(v3.8)를 서둘러야 해요.")
+        plain, limit = ms(sub(phone, "dbFormat"), "plainBytes"), ms(sub(phone, "dbFormat"), "limitMiB")
+        if limit > 16 and plain >= DB_BYTES_NOTE:
+            add(T_DB_BYTES, f"폰의 보호 저장소가 {plain:,}바이트예요 (알림 {DB_BYTES_NOTE:,}, 안전선 {DB_BYTES_LINE:,}, 한도 {limit}MiB)."
+                + (" 안전선을 넘었어요: 메모리가 모자라면 저장이 멈출 수 있어요." if plain >= DB_BYTES_LINE else "")
+                + "\n\n해야 할 일: 저장소 줄이기나 저장 방식 바꾸기의 다음 단계를 앞당겨 주세요.")
+        cutoff = ms(sub(phone, "dbRetire"), "storedCutoffMs")
+        if cutoff > kst_day_start(now_ms) - CUTOFF_DAYS * 24 * HOUR:
+            add(T_CUTOFF_AHEAD, f"이 날짜 앞의 녹음은 읽지 않아요: {kst(cutoff)}. 오늘에서 {CUTOFF_DAYS}일 전보다 늦어서 새 통화가 빠질 수 있어요.\n\n"
+                "추정 원인: 폰 시계가 앞서 있던 동안 녹음이 생겼어요. 해야 할 일: 설정 db.retireDays를 0으로 두고(내려가지는 않아요), 날짜를 내리는 새 버전을 배포해 주세요.")
         full = sub(phone, "dbFull")
         full_last = ms(full, "lastMs")
         # v3.8 r18 (S4): the phone counts the refusals the callers used to swallow; one within a day is an issue of its own.

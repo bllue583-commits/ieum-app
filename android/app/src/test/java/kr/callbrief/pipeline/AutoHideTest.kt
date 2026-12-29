@@ -52,6 +52,10 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     private fun switch(json:String) { AutoClose.apply(settings,json);AutoHide.apply(context,settings,json) }
     private fun on()=switch("""{"tasks":{"autoClose":"on","rules":["r1","r2"],"quietDays":14}}""")
     private fun night(inCall:Boolean=false) { var t=0L;store { AutoHide.nightly(context,it,now,{ inCall },{ t++ }) } }
+    /** A look whose clock runs past the limit. */
+    private fun slowNight() { var t=0L;store { AutoHide.nightly(context,it,now,{ false },{ t+=AutoClose.MAX_MS+1;t }) } }
+    /** A look with [work] done by another thread's hand before it ends. */
+    private fun nightWhile(work:()->Unit) { var t=0L;var done=false;store { AutoHide.nightly(context,it,now,{ if(!done) { done=true;work() };false },{ t++ }) };assertTrue(done) }
     /** An item of 가나건재 that went quiet: made on day 0, looked at on day 20. */
     private fun quietItem(title:String="창호 도면 송부"):String {
         val id=call("가나건재","인사만 나눔",task("create",title)).single().itemId;now+=20*day;night();return id }
@@ -260,11 +264,40 @@ class AutoHideTest:ProtectedTextHostTestBase() {
     /** The night applies it: items quiet for less than the longer days show again, and a rule switched off and on starts anew. */
     @Test fun theNightStopsAndSwitchingOnAgainStartsAnew() {
         on();val id=call("가나건재","인사",task("create","창호 도면 송부")).single().itemId;now+=15*day;night();assertEquals(setOf(id),AutoHide.ids(context).keys)
-        now+=day;numbers("r2",51,40,7);night();assertEquals("16 days, 21 now",listOf(id),shown());assertEquals(1,hide("r2").getInt("stage"));assertEquals(0,hide("r2").getInt("hid"))
+        now+=day;numbers("r2",51,40,7);night();assertEquals("16 days, 21 now",listOf(id),shown());assertEquals(1,hide("r2").getInt("stage"));assertEquals(0,hide("r2").getInt("hid"));assertEquals("their own first days",now,hide("r2").getLong("sinceMs"))
         numbers("r2",51,40,7,stage=AutoHide.LONGER);now+=day;night();assertEquals(2,hide("r2").getInt("stage"));assertEquals("the numbers that stopped it stay",51,hide("r2").getInt("hid"))
         now+=30*day;night();assertEquals(listOf(id),shown())
         switch("""{"tasks":{"rules":["r1"]}}""");assertEquals(2,hide("r2").getInt("stage"));on();assertFalse(AutoHide.heartbeat(settings.snapshot()).getJSONObject("hide").has("r2"))
         night();now+=day;night();assertEquals(mapOf(id to "r2"),AutoHide.ids(context))
+    }
+    /** v7.1.1: a look that took too long leaves the set and is tried again before the next state, [AutoHide.TRIES] times a day. The
+     * longer days wait for a look that ends, a stop does not. */
+    @Test fun aLookThatFailedIsTriedAgainTheSameNight() {
+        fun err()=AutoHide.heartbeat(settings.snapshot()).opt("hideErr")
+        on();val id=call("가나건재","인사",task("create","창호 도면 송부")).single().itemId;now+=15*day
+        slowNight();assertEquals("FAILED",err());assertTrue(hidden().isEmpty())
+        night();assertEquals(org.json.JSONObject.NULL,err());assertEquals(mapOf(id to "r2"),hidden())
+        now+=day;numbers("r2",51,40,7);slowNight()
+        assertEquals(mapOf(id to "r2"),hidden());assertEquals(0,hide("r2").getInt("stage"));assertEquals(51,hide("r2").getInt("hid"))
+        repeat(AutoHide.TRIES-1) { slowNight() };night();assertEquals("no more today","FAILED",err());assertEquals(mapOf(id to "r2"),hidden())
+        now+=day;night();assertEquals(1,hide("r2").getInt("stage"));assertTrue(hidden().isEmpty())
+        now+=5*day;night();assertEquals(mapOf(id to "r2"),hidden())
+        now+=day;numbers("r2",51,40,7,stage=AutoHide.LONGER);slowNight();assertEquals(AutoHide.STOPPED,hide("r2").getInt("stage"));assertTrue(hidden().isEmpty())
+    }
+    /** v7.1.1: what a call or the switch brought back while the night's look ran stays shown, and the numbers it left stay. */
+    @Test fun whatCameBackDuringTheLookIsNotHiddenByIt() {
+        on();val id=quietItem();assertEquals(setOf(id),hidden().keys)
+        now+=day;nightWhile { AutoHide.heard(context,AutoHide.Said(mapOf(id to AutoClose.NEAR),setOf(id),emptyList()),now) }
+        assertTrue(hidden().isEmpty());assertEquals(listOf(id),shown());hide("r2").let { assertEquals(1,it.getInt("near"));assertEquals(1,it.getInt("hid")) }
+        now+=day;night();assertEquals(setOf(id),hidden().keys)
+        now+=day;nightWhile { switch("""{"tasks":{"autoClose":"count"}}""") };assertTrue(hidden().isEmpty());assertEquals(listOf(id),shown())
+    }
+    /** v7.1.1: what a call of today asked for "now" is not hidden before the day is over. */
+    @Test fun aNowJobStaysOnItsOwnDay() {
+        only("now");now=java.time.LocalDate.parse("2026-11-05").atTime(20,0).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
+        val id=call("가나건재","인사",task("create","현장으로 이동").put("nature","now")).single().itemId
+        now+=2*3_600_000L;night();assertTrue("22:00 of the same day",hidden().isEmpty());assertEquals(listOf(id),shown())
+        now+=3*3_600_000L;night();assertEquals("01:00 of the next",mapOf(id to "now"),hidden())
     }
     /** Only with guard60: from the 8th day past its date an item is no longer "important". */
     @Test fun longPastItsDateIsNotImportant() {

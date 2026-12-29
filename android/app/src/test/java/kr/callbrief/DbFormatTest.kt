@@ -34,61 +34,22 @@ class DbFormatTest : ProtectedTextHostTestBase() {
         DbFormat.apply(s,null);assertEquals(1,s.snapshot().optInt(DbFormat.KEY))
     }
 
-    @Test fun totalsAddUpOverProcessesAndTheFormatOneSizeIsOnceADay() {
-        val day=DbFormat.DAY_MS;val t0=1_800_000_000_000L;var counted=0
-        val one:(String)->Long={ counted++;123_456L }
-        st.last=2;st.proved=1;st.errors=0;st.mismatches=0;st.forced=0;st.plainBytes=100_000L
-        DbFormat.note(app,t0,one)
-        var h=DbFormat.heartbeat()
-        assertEquals(1L,h.getLong("proved"));assertEquals(123_456L,h.getLong("oneBytes"));assertEquals(t0,h.getLong("oneAtMs"));assertEquals(1,counted)
-        DbFormat.note(app,t0+3_600_000L,one);h=DbFormat.heartbeat()
-        assertEquals("not twice",1L,h.getLong("proved"));assertEquals("once a day",1,counted)
+    @Test fun totalsAddUpOverProcesses() {
+        st.last=2;st.proved=1;st.errors=0;st.mismatches=0;st.forced=2;st.plainBytes=100_000L
+        DbFormat.note(app);assertEquals(1L,DbFormat.heartbeat().getLong("proved"));assertEquals(2L,DbFormat.heartbeat().getLong("forced"))
+        DbFormat.note(app);assertEquals("not twice",1L,DbFormat.heartbeat().getLong("proved"))
         // A new process: its counts start again from 0 and add to the stored totals.
-        DbFormat.resetForHost();st.proved=0;st.errors=1
-        DbFormat.note(app,t0+day,one);h=DbFormat.heartbeat()
-        assertEquals(1L,h.getLong("proved"));assertEquals(1L,h.getLong("errors"));assertEquals(2,counted)
-        // Writing format 1: no format-1 count is made (the plain bytes already are format 1).
-        st.last=1;DbFormat.note(app,t0+3*day,one);assertEquals(2,counted)
-        // Over the line in format 1 comes back as 16 MiB + 1 and is shown; a failed count is not tried again the same day;
-        // a store not open in this process is tried at the next heartbeat.
-        st.last=2;DbFormat.note(app,t0+4*day) { ProtectedDatabase.MAX_PLAIN_BYTES+1L }
-        assertEquals(ProtectedDatabase.MAX_PLAIN_BYTES+1L,DbFormat.heartbeat().getLong("oneBytes"))
-        DbFormat.note(app,t0+5*day) { -1L };assertEquals(t0+4*day,DbFormat.heartbeat().getLong("oneAtMs"))
-        DbFormat.note(app,t0+5*day+1) { -2L };assertEquals(t0+5*day+1,DbFormat.heartbeat().getLong("oneAtMs"))
-        assertEquals("kept",ProtectedDatabase.MAX_PLAIN_BYTES+1L,DbFormat.heartbeat().getLong("oneBytes"))
+        DbFormat.resetForHost();st.proved=0;st.errors=1;st.forced=1
+        DbFormat.note(app);val h=DbFormat.heartbeat()
+        assertEquals(1L,h.getLong("proved"));assertEquals(1L,h.getLong("errors"));assertEquals(3L,h.getLong("forced"));assertEquals(100_000L,h.getLong("plainBytes"))
     }
-
-    /** Design v5.2 P7: the format-1 size and the format-2 size of the same moment are noted by the same call, and not before
-     * this process knows the format-2 bytes (then the day's count waits for the next heartbeat). P6's forced writes add up. */
-    @Test fun theFormatOneSizeComesWithTheFormatTwoSizeOfTheSameMoment() {
-        val t0=1_800_000_000_000L;var counted=0
-        st.last=2;st.opened=0;st.proved=0;st.errors=0;st.mismatches=0;st.forced=0;st.plainBytes=-1L
-        DbFormat.note(app,t0) { counted++;500L }
-        var h=DbFormat.heartbeat()
-        assertEquals("not counted without the format-2 bytes",0,counted)
-        assertTrue(h.isNull("oneBytes"));assertTrue(h.isNull("oneLeanBytes"));assertTrue("waits",h.isNull("oneAtMs"))
-        st.plainBytes=400L;st.forced=2
-        DbFormat.note(app,t0+60_000L) { counted++;500L };h=DbFormat.heartbeat()
-        assertEquals(1,counted);assertEquals(500L,h.getLong("oneBytes"));assertEquals(400L,h.getLong("oneLeanBytes"));assertEquals(t0+60_000L,h.getLong("oneAtMs"))
-        assertEquals(2L,h.getLong("forced"))
-        // Later seals move plainBytes; the noted pair stays the pair of its moment until the next day's count.
-        st.plainBytes=450L;DbFormat.note(app,t0+120_000L) { counted++;999L };h=DbFormat.heartbeat()
-        assertEquals(1,counted);assertEquals(500L,h.getLong("oneBytes"));assertEquals(400L,h.getLong("oneLeanBytes"));assertEquals(450L,h.getLong("plainBytes"))
-        // A new process adds its forced writes to the total.
-        DbFormat.resetForHost();st.forced=1;DbFormat.note(app,t0+180_000L) { 0L }
-        assertEquals(3L,DbFormat.heartbeat().getLong("forced"))
-    }
-
-    /** Design v5.2 P3: the call store's one opening place puts the stored format in force before the first write. */
-    @Test fun openPortPutsTheStoredFormatInForce() {
-        SecureSettings(app).update { it.put(DbFormat.KEY,2) }
-        ProtectedDatabase.leanWrites(emptySet(),"host");st.last=0
-        GeneralLocalStore.openPort(app).use { it.execute("CREATE TABLE IF NOT EXISTS p3_probe(x)");it.execute("INSERT INTO p3_probe VALUES(1)") }
-        assertEquals("written in format 2",2,st.last)
-        GeneralLocalStore.openPort(app).use { assertEquals(2,st.opened);assertEquals(1,it.query("SELECT count(*) AS n FROM p3_probe").single()["n"].let { n -> (n as Number).toInt() }) }
-        SecureSettings(app).update { it.put(DbFormat.KEY,1) }
-        GeneralLocalStore.openPort(app).use { it.execute("INSERT INTO p3_probe VALUES(2)") }
-        assertEquals("and format 1 when that is stored",1,st.last)
+    /** v7.1.1: the once-a-day format-1 size is not taken any more, and what an earlier build noted of it goes. */
+    @Test fun theFormatOneSizeIsGone() {
+        SecureSettings(app).update { it.put(DbFormat.STATS,org.json.JSONObject("""{"proved":2,"oneBytes":15169537,"oneLeanBytes":13511962,"oneAtMs":1798514344027}""")) }
+        st.last=2;st.proved=0;st.errors=0;st.mismatches=0;st.forced=0;st.plainBytes=100_000L
+        DbFormat.note(app);val h=DbFormat.heartbeat()
+        assertEquals(2L,h.getLong("proved"));for(k in listOf("oneBytes","oneLeanBytes","oneAtMs")) assertFalse(k,h.has(k))
+        assertEquals(setOf("proved","mismatches","errors","forced"),SecureSettings(app).snapshot().getJSONObject(DbFormat.STATS).keys().asSequence().toSet())
     }
 
     /** v5.7: a store proved under [DbFormat.PROOF_TAG] by an earlier build is written in format 2 without a

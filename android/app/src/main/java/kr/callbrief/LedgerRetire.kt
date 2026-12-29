@@ -55,10 +55,14 @@ internal object LedgerRetire {
         return maxOf(kr.callbrief.pipeline.FirstPass.FROM_MS,midnight-days*DAY_MS)
     }
 
+    /** How many recordings from the newest one the days are counted from (as [OldIntakes]). */
+    const val FROM_NEWEST=5
     /** v5.7: the recording time of the newest file of the selection in force (the filename time first, else the modified time,
-     * as [DiscoveryCutoff]); null when no row tells one. */
+     * as [DiscoveryCutoff]); null when no row tells one. v7.1.1: of the [FROM_NEWEST]th newest, so that up to four calls recorded while the
+     * phone clock ran ahead do not raise the cutoff past every call to come; the newest while there are fewer. */
     fun newestMs(q:Queue,retire:Retire):Long? = q.rows.asSequence().filter { it.scope==retire.scope }.mapNotNull { r -> r.row?.metadata?.let { m ->
-        DiscoveryCutoff.startedAtMs(m.displayName ?: "") ?: m.modifiedMs?.takeIf { it>0 } } }.maxOrNull()
+        DiscoveryCutoff.startedAtMs(m.displayName ?: "") ?: m.modifiedMs?.takeIf { it>0 } } }.sortedDescending().take(FROM_NEWEST).toList()
+        .let { if(it.size==FROM_NEWEST) it.last() else it.firstOrNull() }
     /** v5.7: the cutoff a run may raise to: [cutoffFor], counted from the newest recording when that is older than [now]. A
      * phone clock that ran ahead otherwise raises the cutoff past the calls still to come, and it is never lowered. Null (no
      * recording time known): nothing to count from, so nothing is raised. */
