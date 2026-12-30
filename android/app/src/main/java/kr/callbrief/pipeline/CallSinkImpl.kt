@@ -52,6 +52,7 @@ internal object CallPipelineStartup {
         step("update") { CallUpdate.schedule(app) }
         step("messages") { MessageWork.schedule(app) }
         step("vault") { VaultPruneWork.schedule(app) }
+        step("late report") { kr.callbrief.pipeline.report.ReportFetch.queueLate(app) }
         if(!kr.callbrief.BuildConfig.LOCAL_PREVIEW) {
             step("discovery") { kr.callbrief.AutomaticRecordingDiscovery.ensure(app) }
             step("transcription") { CallTranscriptionWork.schedule(app) }

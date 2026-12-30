@@ -21,6 +21,10 @@ internal object ClientDraft {
     const val LAST="kakaoClientLast"
     /** The error of a draft whose sending never came to its end (the app died in between); it is not sent again. */
     const val CUT_OFF="CUT_OFF"
+    /** v7.1.1: the tidy ended too late for KakaoTalk (09:00, or the meeting had begun): the draft is on home only. */
+    const val LATE="LATE"
+    /** The day of [LAST]; empty without one. */
+    fun lastDay(s:JSONObject?):String = runCatching { JSONObject(s?.optString(LAST).orEmpty()).optString("day") }.getOrDefault("")
     const val LINES=6;const val LINE_MAX=70;const val TEXTS=2
 
     fun valid(v:Any?):String? = (v as? String)?.takeIf { it==ON || it==GUIDE || it==OFF }
