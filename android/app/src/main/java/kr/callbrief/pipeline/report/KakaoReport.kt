@@ -678,9 +678,13 @@ object KakaoReport {
         val tags=read(sent,source==SOURCE_PHONE).items.groupingBy { it.tag }.eachCount()
         val useList=made.list.isNotEmpty() && (source==SOURCE_PHONE || !picture)
         // v7.1.1: why a second report comes. When this does not go, nothing of it does.
-        if(late) plain(sender,Message.Text(LATE_LINE,HOME_LINK))?.let { e ->
-            if(e.startsWith(TOKEN_PREFIX)) save(app) { o -> o.put(PipelineSettingsKeys.KAKAO_LINKED,false).put(PipelineSettingsKeys.KAKAO_LAST_ERROR,e) }
-            return@withLock e }
+        if(late) {
+            save(app) { it.put(ReportFetch.LATE_DAY,day) } // before it goes, so a send that dies half way is not made twice
+            plain(sender,Message.Text(LATE_LINE,HOME_LINK))?.let { e ->
+                save(app) { o -> o.remove(ReportFetch.LATE_DAY);o.put(PipelineSettingsKeys.KAKAO_LAST_ERROR,e)
+                    if(e.startsWith(TOKEN_PREFIX)) o.put(PipelineSettingsKeys.KAKAO_LINKED,false) }
+                return@withLock e }
+        }
         val out=if(useList) {
             val cards=withThumbnails(app,s,sender,made.list)
             // v6.6: the phone's report goes on with yesterday's calls in a text after the bubbles; both as texts when the bubbles do not go.
@@ -708,6 +712,7 @@ object KakaoReport {
         // v7.1: the draft for the client's meeting, after a report of the tidy that went (in part at least).
         val client=if(source!=SOURCE_ROUTINE || out.sent==0 || out.error?.startsWith(TOKEN_PREFIX)==true || ClientDraft.mode(s)==ClientDraft.OFF) null
             else ClientDraft.read(report).takeIf { it.draft!=null || it.drop!=null }
+        val begun=late && ClientDraft.begun(client?.draft,now)
         save(app) { o ->
             noteStyle(o)
             if(out.sent>0) o.put(PipelineSettingsKeys.REPORT_DAY,day).put(PipelineSettingsKeys.REPORT_SOURCE,source)
@@ -726,19 +731,20 @@ object KakaoReport {
                 if(out.error.startsWith(TOKEN_PREFIX)) o.put(PipelineSettingsKeys.KAKAO_LINKED,false)
             }
             // v7.1: written with REPORT_DAY before the draft goes, so a send that dies half way is not made twice.
-            if(client!=null) o.put(ClientDraft.LAST,ClientDraft.note(day,client,error=if(client.draft==null) null else ClientDraft.CUT_OFF))
+            if(client!=null) o.put(ClientDraft.LAST,ClientDraft.note(day,client,error=if(client.draft==null) null else if(begun) ClientDraft.LATE else ClientDraft.CUT_OFF))
         }
-        if(client?.draft!=null) sendClient(app,sender,client,reportDay,day,ClientDraft.mode(s))
+        if(client?.draft!=null && !begun) sendClient(app,sender,client,reportDay,day,ClientDraft.mode(s))
         out.error
     }
     private fun senderOf(app:Context):Sender=senderFactory?.invoke(app) ?: KakaoSdkSender(app.applicationContext)
     /** v7.1.1: the first text of a report that comes a second time ([sendLate]). */
     const val LATE_LINE="아침 6시에는 어제 통화를 다 정리하지 못했어요. 이제 정리가 끝나서 아침 보고를 다시 보내요."
-    /** The phone's own report of [day] went with less than half of yesterday's calls in it. */
+    /** Less than half of yesterday's calls were analysed when the phone's own report of [day] went (not the lines it had room for:
+     * those are five at most). */
     internal fun phoneFellShort(s:JSONObject?,day:LocalDate):Boolean {
         if(s?.optString(PipelineSettingsKeys.REPORT_DAY)!=day.toString() || s.optString(PipelineSettingsKeys.REPORT_SOURCE)!=SOURCE_PHONE) return false
         val c=ReportCoverage.snapshot(s)?.takeIf { it.optString(ReportCoverage.DAY)==day.toString() } ?: return false
-        return c.optInt(ReportCoverage.IN_REPORT)*2<c.optInt(ReportCoverage.CALLS)
+        return c.optInt(ReportCoverage.ANALYZED)*2<c.optInt(ReportCoverage.CALLS)
     }
     /** v7.1.1: the tidy's report after the phone's own ([ReportFetch.late]): once, since the day's source is "routine" after it. */
     internal suspend fun sendLate(app:Context,report:JSONObject):String? = send(app,report,SOURCE_ROUTINE,test=false,late=true)
@@ -750,9 +756,8 @@ object KakaoReport {
         val s=settings(app) ?: return@withLock;val day=reportDay.toString();val mode=ClientDraft.mode(s)
         if(mode==ClientDraft.OFF || !s.optBoolean(PipelineSettingsKeys.KAKAO_LINKED,false) || ClientDraft.lastDay(s)==day) return@withLock
         val r=ClientDraft.read(report).takeIf { it.draft!=null || it.drop!=null } ?: return@withLock
-        val now=java.time.Instant.ofEpochMilli(clock()).atZone(CallRecordStore.KST)
-        val over=r.draft?.at?.takeIf { it.isNotEmpty() }?.let { !now.toLocalTime().isBefore(java.time.LocalTime.parse(it)) }==true
-        val home=now.toLocalDate()!=reportDay || ReportFetch.tooLate(reportDay,clock()) || over
+        val now=clock()
+        val home=CallRecordStore.kstDay(now)!=reportDay || ReportFetch.tooLate(reportDay,now) || ClientDraft.begun(r.draft,now)
         save(app) { it.put(ClientDraft.LAST,ClientDraft.note(day,r,error=if(r.draft==null) null else if(home) ClientDraft.LATE else ClientDraft.CUT_OFF)) }
         if(r.draft!=null && !home) sendClient(app,senderOf(app),r,reportDay,day,mode)
     }
