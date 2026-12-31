@@ -174,7 +174,7 @@ class RoutineDocTest {
         val format=JSONObject(section.substringAfter("```json\n").substringBefore("\n```"))
         assertEquals(listOf("day","generatedMs","tidyRev","head","yesterday","today","inProgress","check","late","calls","waiting","week","changed"),format.keys().asSequence().toList())
         assertEquals(listOf("calls","newChecks","todayChecks","issues","pendingCalls","failedCalls"),format.getJSONObject("head").keys().asSequence().toList())
-        assertEquals(listOf("who","what"),format.getJSONArray("late").getJSONObject(0).keys().asSequence().toList())
+        assertEquals(listOf("who","what","n"),format.getJSONArray("late").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("who","what"),format.getJSONArray("yesterday").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("id","what","who","since","status","check","tag"),format.getJSONArray("today").getJSONObject(0).keys().asSequence().toList())
         assertEquals(listOf("what","who"),format.getJSONArray("check").getJSONObject(0).keys().asSequence().toList())
@@ -191,9 +191,15 @@ class RoutineDocTest {
         assertTrue(prompt.contains("\"promptVersion\":\"$TIDY_VERSION\""));assertTrue(prompt.contains("\"reportWritten\":true,\"staleToday\":0}"))
         // v8: what the phone puts in the state for it (CallRecordStore.tidyState) and what the report takes from it.
         listOf("pending{yesterdayCalls, yesterdayMin, yesterdayFailed}","keyPoints, doneMs}","`pendingCalls`는 state의 `pending.yesterdayCalls`",
-            "`late`: 뒤늦게 정리된 통화","그제 00:00(한국 시각) 전","doneMs가 지난 보고","최대 5줄","\"뒤늦게 정리된 통화\"",
+            "`late`: 뒤늦게 정리된 통화","어제 00:00(한국 시각) 전","doneMs(null이면 atMs)가 기준 시각보다 뒤인","최대 5줄","\"뒤늦게 정리된 통화\"",
             "`yesterday`와 `late`는 \"who: what\"").forEach { assertTrue(it,prompt.contains(it)) }
         assertTrue(prompt.contains("- `reportWritten`:"))
+        // v21 (v7.1.2): the days the tidy or the analysis missed. The time late calls count from is noted before step 7 writes over it.
+        listOf("7번이 이 값을 덮어쓰고","가운데 **이른 것**","둘 다 없으면 지금부터 24시간 전","업체(업체가 없으면 사람) 단위로 묶어** 한 줄씩, 최대 5줄","`n`은 그 줄에 묶인 통화와 문자 수",
+            "**순서에서만** 어제 요청으로 본다","--late-since","`late` 때문에 보고서를 지우지 않는다","\"lateDue: n\"","\"lateDue\":0,\"lateTold\":0,","(12/24 통화)").forEach { assertTrue(it,prompt.contains(it)) }
+        assertTrue("noted first",prompt.indexOf("장부의 `tidyStateMs`(지난 정리가 읽은") in 0 until prompt.indexOf("\n7. 장부 정리"))
+        assertTrue("the phone's own number",prompt.contains("`n`의 합이 ${kr.callbrief.pipeline.report.KakaoReport.LATE_TEXT_MIN} 이상인 아침에만"))
+        listOf("lateDue","lateTold").forEach { assertTrue(it,File(doc().parentFile,"self-report.md").readText().contains(it)) }
         // v11 (r21-1): the calls whose text could not be made, from the state (CallRecordStore.tidyState) to the report's head.
         listOf("`failedCalls`는 state의 `pending.yesterdayFailed`","\"글자로 못 바꾼 통화가 n건 있어요\"").forEach { assertTrue(it,prompt.contains(it)) }
         // v16 (v6.3): the agreed time in the words of today's items, in time order within a tag; no new key.
@@ -278,8 +284,9 @@ class RoutineDocTest {
         const val DOC_VERSION=14
         /** The version docs/routines/tidy.md is at (v7: DESIGN_V5 2.2, r15-2, the morning report; v8: DESIGN_V7 3.2, r17-2; v9: r18, today[].tag and 10 lines;
          * v10: r20, wrong[]; v11: r21-1, pending.yesterdayFailed and head.failedCalls; v12: r25-1, the briefing's sections in the report; v13: 확인 요청 count in the report line; v14: v6.0, quiet[]; its 확인 요청 lines went in v6.1; v15: v6.2, the memos written once a day with memoSrc and memoMs;
-         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday; v19: v6.8, demotePast; v20: v7.1, client). */
-        const val TIDY_VERSION=20
+         * v16: v6.3, the agreed time of today's items; v17: v6.6, the lock; v18: v6.7, no doneCheck[], what looks finished last, staleToday; v19: v6.8, demotePast; v20: v7.1, client;
+         * v21: v7.1.2, late[].n and what counts as late, lateDue and lateTold). */
+        const val TIDY_VERSION=21
         /** Version to the fingerprints of [분석 규칙] and [결과 형식]. */
         val TEXTS=mapOf(10 to "942c201b30c4 43f760c9ec33",11 to "942c201b30c4 43f760c9ec33",12 to "4c66c1e8ac78 6b666ead9d0f",13 to "b5a261c34e24 9c10a2d63f00",
             14 to "b5a261c34e24 9c10a2d63f00")
