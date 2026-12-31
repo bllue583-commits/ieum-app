@@ -115,6 +115,13 @@ class ClientNoticeTest:ProtectedTextHostTestBase() {
         went();assertTrue(CallDigestKakao.postMorning(app,CallDigestText.withLate(message,2)));assertFalse("calls summed up late",quiet(posted()!!))
         assertTrue(CallDigestKakao.postMorning(app,message));assertTrue(quiet(posted()!!))
     }
+    /** The "new" morning's own word on its sound ([CallDigestText.Message.loud]) holds on the day of a draft, whether KakaoTalk went or not. */
+    @Test fun theNewMorningKeepsItsOwnSound() {
+        drafted(error=null)
+        assertTrue(CallDigestKakao.postMorning(app,message.copy(loud=false)));assertEquals("10:00 회의 초안 5줄",title(posted()!!));assertTrue("nothing went, still quiet",quiet(posted()!!))
+        manager.cancelAll();drafted();went()
+        assertTrue(CallDigestKakao.postMorning(app,message.copy(loud=true)));assertEquals("10:00 회의 초안 5줄",title(posted()!!));assertFalse("it went, still with its sound",quiet(posted()!!))
+    }
     @Test fun aMorningWithNothingToDoStillSaysSoBelow() {
         val d=ClientDraft.Draft("",listOf("시공합니다.","검사합니다."))
         val m=CallDigestKakao.withDraft(CallDigestText.morning(emptyList(),day),d,inKakao=true,sent=true)
@@ -154,6 +161,16 @@ class ClientNoticeTest:ProtectedTextHostTestBase() {
         assertTrue(CallDigestText.NOTHING_TITLE in big(n))
         manager.cancelAll();put { it.put(PipelineSettingsKeys.LAST_DIGEST_MS,at(6,1)) }
         assertFalse("once a day",CallDigestKakao.draftCame(app));assertNull(posted())
+    }
+    /** No network at 06:00: the notice went first, and the morning's own try (not [ReportFetch.late]) brings the report and its draft. */
+    @Test fun aTryThatRanAfterTheNoticeTellsOfItsDraft() {
+        phoneMorning();put { it.remove(PipelineSettingsKeys.REPORT_DAY);it.remove(PipelineSettingsKeys.REPORT_SOURCE) };now(6,40)
+        KakaoReport.senderFactory={ Sender { "SEND_API_X" } }
+        assertEquals(ReportFetch.Outcome.RETRY_LATER,runBlocking { ReportFetch.run(app,day,1) });assertNull("the next try will tell it",posted())
+        KakaoReport.senderFactory={ Sender() }
+        assertEquals(ReportFetch.Outcome.SENT,runBlocking { ReportFetch.run(app,day,3) })
+        val n=posted()!!
+        assertEquals("10:00 회의 초안 5줄",title(n));assertEquals(CallDigestKakao.DRAFT_BOTH,text(n));assertTrue(quiet(n));assertEquals("HOME",opens(n))
     }
     @Test fun afterNineItStandsOnHomeAndTheNoticeSaysSo() {
         phoneMorning();now(9,20);assertTrue(late())

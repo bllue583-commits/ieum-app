@@ -811,12 +811,11 @@ def main(argv=None):
     late_since = None
     if "--late-since" in args:
         k = args.index("--late-since")
-        if k + 1 >= len(args):
-            print("사용법: python3 tools/report_check.py report/YYYY-MM-DD.json [--state tidy/state.json] [--late-since <밀리초>]")
-            return 2
-        # Not a number: no lateDue line. The count is for the self-report only and never fails a report.
-        late_since = int(args[k + 1]) if re.fullmatch(r"\d{1,15}", args[k + 1]) else None
-        del args[k:k + 2]
+        # Not epoch milliseconds (13 digits), or no value (the end, another option or the report itself comes next): no lateDue
+        # line. The count is for the self-report only: it never fails a report nor changes the exit code.
+        value = args[k + 1] if k + 1 < len(args) and not args[k + 1].startswith("--") and not args[k + 1].endswith(".json") else None
+        late_since = int(value) if value is not None and re.fullmatch(r"[1-9][0-9]{12}", value) else None
+        del args[k:k + (1 if value is None else 2)]
     wrong = set()
     quiet = set()
     state_failed_n = None

@@ -413,6 +413,32 @@ class ReportCheckTest(unittest.TestCase):
         self.assertFalse(any("lateDue" in x for x in self.lines(r, state)))
         self.assertFalse(any("lateDue" in x for x in self.lines(r, state, "--late-since", "없음")), "not a number fails nothing")
 
+    def test_v21_a_wrong_or_missing_late_since(self):
+        """It only leaves the lateDue line out: the exit code is the report's own, good or bad."""
+        state = {"tasks": [], "records": [{"key": "a", "atMs": kst(4, 9), "doneMs": kst(6, 9)}]}
+        bad = good()
+        bad["today"][0]["tag"] = "urgent"
+        ms = str(kst(5, 5))
+        with tempfile.TemporaryDirectory() as d:
+            st = os.path.join(d, "state.json")
+            with open(st, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            for name, r, code in (("good", good(), 0), ("bad", bad, 1)):
+                os.makedirs(os.path.join(d, name))
+                p = os.path.join(d, name, "2026-11-07.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(r, f, ensure_ascii=False)
+                def run(*args):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        got = rc.main(list(args))
+                    return got, "lateDue" in out.getvalue()
+                self.assertEqual((code, code == 0), run(p, "--state", st, "--late-since", ms), name)
+                for v in ("0", ms[:10], ms + "0", "-" + ms, "", "없음"):
+                    self.assertEqual((code, False), run(p, "--state", st, "--late-since", v), f"{name} {v!r}")
+                for args in ((p, "--state", st, "--late-since"), (p, "--late-since", "--state", st), ("--state", st, "--late-since", p)):
+                    self.assertEqual((code, False), run(*args), f"{name}: no value")
+
     def test_v21_four_days_without_a_tidy(self):
         """The calls were analysed each day, only the tidy did not run from the 3rd to the 6th: its last report is the 2nd's."""
         state = {"tasks": [], "generatedMs": kst(7, 4, 58), "records":
@@ -434,7 +460,6 @@ class ReportCheckTest(unittest.TestCase):
         self.assertIsNone(rc.late_due(r, None, 1))
         self.assertIsNone(rc.late_due(r, {"records": []}, None))
         self.assertIsNone(rc.late_due({"day": "?"}, {"records": []}, 1))
-        self.assertEqual(2, rc.main(["x.json", "--late-since"]))
 
     def test_v9_tags_and_ten_lines(self):
         """tidy.md v9 (r18): today[].tag is one of five, in their order, and today has 10 lines at most; a v8 report still passes."""
