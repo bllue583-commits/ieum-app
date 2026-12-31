@@ -210,6 +210,8 @@ object ReportFetch {
         }
         save(app) { it.put(LATE_DAY,day.toString()) }
         KakaoReport.sendClientLate(app,f.report,day)
+        // v7.1.2: the morning notice went out before the draft was here: it says so now, without a sound.
+        kr.callbrief.pipeline.CallDigestKakao.draftCame(app,clock())
         return true
     }
 

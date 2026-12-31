@@ -103,6 +103,14 @@ class MorningModeTest:ProtectedTextHostTestBase() {
         assertTrue(CallDigestKakao.postMorning(app,quiet));assertEquals(CallDigestNotifier.QUIET_GROUP,posted().group)
     }
 
+    /** v7.1.2: the draft for the client's meeting leads here too; this notice's own title is in none of its lines, so it comes below. */
+    @Test fun theClientsDraftLeadsAndTheSoundStays() {
+        val loud=morning(item("a","도면 다시 받기"),item("b","견적서 보내기",created=day.minusDays(4)));val d=kr.callbrief.pipeline.report.ClientDraft.Draft("10:00",listOf("시공합니다."))
+        val m=CallDigestKakao.withDraft(loud,d,inKakao=false,sent=true)
+        assertEquals("10:00 회의 초안 1줄",m.title);assertEquals(listOf(CallDigestKakao.DRAFT_HOME,"도면 다시 받기","견적서 보내기",CallDigestKakao.SENT_LINE),m.lines);assertEquals(true,m.loud)
+        assertEquals(m.lines,m.big().toString().replace('\u00A0',' ').lines());assertEquals(CallDigestText.DRAFT_PUBLIC,CallDigestText.publicTitle(CallDigestSchedule.MORNING,m))
+    }
+
     // ---- the evening ------------------------------------------------------------------------------------------------
     /** A ledger of [days] days before [day], the evening opened [taps] times. */
     private fun ledger(taps:Int,days:Int=14,mode:String?=null)=JSONObject().apply {

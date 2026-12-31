@@ -28,6 +28,14 @@ internal object ClientDraft {
         !java.time.Instant.ofEpochMilli(nowMs).atZone(kr.callbrief.pipeline.CallRecordStore.KST).toLocalTime().isBefore(java.time.LocalTime.parse(d.at))
     /** The day of [LAST]; empty without one. */
     fun lastDay(s:JSONObject?):String = runCatching { JSONObject(s?.optString(LAST).orEmpty()).optString("day") }.getOrDefault("")
+    /** Settings (v7.1.2): the day whose morning notice has told of the draft ([kr.callbrief.pipeline.CallDigestKakao]), so it tells once. */
+    const val NOTICE_DAY="clientNoticeDay"
+    private fun last(s:JSONObject?,day:LocalDate):JSONObject? =
+        runCatching { JSONObject(s?.optString(LAST).orEmpty()) }.getOrNull()?.takeIf { it.optString("day")==day.toString() }
+    /** v7.1.2: [day]'s draft itself went over KakaoTalk: the guide and a text of it at least, and nothing that did not go. */
+    fun inKakao(s:JSONObject?,day:LocalDate):Boolean = last(s,day)?.let { it.optInt("texts")>=2 && it.optString("error").isEmpty() } ?: false
+    /** v7.1.2: [day]'s draft is on its way, or its sending was cut off ([CUT_OFF] is written before the first text goes). */
+    fun onItsWay(s:JSONObject?,day:LocalDate):Boolean = last(s,day)?.optString("error")==CUT_OFF
     const val LINES=6;const val LINE_MAX=70;const val TEXTS=2
 
     fun valid(v:Any?):String? = (v as? String)?.takeIf { it==ON || it==GUIDE || it==OFF }
