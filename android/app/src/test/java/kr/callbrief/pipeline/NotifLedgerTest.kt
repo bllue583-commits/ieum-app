@@ -115,4 +115,13 @@ class NotifLedgerTest:ProtectedTextHostTestBase() {
         shadowOf(manager).allNotifications;manager.cancelAll();now+=24*hour
         CallDigestNotifier.post(app,CallDigestSchedule.MORNING,m,quiet=true);assertEquals("1/0/0/0/0",sum("morningQuiet"));assertEquals("1/0/0/0/0",sum("morningLoud"))
     }
+    /** v7.1.2: the morning notice told again when the client's draft came late. */
+    @Test fun aMorningToldAgainOverTheOneStillUpIsNoNewOne() {
+        allow();val m=CallDigestText.Message("제목","글",emptyList())
+        fun again()=CallDigestNotifier.post(app,CallDigestSchedule.MORNING,m,quiet=true,screen=Screen.HOME)
+        CallDigestNotifier.post(app,CallDigestSchedule.MORNING,m);now+=2*hour;again()
+        assertEquals("1/0/0/0/0",sum("morningLoud"));assertEquals("none",sum("morningQuiet"))
+        NotifLedger.dismissed(app,NotifLedger.slot(CallDigestNotifier.tag(CallDigestSchedule.MORNING),CallDigestNotifier.ID));manager.cancelAll();again()
+        assertEquals("1/0/1/0/0",sum("morningLoud"));assertEquals("1/0/0/0/0",sum("morningQuiet"))
+    }
 }

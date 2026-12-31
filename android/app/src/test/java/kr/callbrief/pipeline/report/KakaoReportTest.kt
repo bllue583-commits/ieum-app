@@ -843,6 +843,65 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertEquals("TOKEN_INVALID",KakaoReport.send(app,ReportFetch.phoneReport(day.plusDays(1),open4,listOf(rec(1))),KakaoReport.SOURCE_PHONE))
         assertTrue(texts(dead).isEmpty());assertEquals("no line went",0,ReportCoverage.snapshot(settings())!!.getInt("inReport"))
     }
+    // ---- v7.1.2: the calls summed up late, in a text after the bubbles ----
+    /** Four to-dos (two bubbles) and one late line for each of [n] (null: without the key). */
+    private fun lateOn(vararg n:Any?,todos:Int=4,what:String="자재 반입 날짜 정함")=tagged(todos).put("late",JSONArray(n.mapIndexed { i,v -> y("가나건설$i",what).apply { if(v!=null) put("n",v) } }))
+    private fun lateTexts(l:List<KakaoReport.Message>)=l.filterIsInstance<KakaoReport.Message.Text>().filter { KakaoReport.LATE_TITLE in it.text }
+    @Test fun fiveLateCallsMakeATextAfterTheBubblesAndFourDoNot() = runBlocking {
+        val few=listOn(ListSender())
+        assertNull(KakaoReport.send(app,lateOn(3,1),KakaoReport.SOURCE_ROUTINE))
+        assertEquals("the bubbles alone",listOf(true,true),few.sent.map { it is KakaoReport.Message.ListCard })
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        val five=listOn(ListSender())
+        assertNull(KakaoReport.send(app,lateOn(3,2),KakaoReport.SOURCE_ROUTINE))
+        assertEquals(listOf(true,true,false),five.sent.map { it is KakaoReport.Message.ListCard })
+        val t=five.sent.last() as KakaoReport.Message.Text
+        assertEquals("[뒤늦게 정리된 통화]\n1. 가나건설0: 자재 반입 날짜 정함\n2. 가나건설1: 자재 반입 날짜 정함",t.text);assertEquals(KakaoReport.HOME_LINK,t.link)
+        assertEquals("how the heartbeat shows it",1L,settings().getLong(KakaoReport.LAST_TEXTS)-settings().getLong(KakaoReport.LAST_CARDS));assertEquals("list",settings().getString(KakaoReport.LAST_STYLE))
+    }
+    @Test fun aLateLineWithoutAGoodCountIsOneCall() {
+        for((v,n) in listOf(null to 1,0 to 1,-3 to 1,true to 1,"2" to 1,2.5 to 1,1 to 1,7 to 7)) assertEquals("$v",n,KakaoReport.lateCount(JSONObject().apply { if(v!=null) put("n",v) }))
+        assertEquals("as read from the file",listOf(1,2),KakaoReport.read(JSONObject(lateOn(null,2).toString()),false).lateCounts)
+        assertNull(KakaoReport.compose(lateOn(null,null,null,null),picture=false).late);assertNotNull("five lines of a report before tidy 21",KakaoReport.compose(lateOn(null,null,null,null,null),picture=false).late)
+        assertNull(KakaoReport.compose(lateOn(true,"9",0),picture=false).late)
+        assertNull("the phone's own report has none",KakaoReport.compose(lateOn(9),phoneFallback=true).late)
+    }
+    @Test fun whatDoesNotFitIsToldInCallsNotLines() {
+        val n=listOf(9,8,7,6,5)
+        val t=KakaoReport.compose(lateOn(*n.toTypedArray(),what="자재 반입 날짜와 검수 방법을 다시 정하고 도면을 새로 받아 보기로 함"),picture=false).late!!.text
+        val shown=t.lines().count { Regex("^\\d\\. ").containsMatchIn(it) }
+        assertTrue(t,shown in 1..4);assertEquals("외 ${n.drop(shown).sum()}건",t.lines().last());assertTrue(KakaoReport.length(t)<=KakaoReport.LIMIT)
+    }
+    @Test fun aLateTextThatDoesNotGoIsNoFailedMorning() = runBlocking {
+        val sender=clientOn(ClientSender { if(KakaoReport.LATE_TITLE in it.text) "SEND_API_X" else null })
+        assertNull(KakaoReport.send(app,lateOn(6).put("client",client(*said)),KakaoReport.SOURCE_ROUTINE))
+        assertEquals("tried twice",2,lateTexts(sender.tried).size);val s=settings()
+        assertEquals(at530,s.getLong(PipelineSettingsKeys.KAKAO_LAST_SENT_MS));assertEquals("",s.getString(PipelineSettingsKeys.KAKAO_LAST_ERROR));assertEquals(0L,s.optLong(PipelineSettingsKeys.KAKAO_FAILED_COUNT,0))
+        assertTrue("no sound for it",KakaoReport.sentToday(app,at530));assertEquals(2L,s.getLong(KakaoReport.LAST_TEXTS));assertEquals("the draft still goes",2,beat().getInt("texts"))
+        // A dead token is one, and takes the link down.
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        clientOn(ClientSender { "TOKEN_INVALID" })
+        assertEquals("TOKEN_INVALID",KakaoReport.send(app,lateOn(6),KakaoReport.SOURCE_ROUTINE));assertFalse(settings().getBoolean(PipelineSettingsKeys.KAKAO_LINKED))
+    }
+    @Test fun aBubbleThatDidNotGoIsStillAnErrorWithTheLateTextAfterIt() = runBlocking {
+        val sender=listOn(ListSender(failCard={ _,n -> if(n>=2) "SEND_API_Unknown" else null }))
+        assertEquals("SEND_API_Unknown",KakaoReport.send(app,lateOn(6),KakaoReport.SOURCE_ROUTINE));assertEquals(1,lateTexts(sender.sent).size)
+    }
+    @Test fun thePhonesOwnTextAfterTheBubblesIsStillPartOfItsReport() = runBlocking {
+        covered(calls=1,analyzed=1,pending=0);clientOn(ClientSender { "SEND_API_X" })
+        assertEquals("SEND_API_X",KakaoReport.send(app,ReportFetch.phoneReport(day,open4,listOf(rec(1))),KakaoReport.SOURCE_PHONE))
+    }
+    @Test fun theLateCallsAreToldOnceWhenTheReportIsTexts() = runBlocking {
+        val one=listOn(ListSender())
+        assertNull(KakaoReport.send(app,lateOn(6,todos=1),KakaoReport.SOURCE_ROUTINE));assertEquals("one to-do: no bubbles",1,lateTexts(one.sent).size)
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        val texts=listOn(ListSender(failCard={ _,_ -> "SEND_API_IllegalParams" }))
+        assertNull(KakaoReport.send(app,lateOn(6),KakaoReport.SOURCE_ROUTINE));assertTrue(cards(texts.sent).isEmpty());assertEquals(1,lateTexts(texts.sent).size)
+    }
+    @Test fun aSecondReportCarriesTheLateTextToo() = runBlocking {
+        val sender=clientOn(ClientSender());phoneWent(1);now(7,48);inbox(lateOn(6))
+        assertTrue(ReportFetch.late(app));assertEquals(1,lateTexts(sender.sent).size)
+    }
     @Test fun whoOfAPhoneLineIsNeverANumberAndABlankSummaryIsLeftOut() {
         val r=ReportFetch.phoneReport(day,emptyList(),listOf(rec(1,company=null),rec(2,summary=" "),rec(3)))
         val y=r.getJSONArray("yesterday")

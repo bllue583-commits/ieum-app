@@ -339,6 +339,18 @@ class CallPipelineDeviceTest {
         assertNotNull("morning notification not shown",posted);assertTrue(lines.any{it.contains("견적서")})
     }
 
+    /** v7.1.2: the morning of the client's meeting: the notice tells of the draft, the locked screen's words name no hour (a tap: ClientNoticeTest). */
+    @Test fun t5_morningOfTheClientsMeeting() {
+        val draft=kr.callbrief.pipeline.report.ClientDraft.Draft("10:00",listOf("외벽 색판을 다시 시공합니다.","소방 검사는 10일 예정입니다."))
+        val message=CallDigestKakao.withDraft(CallRecordStore(storage).use{CallDigestText.morning(it,CallUi.today())},draft,inKakao=false,sent=false)
+        CallDigestNotifier.post(context,CallDigestSchedule.MORNING,message,quiet=true,screen=Screen.HOME)
+        Thread.sleep(1000)
+        val posted=context.getSystemService(android.app.NotificationManager::class.java).activeNotifications.firstOrNull{it.tag=="ieum.calls.${CallDigestSchedule.MORNING}"}
+        fun title(n:android.app.Notification?)=n?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()
+        report("t5_client_notice",JSONObject().put("posted",posted!=null).put("title",title(posted?.notification)).put("locked",title(posted?.notification?.publicVersion)))
+        assertEquals("10:00 회의 초안 2줄",title(posted?.notification));assertEquals("오늘 회의 초안이 있어요",title(posted?.notification?.publicVersion))
+    }
+
     // ---- Golden set (v24-2, design F5; decides #4 silence floor and #5 prompt in v2.5-4) ----
 
     /** Three synthetic Korean site calls (offline TTS, made by tools/audio/make_golden.py; fictional companies and people) are

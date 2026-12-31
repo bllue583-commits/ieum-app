@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kr.callbrief.R
 import kr.callbrief.SecureSettings
+import kr.callbrief.pipeline.report.ClientDraft
 import kr.callbrief.pipeline.report.KakaoReport
 import kr.callbrief.pipeline.report.ReportCoverage
 import kr.callbrief.pipeline.report.ReportFetch
@@ -28,7 +29,8 @@ import java.util.concurrent.TimeUnit
 internal object CallDigestText {
     /** [names] (v7.0): the check item's own words at the head of each of [lines], set in bold by [big]; null or missing: none. */
     data class Message(val title:String,val text:String,val lines:List<String> =emptyList(),val names:List<String?> =emptyList(),
-                       /** v6.9: [morningNew]'s own word on whether it makes a sound; null: as before ([CallDigestKakao.needsSound]). */ val loud:Boolean?=null) {
+                       /** v6.9: [morningNew]'s own word on whether it makes a sound; null: as before ([CallDigestKakao.needsSound]). */ val loud:Boolean?=null,
+                       /** v7.1.2: it tells of today's draft for the client's meeting ([CallDigestKakao.withDraft]). */ val draft:Boolean=false) {
         /** The open notice's text: [lines], or [text] without any. The first line leaves out what the title already says, but only
          * while the title surely fits its one line ([TITLE_ROOM]): a longer one is cut by the phone, so the line says it whole.
          * [morningNew] never says its title twice. */
@@ -99,7 +101,9 @@ internal object CallDigestText {
         return Message(name(first),itemLines.getOrNull(1) ?: asked(first).ifEmpty { itemLines[0] },body(itemLines),order.map { it.title })
     }
     /** v6.7: the title of the notice a locked screen shows: the morning report's own title is an item's words now. */
-    fun publicTitle(kind:String,m:Message):String=if(kind==CallDigestSchedule.MORNING && m.title!=NOTHING_TITLE) "오늘 챙길 일이 있어요" else m.title
+    fun publicTitle(kind:String,m:Message):String=if(kind==CallDigestSchedule.MORNING && m.draft) DRAFT_PUBLIC else if(kind==CallDigestSchedule.MORNING && m.title!=NOTHING_TITLE) "오늘 챙길 일이 있어요" else m.title
+    /** v7.1.2: the locked screen's words on a morning with a draft: no hour, no name. */
+    const val DRAFT_PUBLIC="오늘 회의 초안이 있어요"
     private fun moreIn(lines:List<String>,room:Int):List<String> { val keep=(room-1).coerceAtLeast(1)
         return if(lines.size>room.coerceAtLeast(1)) lines.take(keep)+"외 ${lines.size-keep}개" else lines }
     fun evening(store:CallRecordStore,day:LocalDate):Message {
@@ -374,8 +378,10 @@ internal object CallDigestKakao {
     const val WAIT_MS=2*60_000L
     /** Test hook: whether the morning report work is running now (null: asks WorkManager). */
     @Volatile internal var sending:((Context)->Boolean)?=null
+    /** Tests replace it. */
+    @Volatile internal var clock:()->Long={ System.currentTimeMillis() }
     /** True when the app notice is not needed this morning. Never throws. */
-    fun covered(context:Context,nowMs:Long=System.currentTimeMillis()):Boolean = runCatching {
+    fun covered(context:Context,nowMs:Long=clock()):Boolean = runCatching {
         if(!KakaoReport.available()) return false
         val s=SecureSettings(CallPipelineStartup.storage(context)).snapshot()
         s.optBoolean(PipelineSettingsKeys.MORNING_KAKAO,true) && KakaoReport.sentToday(context,nowMs)
@@ -395,13 +401,56 @@ internal object CallDigestKakao {
     fun withSentLine(m:CallDigestText.Message)=m.copy(text=SENT_LINE,lines=listOf(SENT_LINE)+m.lines,names=listOf<String?>(null)+m.names)
     /** v6.9: [m] of [CallDigestText.morningNew] with [SENT_LINE] as its last line. */
     fun withSentLast(m:CallDigestText.Message)=(m.lines.take(CallDigestText.NEW_LINES-1)+SENT_LINE).let { m.copy(text=it.first(),lines=it) }
+    // ---- v7.1.2: the morning of the client's meeting -----------------------------------------------------------------
+    /** Where the draft is: over KakaoTalk too only when it really went ([ClientDraft.inKakao]). */
+    const val DRAFT_BOTH="카톡과 이음 홈에 있어요. 날짜는 확인하고 쓰세요"
+    const val DRAFT_HOME="이음 홈에 있어요. 날짜는 확인하고 쓰세요"
+    /** [m] told as the morning of the draft [d]: the title is the draft, then where it is, [SENT_LINE] when the report went ([sent]), and what
+     * [m] said. Its own title comes down only where its lines do not have it: [CallDigestText.NOTHING_TITLE], and always with [CallDigestText.morningNew]
+     * (there [SENT_LINE] stays last). */
+    fun withDraft(m:CallDigestText.Message,d:ClientDraft.Draft,inKakao:Boolean,sent:Boolean):CallDigestText.Message {
+        val rest=if(sent && m.loud!=null) withSentLast(m) else m
+        val head=listOfNotNull(if(inKakao) DRAFT_BOTH else DRAFT_HOME,SENT_LINE.takeIf { sent && m.loud==null },
+            m.title.takeIf { m.loud!=null || it==CallDigestText.NOTHING_TITLE })
+        return m.copy(title="${d.at.ifEmpty { "오늘" }} 회의 초안 ${d.lines.size}줄",text=head.first(),lines=head+rest.lines,names=List<String?>(head.size) { null }+rest.names,draft=true)
+    }
+    private fun settings(context:Context)=runCatching { SecureSettings(CallPipelineStartup.storage(context)).snapshot() }.getOrNull()
+    /** Today's draft as home reads it, until the meeting begins. */
+    private fun draft(s:org.json.JSONObject?,nowMs:Long):ClientDraft.Draft? =
+        s?.let { ClientDraft.today(it,CallRecordStore.kstDay(nowMs)) }?.takeIf { !ClientDraft.begun(it,nowMs) }
+    /** Posts [m] as the morning of the draft [d] (it opens home, where the draft stands), and notes the day: it is told once. */
+    private fun postDraft(context:Context,m:CallDigestText.Message,d:ClientDraft.Draft,s:org.json.JSONObject?,nowMs:Long,quiet:Boolean):Boolean {
+        val day=CallRecordStore.kstDay(nowMs)
+        val posted=CallDigestNotifier.post(context,CallDigestSchedule.MORNING,withDraft(m,d,ClientDraft.inKakao(s,day),covered(context,nowMs)),quiet=quiet,screen=Screen.HOME)
+        if(posted) runCatching { SecureSettings(CallPipelineStartup.storage(context)).update { it.put(ClientDraft.NOTICE_DAY,day.toString()) } }
+        return posted
+    }
+    /** This morning's notice has gone out: at its hour or later (an evening report that ran after midnight is none), before noon. */
+    private fun morningTold(s:org.json.JSONObject,nowMs:Long):Boolean {
+        val at=Instant.ofEpochMilli(s.optLong(PipelineSettingsKeys.LAST_DIGEST_MS,0)).atZone(CallRecordStore.KST)
+        return at.toLocalDate()==CallRecordStore.kstDay(nowMs) && at.hour in MorningMode.hour(s) until 12
+    }
+    /** The draft came after this morning's notice ([ReportFetch.late]): the same notice once more, telling of it, never with a sound. Not
+     * when it told of it already, not before it has gone out (it will tell itself), not once the meeting has begun (a meeting without a
+     * time: not after 09:00). Never throws. */
+    fun draftCame(context:Context,nowMs:Long=clock()):Boolean = runCatching {
+        val s=settings(context) ?: return false;val day=CallRecordStore.kstDay(nowMs)
+        if(s.optString(ClientDraft.NOTICE_DAY)==day.toString() || !morningTold(s,nowMs)) return false
+        val d=draft(s,nowMs)?.takeIf { it.at.isNotEmpty() || !ReportFetch.tooLate(day,nowMs) } ?: return false
+        val store=kr.callbrief.IeumApplication.store(context);val update=CallUpdate.installWaiting(context)
+        val m=if(MorningMode.isNew(s)) CallDigestText.morningNew(store.openItems(),day,nowMs,update=update) else CallDigestText.withUpdate(CallDigestText.morning(store,day),update)
+        postDraft(context,m,d,s,nowMs,quiet=true)
+    }.getOrDefault(false)
     /** Posts the morning notice [m]; [waitForSend] (the scheduled run, off the main thread) first waits up to [WAIT_MS] for a
-     * send in progress. When [covered] it goes with [SENT_LINE] first, quietly unless [needsSound]. True when it was posted. */
+     * send in progress. When [covered] it goes with [SENT_LINE] first, quietly unless [needsSound]. True when it was posted.
+     * v7.1.2: "sent" is written before the client's draft goes, so within the same [WAIT_MS] it also waits for a draft on its way; on such a
+     * morning the notice tells of the draft ([withDraft]), its sound as on any other. */
     fun postMorning(context:Context,m:CallDigestText.Message,waitForSend:Boolean=false):Boolean {
-        if(waitForSend && !covered(context)) {
-            var waited=0L
-            while(waited<WAIT_MS && mayStillSend(context)) { Thread.sleep(2_000);waited+=2_000 }
-        }
+        var waited=0L
+        if(waitForSend && !covered(context)) while(waited<WAIT_MS && mayStillSend(context)) { Thread.sleep(2_000);waited+=2_000 }
+        if(waitForSend) while(waited<WAIT_MS && ClientDraft.onItsWay(settings(context),CallRecordStore.kstDay(clock())) && mayStillSend(context)) { Thread.sleep(2_000);waited+=2_000 }
+        val now=clock();val s=settings(context)
+        draft(s,now)?.let { return postDraft(context,m,it,s,now,quiet=m.loud?.not() ?: (covered(context) && !needsSound(m))) }
         if(m.loud!=null) return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,if(covered(context)) withSentLast(m) else m,quiet=!m.loud)
         if(covered(context)) return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,withSentLine(m),quiet=!needsSound(m))
         return CallDigestNotifier.post(context,CallDigestSchedule.MORNING,m)
@@ -424,8 +473,9 @@ internal object CallDigestNotifier {
         CallDigestSchedule.EVENING -> NotifLedger.EVENING;CallDigestWork.STATUS -> NotifLedger.STATUS;CallDigestWork.SELF_CHECK -> NotifLedger.SELF_CHECK;else -> null }
     /** [dayMs]: a moment of the day the evening report tells about (now when not given). [callId]: a notice about one call opens
      * that call's page.
-     * [quiet] (r15-4 H2): a new report without sound or vibration (the KakaoTalk morning has told it already). */
-    fun post(context:Context,kind:String,m:CallDigestText.Message,dayMs:Long?=null,callId:String?=null,quiet:Boolean=false):Boolean {
+     * [quiet] (r15-4 H2): a new report without sound or vibration (the KakaoTalk morning has told it already).
+     * [screen] (v7.1.2): the screen it opens, when not the one of its [kind]. */
+    fun post(context:Context,kind:String,m:CallDigestText.Message,dayMs:Long?=null,callId:String?=null,quiet:Boolean=false,screen:Screen?=null):Boolean {
         if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { ledgerKind(kind,quiet)?.let { NotifLedger.off(context,it) };return false }
         val manager=context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CallDigestWork.CHANNEL,"이음 통화 정리",NotificationManager.IMPORTANCE_DEFAULT))
@@ -434,7 +484,7 @@ internal object CallDigestNotifier {
         val slot=NotifLedger.slot(tag(kind),ID)
         // One Activity (design G1): the notification names the screen, and the evening report its day, so a tap the next morning
         // still opens that day's calls. Back from there goes home, then out of the app, however the app was opened.
-        val intent=MainActivity.intent(context,screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId).putExtra(NotifLedger.EXTRA_SLOT,slot)
+        val intent=MainActivity.intent(context,screen ?: screenFor(kind),dayMs=if(kind==CallDigestSchedule.EVENING||callId!=null) dayMs ?: System.currentTimeMillis() else null,callId=callId).putExtra(NotifLedger.EXTRA_SLOT,slot)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending=PendingIntent.getActivity(context,(kind+(callId ?: "")).hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder=Notification.Builder(context,channel).setSmallIcon(R.drawable.ic_stat_ieum)

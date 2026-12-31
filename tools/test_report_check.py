@@ -1,4 +1,4 @@
-import contextlib, io, json, os, sys, tempfile, unittest
+import contextlib, datetime, io, json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 import report_check as rc
 
@@ -43,6 +43,12 @@ def meeting():
         {"text": "소방 검사는 10일 예정입니다.", "src": ["week[1].items[0]"]},
         {"text": "변경 금액은 정리해 따로 말씀드리겠습니다.", "src": ["changed[0]"]}]}
     return r
+
+
+def kst(day, hour, minute=0):
+    """Epoch ms of a time in November 2026, Korean time."""
+    tz = datetime.timezone(datetime.timedelta(hours=9))
+    return int(datetime.datetime(2026, 11, day, hour, minute, tzinfo=tz).timestamp() * 1000)
 
 
 LEDGER = {"companies": [{"name": "정다운"}], "people": [{"name": "한가람 부장", "company": "라마 설비", "aliases": ["한 부장"]}, {"name": "장비 기사"}]}
@@ -360,6 +366,100 @@ class ReportCheckTest(unittest.TestCase):
         self.assertBreaks(r, "late[0].who: 비어 있음")
         r["late"] = [{"who": "○○전기", "what": "회신", "atMs": 1}]
         self.assertBreaks(r, "late[0].atMs: 모르는 키")
+
+    def test_v21_late_count(self):
+        """tidy.md v21 (v7.1.2): late[].n, how many calls and messages a line joins; optional, a whole number from 1 on."""
+        r = good()
+        r["late"] = [{"who": "가나건설", "what": "철근 반입 날짜 정함", "n": 12}, {"who": "다라전기", "what": "도면 회신", "n": 1},
+                     {"who": "박하늘 과장", "what": "검수 일정 물음"}]
+        self.assertEqual([], rc.check(r))
+        for bad in (True, "2", 2.0, None):
+            r["late"][0]["n"] = bad
+            self.assertBreaks(r, "late[0].n: 정수가 아님")
+        for bad in (0, -1):
+            r["late"][0]["n"] = bad
+            self.assertBreaks(r, "late[0].n: 1 이상의 정수가 아님")
+        # The way out of tidy.md 9-1: without n, then without the lines.
+        del r["late"][0]["n"]
+        self.assertEqual([], rc.check(r))
+        r["yesterday"][0]["n"] = 1
+        self.assertBreaks(r, "yesterday[0].n: 모르는 키")
+
+    def lines(self, report, state, *args):
+        """The checker's printed lines for [report] with [state] (made-up data)."""
+        with tempfile.TemporaryDirectory() as d:
+            path, st = os.path.join(d, report["day"] + ".json"), os.path.join(d, "state.json")
+            for p, o in ((path, report), (st, state)):
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(o, f, ensure_ascii=False)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(0, rc.main([path, "--state", st, *args]))
+            return out.getvalue().strip().splitlines()
+
+    def test_v21_one_day_the_analysis_stopped(self):
+        """The analysis stopped on 11/5 and came back on the 6th: the 7th tells the calls of the 5th, which no report had."""
+        state = {"tasks": [], "generatedMs": kst(7, 4, 58), "records":
+                 [{"key": f"a{i}", "atMs": kst(5, 9 + i), "doneMs": kst(6, 11)} for i in range(8)]  # late
+                 + [{"key": "b", "atMs": kst(4, 15), "doneMs": kst(4, 16)}]  # told on the 5th
+                 + [{"key": "c", "atMs": kst(6, 10), "doneMs": kst(6, 11)}]}  # yesterday's own
+        r = good()
+        r["late"] = [{"who": "가나건설", "what": "철근 반입 날짜 정함", "n": 5}, {"who": "다라전기", "what": "도면 회신", "n": 3}]
+        # The tidy of the 6th read a state of 04:58 and wrote its report at 05:20: the earlier of 04:58 and 04:50.
+        since = min(kst(6, 4, 58), kst(6, 5, 20) - 30 * 60_000)
+        got = self.lines(r, state, "--late-since", str(since))
+        self.assertEqual(["lateDue: 8", "staleToday: 0"], got[-2:], "staleToday stays the last line")
+        self.assertEqual("staleToday: 0", self.lines(r, state)[-1])
+        self.assertFalse(any("lateDue" in x for x in self.lines(r, state)))
+        self.assertFalse(any("lateDue" in x for x in self.lines(r, state, "--late-since", "없음")), "not a number fails nothing")
+
+    def test_v21_a_wrong_or_missing_late_since(self):
+        """It only leaves the lateDue line out: the exit code is the report's own, good or bad."""
+        state = {"tasks": [], "records": [{"key": "a", "atMs": kst(4, 9), "doneMs": kst(6, 9)}]}
+        bad = good()
+        bad["today"][0]["tag"] = "urgent"
+        ms = str(kst(5, 5))
+        with tempfile.TemporaryDirectory() as d:
+            st = os.path.join(d, "state.json")
+            with open(st, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            for name, r, code in (("good", good(), 0), ("bad", bad, 1)):
+                os.makedirs(os.path.join(d, name))
+                p = os.path.join(d, name, "2026-11-07.json")
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(r, f, ensure_ascii=False)
+                def run(*args):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        got = rc.main(list(args))
+                    return got, "lateDue" in out.getvalue()
+                self.assertEqual((code, code == 0), run(p, "--state", st, "--late-since", ms), name)
+                for v in ("0", ms[:10], ms + "0", "-" + ms, "", "없음"):
+                    self.assertEqual((code, False), run(p, "--state", st, "--late-since", v), f"{name} {v!r}")
+                for args in ((p, "--state", st, "--late-since"), (p, "--late-since", "--state", st), ("--state", st, "--late-since", p)):
+                    self.assertEqual((code, False), run(*args), f"{name}: no value")
+
+    def test_v21_four_days_without_a_tidy(self):
+        """The calls were analysed each day, only the tidy did not run from the 3rd to the 6th: its last report is the 2nd's."""
+        state = {"tasks": [], "generatedMs": kst(7, 4, 58), "records":
+                 [{"key": f"d{d}{i}", "atMs": kst(d, 10 + i), "doneMs": kst(d, 11 + i)} for d in range(1, 7) for i in range(5)]}
+        r = good()
+        r["late"] = [{"who": f"업체{i}", "what": "자재 입고 일정 정함", "n": 4} for i in range(5)]
+        got = self.lines(r, state, "--late-since", str(kst(2, 4, 50)))
+        self.assertEqual("lateDue: 20", got[-2], "the 2nd to the 5th; the 1st was told, the 6th is yesterday")
+        # 24 hours back, as before v21, found none of the first three days.
+        self.assertEqual("lateDue: 0", self.lines(r, state, "--late-since", str(kst(6, 5, 5)))[-2])
+
+    def test_v21_late_due_edges(self):
+        r = {"day": "2026-11-07"}
+        def due(*records):
+            return rc.late_due(r, {"records": list(records)}, kst(5, 5))
+        self.assertEqual(1, due({"atMs": kst(6, 0) - 1, "doneMs": kst(6, 8)}, {"atMs": kst(6, 0), "doneMs": kst(6, 8)}), "yesterday 00:00 in Korea")
+        self.assertEqual(1, due({"atMs": kst(4, 9), "doneMs": kst(5, 5)}, {"atMs": kst(4, 9), "doneMs": kst(5, 5) + 1}), "after, not at")
+        self.assertEqual(1, due({"atMs": kst(5, 9), "doneMs": None}, {"atMs": kst(4, 9)}, {"doneMs": kst(6, 1)}, "x"), "without doneMs the call's own time")
+        self.assertIsNone(rc.late_due(r, None, 1))
+        self.assertIsNone(rc.late_due(r, {"records": []}, None))
+        self.assertIsNone(rc.late_due({"day": "?"}, {"records": []}, 1))
 
     def test_v9_tags_and_ten_lines(self):
         """tidy.md v9 (r18): today[].tag is one of five, in their order, and today has 10 lines at most; a v8 report still passes."""

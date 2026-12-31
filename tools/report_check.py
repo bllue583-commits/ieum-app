@@ -7,7 +7,7 @@ fails (exit code 1) on: a broken format or field, too many lines, a line over 60
 anything that looks like a Korean phone number. It prints the reasons only (field path and rule), never the text itself,
 so the routine's log carries no names or numbers. Standard library only (the inbox repository has nothing else).
 
-Usage: python3 tools/report_check.py report/2026-11-07.json [more files] [--state tidy/state.json] [--ledger ledger/ledger.json]
+Usage: python3 tools/report_check.py report/2026-11-07.json [more files] [--state tidy/state.json] [--ledger ledger/ledger.json] [--late-since <ms>]
        python3 tools/report_check.py report/2026-11-07.json --drop-client
 
 v3.9 r20 (tidy.md v10): with --state, a today[] line whose id is in the state's wrong[] (check items the wife marked
@@ -22,6 +22,9 @@ is the report day minus the promised day (0 the same day) and a promise still ah
 v7.1 (tidy.md v20): client, optional, only on a day whose week[] has the client's meeting: the draft of what to tell the client.
 It goes to the wife without anyone reading it first, so it is checked harder ([check_client]); every reason starts with "client".
 --ledger adds the ledger's names to the ones it must not carry; --drop-client takes that one key out and writes the file again.
+v7.1.2 (tidy.md v21): late[].n, optional: how many calls and messages the line joins, a whole number from 1 on. --late-since <ms>
+(with --state): the time the tidy counts late calls from; "lateDue: n" comes before the staleToday line, how many records of the
+state are late by the tidy's rule ([late_due]).
 """
 import json, os, re, sys
 
@@ -41,7 +44,7 @@ TOP_OPTIONAL = ("late", "calls", "waiting", "week", "doneCheck", "changed", "cli
 TAGS = ("important", "confirm", "request", "regular", "optional")
 MAX_IMPORTANT = 3
 ITEM_OPTIONAL = {"today": {"tag": str}, "inProgress": {"status": str, "days": int, "unsure": bool},
-                 "calls": {"company": str, "unsure": bool}, "waiting": {"company": str, "unsure": bool}}
+                 "calls": {"company": str, "unsure": bool}, "waiting": {"company": str, "unsure": bool}, "late": {"n": int}}
 ITEM_KEYS = {
     "yesterday": {"who": str, "what": str},
     "today": {"id": str, "what": str, "who": str, "since": str, "status": str, "check": bool},
@@ -608,6 +611,8 @@ def check(report, file_day=None, ledger=None):
                     ok = False
             if "days" in item and is_int(item["days"]) and item["days"] < 0:
                 out.append(f"{p}.days: 0 이상의 정수가 아님")
+            if section == "late" and is_int(item.get("n")) and item["n"] < 1:
+                out.append(f"{p}.n: 1 이상의 정수가 아님")
             if section in ("calls", "waiting") and isinstance(item.get("since"), str) and item["since"].strip() \
                     and not CONTACT_RE.match(item["since"]):
                 out.append(f"{p}.since: 날짜 표현이 아님('11/18', '어제', '오늘')")
@@ -731,6 +736,26 @@ def stale_today(report, state):
     return sum(1 for i in ids if due.get(i) and (day - due[i]).days > STALE_DAYS)
 
 
+def late_due(report, state, since):
+    """v7.1.2 (tidy.md v21): how many of the state's records are late: from before yesterday 00:00 KST of the report's day, and
+    summed up (doneMs, or atMs without one) after [since] (epoch ms). The state holds work records only."""
+    import datetime
+    records = state.get("records") if isinstance(state, dict) else None
+    try:
+        day = datetime.date.fromisoformat(report["day"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not is_int(since) or not isinstance(records, list):
+        return None
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    end = int(datetime.datetime(day.year, day.month, day.day, tzinfo=kst).timestamp() * 1000) - 86_400_000
+
+    def late(r):
+        done = r["doneMs"] if is_int(r.get("doneMs")) else r["atMs"]
+        return r["atMs"] < end and done > since
+    return sum(1 for r in records if isinstance(r, dict) and is_int(r.get("atMs")) and late(r))
+
+
 def read_state(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -783,6 +808,14 @@ def main(argv=None):
             return 2
         ledger = read_state(args[k + 1])
         del args[k:k + 2]
+    late_since = None
+    if "--late-since" in args:
+        k = args.index("--late-since")
+        # Not epoch milliseconds (13 digits), or no value (the end, another option or the report itself comes next): no lateDue
+        # line. The count is for the self-report only: it never fails a report nor changes the exit code.
+        value = args[k + 1] if k + 1 < len(args) and not args[k + 1].startswith("--") and not args[k + 1].endswith(".json") else None
+        late_since = int(value) if value is not None and re.fullmatch(r"[1-9][0-9]{12}", value) else None
+        del args[k:k + (1 if value is None else 2)]
     wrong = set()
     quiet = set()
     state_failed_n = None
@@ -814,6 +847,9 @@ def main(argv=None):
                 print("client만 실패")
         else:
             print(f"report_check: {name} 통과")
+            due = late_due(read_state(path), state, late_since)
+            if due is not None:
+                print(f"lateDue: {due}")
             stale = stale_today(read_state(path), state)
             if stale is not None:
                 print(f"staleToday: {stale}")

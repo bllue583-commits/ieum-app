@@ -127,12 +127,16 @@ object ReportFetch {
         when(val f=fetch(app,day)) {
             is Fetch.Found -> {
                 val e=KakaoReport.send(app,withWeather(app,f.report,day),KakaoReport.SOURCE_ROUTINE)
-                return when {
+                val outcome=when {
                     e==null || e==KakaoReport.ALREADY_SENT -> Outcome.SENT
                     // Nothing went (a network fault): the next try sends it again; a token error waits for a new link.
                     !last && !e.startsWith(KakaoReport.TOKEN_PREFIX) && settings(app)?.optString(PipelineSettingsKeys.REPORT_DAY)!=day.toString() -> Outcome.RETRY_LATER
                     else -> Outcome.FAILED
                 }
+                // v7.1.2: without a network at 06:00 this try runs after the morning notice, which then tells of the draft now. Not before a
+                // next try: the notice tells it once, and where the draft is.
+                if(outcome!=Outcome.RETRY_LATER) kr.callbrief.pipeline.CallDigestKakao.draftCame(app,clock())
+                return outcome
             }
             else -> {
                 if(!last) return Outcome.RETRY_LATER
@@ -210,6 +214,8 @@ object ReportFetch {
         }
         save(app) { it.put(LATE_DAY,day.toString()) }
         KakaoReport.sendClientLate(app,f.report,day)
+        // v7.1.2: the morning notice went out before the draft was here: it says so now, without a sound.
+        kr.callbrief.pipeline.CallDigestKakao.draftCame(app,clock())
         return true
     }
 
