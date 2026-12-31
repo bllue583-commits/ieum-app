@@ -30,6 +30,24 @@ def board():
     return r
 
 
+def meeting():
+    """board() on a day with the client's meeting, with the draft for it (tidy.md v20); every name and number made up."""
+    r = board()
+    r["inProgress"].append({"what": "승강기 설치와 검사", "status": "치수 확인 중, 11월 27~29일 검사 목표", "days": 9})
+    r["week"] = [{"date": "2026-11-07", "items": ["10시 발주처 회의", "철근 반입 오전"]},
+                 {"date": "2026-11-10", "items": ["소방 검사", "자재 차 하루 5대 정도"]}, {"date": "2026-11-11", "items": ["지붕 마무리 목표"]}]
+    r["changed"] = ["전면 색판을 다시 붙이기로 함", "색판 나오는 날짜 없음", "창짝 11/12 반입 예상"]
+    r["client"] = {"at": "10:00", "lines": [
+        {"text": "전면 색판은 다시 시공합니다. 반입 날짜는 미정입니다.", "src": ["changed[0]", "changed[1]"]},
+        {"text": "승강기 검사는 11월 27~29일이 목표입니다.", "src": ["inProgress[3]"]},
+        {"text": "소방 검사는 10일 예정입니다.", "src": ["week[1].items[0]"]},
+        {"text": "변경 금액은 정리해 따로 말씀드리겠습니다.", "src": ["changed[0]"]}]}
+    return r
+
+
+LEDGER = {"companies": [{"name": "정다운"}], "people": [{"name": "한가람 부장", "company": "라마 설비", "aliases": ["한 부장"]}, {"name": "장비 기사"}]}
+
+
 class ReportCheckTest(unittest.TestCase):
     def assertBreaks(self, report, *fragments):
         got = rc.check(report)
@@ -437,6 +455,179 @@ class ReportCheckTest(unittest.TestCase):
             self.assertEqual(0, rc.main([report, "--state", state]), "a v10 report without the key passes")
         self.assertIsNone(rc.state_failed(None))
         self.assertEqual(0, rc.state_failed({"pending": None}))
+
+    def client_line(self, text, *src):
+        r = meeting()
+        r["client"]["lines"] = [{"text": text, "src": list(src or ("changed[0]",))}]
+        return rc.check(r, ledger=LEDGER)
+
+    def test_v20_client_draft_passes_and_a_report_without_it_too(self):
+        self.assertEqual([], rc.check(meeting(), "2026-11-07", LEDGER))
+        r = meeting()
+        del r["client"]
+        self.assertEqual([], rc.check(r))
+        r = meeting()
+        r["client"]["at"] = ""
+        self.assertEqual([], rc.check(r))
+
+    def test_v20_client_shape(self):
+        r = meeting()
+        r["week"][0]["items"][0] = "10시 업체 회의"
+        self.assertBreaks(r, "client: 오늘 일정에 발주처 회의가 없음")
+        r = meeting()
+        r["client"]["at"] = "11:00"
+        self.assertBreaks(r, "client.at: 그 일정 줄에 없는 시각")
+        r["client"]["at"] = "10시"
+        self.assertBreaks(r, "client.at: HH:MM")
+        for bad in ([], [{"text": "다시 시공합니다.", "src": ["changed[0]"]}] * 7, "글"):
+            r = meeting()
+            r["client"]["lines"] = bad
+            self.assertBreaks(r, "client.lines")
+        long = "전면 " + "색판 " * 22 + "시공합니다."
+        self.assertTrue(rc.check({**meeting(), "client": {"at": "", "lines": [{"text": long, "src": ["changed[0]"]}]}}))
+        five = "가" * 65 + "합니다."  # 69 letters: five of them take three texts
+        r = meeting()
+        r["client"]["lines"] = [{"text": five, "src": ["changed[0]"]}] * 5
+        self.assertEqual(["client.lines: 카톡 글 2통에 들어가지 않음"], rc.check(r))
+        r["client"]["lines"] = [{"text": five, "src": ["changed[0]"]}] * 4
+        self.assertEqual([], rc.check(r))
+        r = meeting()
+        r["client"]["more"] = 1
+        self.assertBreaks(r, "client.more: 모르는 키")
+        self.assertTrue(self.client_line("다시 시공"))
+
+    def test_v20_client_times(self):
+        for line, want in (("오후 2시 발주처 회의", {"14:00"}), ("발주처 회의 10:30", {"10:30"}), ("2시 반 공정회의", {"14:30"}),
+                           ("오전 9시 30분 회의", {"09:30"}), ("오후 12시 회의", {"12:00"})):
+            self.assertEqual(want, rc.client_times(line), line)
+
+    def test_v20_client_words_that_must_not_go_out(self):
+        for text in ("추가 비용은 1,450만 원입니다.", "추가 비용은 300~400만 원 예상입니다.", "비용이 10% 늘어납니다.", "천만 원이 더 듭니다.",
+                     "이번 달 기성을 정리했습니다.", "업체 대금을 확인했습니다."):
+            self.assertTrue(any("금액" in x for x in self.client_line(text)), text)
+        for text in ("실이 달라 다시 시공합니다.", "자재 때문에 늦어집니다.", "업체 사정으로 늦어집니다."):
+            self.assertTrue(any("이유" in x for x in self.client_line(text)), text)
+        self.assertEqual([], self.client_line("색이 달라집니다."))
+        for text in ("가나건설이 다시 시공합니다.", "박하늘 과장이 시공합니다.", "정다운이 시공합니다.", "라마설비가 시공합니다.", "한가람 부장이 봅니다."):
+            self.assertTrue(any("이름" in x for x in self.client_line(text)), text)
+        self.assertEqual([], self.client_line("발주처 확인 뒤 장비로 시공합니다."), "a side's role and a word of the site are no names")
+        for text in ("받는 대로 알려 드리겠습니다.", "빨리 답을 부탁드립니다.", "내용을 정리하겠습니다."):
+            self.assertTrue(any("약속" in x for x in self.client_line(text)), text)
+        self.assertEqual([], self.client_line("정해지면 말씀드리겠습니다."))
+
+    def test_v20_client_numbers_and_state_come_from_the_source_line(self):
+        for text in ("두께는 1450입니다.", "두께 225로 시공합니다."):
+            self.assertTrue(any("단위 없는" in x for x in self.client_line(text)), text)
+        self.assertEqual([], self.client_line("자재 차가 하루 5대 정도 들어옵니다.", "week[1].items[1]"))
+        self.assertTrue(any("없는 숫자" in x for x in self.client_line("자재 차가 6대 들어옵니다.", "week[1].items[1]")))
+        self.assertTrue(any("없는 날짜" in x for x in self.client_line("12일 검사가 있습니다.", "week[1].items[0]")))
+        self.assertTrue(any("없는 날짜" in x for x in self.client_line("12월 10일 검사가 있습니다.", "week[1].items[0]")))
+        self.assertTrue(any("없는 날짜" in x for x in self.client_line("검사는 12월 초입니다.", "week[1].items[0]")))
+        self.assertEqual([], self.client_line("창짝은 11월 12일 반입 예상이며 확정은 아닙니다.", "changed[2]"))
+        self.assertTrue(any("'예정'" in x for x in self.client_line("창짝은 12일 반입 예정입니다.", "changed[2]")))
+        for text in ("반입을 앞당기는 중입니다.", "날짜를 확인 중입니다.", "날짜를 협의중입니다."):
+            self.assertTrue(any("~중" in x for x in self.client_line(text)), text)
+        self.assertEqual([], self.client_line("승강기 치수는 확인 중입니다.", "inProgress[3]"))
+        self.assertTrue(any("요일" in x for x in self.client_line("소방 검사는 금요일입니다.", "week[1].items[0]")))
+        self.assertEqual([], self.client_line("소방 검사는 화요일 예정입니다.", "week[1].items[0]"))
+        self.assertTrue(any("내일" in x for x in self.client_line("소방 검사는 내일입니다.", "week[1].items[0]")))
+
+    def client_from(self, text, *lines, date=None):
+        """One line of the draft from made-up source lines (of changed[], or of the schedule of [date])."""
+        r = meeting()
+        if date:
+            r["week"][1] = {"date": date, "items": list(lines)}
+            src = [f"week[1].items[{i}]" for i in range(len(lines))]
+        else:
+            r["changed"] = list(lines)
+            src = [f"changed[{i}]" for i in range(len(lines))]
+        r["client"]["lines"] = [{"text": text, "src": src}]
+        return rc.check(r, ledger=LEDGER)
+
+    def test_v20_client_review_what_must_not_pass(self):
+        for text, *lines in (
+                ("반입은 3월 10일 예정입니다.", "10일 반입"), ("반입은 다음 주입니다.", "자재 반입"), ("반입은 월말입니다.", "자재 반입"),
+                ("검사는 10일 오전 2시 예정입니다.", "10일 오후 2시 검사"),
+                ("반입은 12일 예정이며 이어서 시공합니다.", "반입 12일 목표"), ("반입은 12일 예정으로 준비했습니다.", "반입 12일 목표"),
+                ("12일에 반입합니다.", "반입 12일 목표"), ("12일에 반입합니다.", "반입 12일"), ("자재는 12일 입고 예정입니다.", "자재 12일이나 13일 입고"),
+                ("추가 비용은 삼천만 정도입니다.", "추가 비용"), ("추가 비용은 천오백 정도입니다.", "추가 비용"), ("비용이 이십 퍼센트 늘어납니다.", "추가 비용"),
+                ("비용이 오 프로 늘어납니다.", "추가 비용"), ("비용이 두 배로 늘어납니다.", "추가 비용"), ("반입은 다섯 대입니다.", "반입 3대"),
+                ("날짜를 협의하고 있습니다.", "날짜 없음"), ("날짜를 확인중에 있습니다.", "날짜 없음"), ("날짜는 협의 중으로 정해지면 말씀드리겠습니다.", "날짜 없음")):
+            self.assertTrue(self.client_from(text, *lines), text)
+
+    def test_v20_client_review_what_must_pass(self):
+        for text, *lines in (
+                ("색상을 확인해 주시면 시공합니다.", "색상 확인 뒤 시공"), ("색을 바꿔 달라고 하신 곳은 다시 시공합니다.", "색을 바꿔 달라고 함"),
+                ("화장실수전을 시공합니다.", "화장실 수전 시공"), ("두 가지 중 하나를 정해 주시면 시공합니다.", "두 가지 중 하나로"),
+                ("검사는 12일 예정입니다. 반입 날짜는 미정입니다.", "검사 12일", "반입 날짜 미정"), ("창짝은 12일 반입 예정입니다.", "창짝 11/12 반입 예정, 색은 미정"),
+                ("자재는 12일 반입 예정입니다.", "12일 반입, 하루 5대 정도"), ("반입은 11월 12일 예정입니다.", "12일 반입"),
+                ("검사는 1월 27~29일 예정입니다.", "검사 1/27~29"), ("2단계 공사를 시작합니다.", "2단계 공사 시작"), ("검사는 14:00입니다.", "14:00 검사"),
+                ("두 배관을 다시 시공합니다.", "배관 재시공"), ("현장 확인 뒤 다시 시공합니다.", "현장 확인 뒤 재시공")):
+            self.assertEqual([], self.client_from(text, *lines), text)
+        self.assertEqual([], self.client_from("전면은 10일 통제 예정입니다.", "차 하루 5대 정도, 전면 통제", date="2026-11-10"))
+        self.assertTrue(self.client_from("마무리는 10일 예정입니다.", "마무리 목표", date="2026-11-10"))
+
+    def test_v20_client_names_in_the_ledger(self):
+        ledger = {"companies": [{"name": "(주)사아토건", "aliases": ["마바전기", None]}, {"name": ["x"]}],
+                  "people": [{"name": "윤도현부장"}, {"name": "오 부장"}, {"name": "허준 과장"}, {"name": "이상무"}, {"name": "장비"}]}
+        r = meeting()
+        r["calls"][0]["company"] = "본사"
+        r["waiting"][0]["who"] = "바닥재 담당"
+        names = rc.client_names(r, ledger)
+        for n in ("사아토건", "마바전기", "윤도현", "오부장", "허준과장", "이상무", "이도윤"):
+            self.assertIn(n, names)
+        for n in ("본사", "바닥재", "장비", "부장"):
+            self.assertNotIn(n, names)
+
+    def test_v20_client_meeting_called_off(self):
+        r = meeting()
+        r["week"][0]["items"][0] = "10시 발주처 회의 취소"
+        self.assertBreaks(r, "client: 오늘 일정에 발주처 회의가 없음")
+
+    def test_v20_client_sources(self):
+        for src, why in (("changed[9]", "없는 자리"), ("check[0]", "없는 자리"), ("week[1]", "없는 자리"), (3, "없는 자리"), ("inProgress[1]", "확인 필요")):
+            self.assertTrue(any(why in x for x in self.client_line("다시 시공합니다.", src)), src)
+        r = meeting()
+        r["client"]["lines"][0]["src"] = []
+        self.assertBreaks(r, "client.lines[0].src")
+
+    def test_v20_reasons_carry_no_words_and_the_key_can_be_dropped(self):
+        r = meeting()
+        r["client"]["lines"][0]["text"] = "가나건설이 1,450만 원에 시공합니다."
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "2026-11-07.json")
+
+            def run(*args):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = rc.main([path, *args])
+                return code, out.getvalue()
+
+            def write(o):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(o, f, ensure_ascii=False)
+            write(r)
+            code, out = run()
+            self.assertEqual(1, code)
+            self.assertIn("client만 실패", out)
+            self.assertNotIn("가나", out)
+            self.assertNotIn("450", out)
+            write({**r, "tidyRev": -1})
+            self.assertNotIn("client만 실패", run()[1])
+            write(r)
+            self.assertEqual(0, run("--drop-client")[0])
+            self.assertEqual(0, run()[0])
+            del r["client"]
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(r, json.load(f))
+            ledger = os.path.join(d, "ledger.json")
+            with open(ledger, "w", encoding="utf-8") as f:
+                json.dump(LEDGER, f, ensure_ascii=False)
+            r = meeting()
+            r["client"]["lines"][0]["text"] = "정다운이 시공합니다."
+            write(r)
+            self.assertEqual(0, run()[0], "not in the report, so only the ledger knows it")
+            self.assertEqual(1, run("--ledger", ledger)[0])
 
 
 if __name__ == "__main__":

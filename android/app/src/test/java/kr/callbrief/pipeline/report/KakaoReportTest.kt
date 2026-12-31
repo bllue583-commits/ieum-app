@@ -1005,4 +1005,118 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         kr.callbrief.pipeline.KakaoConfig.apply(st,"""{"power":{"budgetMin":40}}""")
         assertEquals("no block, the default",2000,KakaoReport.webMaxIn(st.snapshot()));assertFalse(st.snapshot().has(KakaoReport.WEB_MAX_KEY))
     }
+
+    // ---- v7.1 (user 12/28): the draft for the client's meeting ----
+    private fun client(vararg lines:String,at:String="10:00")=JSONObject().put("at",at)
+        .put("lines",JSONArray(lines.map { JSONObject().put("text",it).put("src",JSONArray(listOf("changed[0]"))) }))
+    private val said=arrayOf("전면 색판은 다시 시공합니다.","승강기 검사는 11월 27~29일이 목표입니다.")
+    private fun meeting(n:Int=8)=tagged(n).put("client",client(*said))
+    /** Answers a text by [fail] (null: it goes). */
+    private class ClientSender(val fail:(KakaoReport.Message.Text)->String?={ null }):KakaoReport.Sender {
+        val sent=mutableListOf<KakaoReport.Message>();val tried=mutableListOf<KakaoReport.Message>()
+        override suspend fun uploadImage(png:ByteArray):String?="https://k.kakaocdn.net/img/t.png"
+        override suspend fun send(message:KakaoReport.Message,imageUrl:String?):String? {
+            tried+=message
+            if(message is KakaoReport.Message.Text) fail(message)?.let { return it }
+            sent+=message;return null
+        }
+    }
+    private fun clientOn(sender:ClientSender,mode:String?=null):ClientSender {
+        SecureSettings(app).update { it.remove(KakaoReport.PICTURE);if(mode!=null) it.put(ClientDraft.SWITCH,mode) }
+        KakaoReport.senderFactory={ sender };KakaoReport.tagPng={ _,tag -> tag.toByteArray() };return sender }
+    private fun textsOf(l:List<KakaoReport.Message>)=l.filterIsInstance<KakaoReport.Message.Text>()
+    private fun beat()=PhoneStatus.build(PhoneStatus.Input(1_000L,"v7.1",1103,0,null,5,6,"READY","","",12,v35=PhoneStatus.v35(settings()))).getJSONObject("kakao").getJSONObject("client")
+
+    @Test fun theClientDraftIsReadOrLeftOutWhole() {
+        fun drop(vararg l:String)=ClientDraft.read(JSONObject().put("client",client(*said,*l))).let { assertNull(it.draft);it.drop }
+        assertEquals(said.toList(),ClientDraft.read(meeting()).draft!!.lines)
+        assertEquals(ClientDraft.Read(null),ClientDraft.read(tagged(3)));assertEquals(ClientDraft.Read(null),ClientDraft.read(null))
+        assertEquals("SHAPE",ClientDraft.read(JSONObject().put("client","글")).drop);assertEquals("SHAPE",ClientDraft.read(JSONObject().put("client",client())).drop)
+        assertEquals("SHAPE",drop("시공 예정"));assertEquals("SHAPE",drop("가".repeat(69)+"니다"));assertEquals("SHAPE",drop(*Array(5) { "시공합니다." }))
+        assertEquals("three texts","SHAPE",ClientDraft.read(JSONObject().put("client",client(*Array(5) { "가".repeat(65)+"합니다." }))).drop)
+        for(l in listOf("비용은 1,450만 원입니다.","10% 늘어납니다.","천만 원이 더 듭니다.","기성을 정리했습니다.","추가 비용은 천오백 정도입니다.","비용이 두 배로 늘어납니다.")) assertEquals(l,"MONEY",drop(l))
+        assertEquals("REASON",drop("실이 달라 다시 시공합니다."));assertEquals("NUMBER",drop("두께는 1450입니다."))
+        assertEquals("MASK",drop("010-1234-5678로 연락합니다."))
+        for(l in listOf("자재 차가 하루 5대 들어옵니다.","검사는 2월 초입니다.","10시 30분에 시작합니다.","1/27~29 검사입니다.","색이 달라집니다.","색상을 확인해 주시면 시공합니다.","2단계 공사를 시작합니다.","14:00에 시작합니다.","두 배관을 다시 시공합니다."))
+            assertNotNull(l,ClientDraft.read(JSONObject().put("client",client(l))).draft)
+        assertEquals("a time it cannot read is left out","",ClientDraft.read(JSONObject().put("client",client(*said,at="10시"))).draft!!.at)
+    }
+    @Test fun theDraftIsPackedInWholeNumberedLines() {
+        val d=ClientDraft.Draft("",List(4) { "가".repeat(60)+"합니다." })
+        val t=ClientDraft.texts(d)
+        assertEquals(2,t.size);assertTrue(t.all { KakaoReport.length(it)<=KakaoReport.LIMIT })
+        assertEquals(d.numbered,t.flatMap { it.split("\n") });assertTrue(t[1].startsWith("3. ") || t[1].startsWith("4. "))
+        for(mode in listOf(ClientDraft.ON,ClientDraft.GUIDE)) {
+            val g=ClientDraft.guide(day,d.copy(at="10:00"),mode)
+            assertTrue(g.startsWith("[발주처 회의 11/7(토) 10:00] 말씀드릴 것 초안\n"));assertTrue(ClientDraft.LEFT_OUT in g);assertTrue(KakaoReport.length(g)<=KakaoReport.LIMIT) }
+        assertTrue(ClientDraft.guide(day,d,ClientDraft.ON).startsWith("[발주처 회의 11/7(토)] "))
+    }
+    @Test fun theDraftFollowsTheReportWithoutAButton() = runBlocking {
+        val sender=clientOn(ClientSender())
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE))
+        assertEquals("two bubbles, the guide, the draft",4,sender.sent.size)
+        val (guide,draft)=textsOf(sender.sent)
+        assertEquals(KakaoReport.HOME_LINK,guide.link);assertEquals(KakaoReport.NO_LINK,draft.link)
+        assertEquals("1. ${said[0]}\n2. ${said[1]}",draft.text)
+        val s=settings()
+        assertEquals("the report's own count",2L,s.getLong(KakaoReport.LAST_TEXTS));assertEquals(1L,s.getLong(PipelineSettingsKeys.KAKAO_SENT_COUNT))
+        val b=beat();assertEquals(day.toString(),b.getString("day"));assertEquals(2,b.getInt("texts"));assertEquals("on",b.getString("mode"))
+        assertTrue(b.isNull("error") && b.isNull("drop"));assertFalse(Regex("[가-힣]").containsMatchIn(b.toString()))
+        // Once a day, and the test send never carries it.
+        assertEquals(KakaoReport.ALREADY_SENT,KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE));assertEquals(4,sender.sent.size)
+    }
+    @Test fun aDraftThatDoesNotGoIsNoFailedMorning() = runBlocking {
+        val sender=clientOn(ClientSender { if(it.link==KakaoReport.NO_LINK) "SEND_API_X" else null })
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE))
+        val drafts=textsOf(sender.tried).filter { it.text.startsWith("1. ") }
+        assertEquals("tried twice, never with the app's button",listOf(KakaoReport.NO_LINK,KakaoReport.NO_LINK),drafts.map { it.link })
+        val s=settings()
+        assertEquals(1L,s.getLong(PipelineSettingsKeys.KAKAO_SENT_COUNT));assertEquals(0L,s.optLong(PipelineSettingsKeys.KAKAO_FAILED_COUNT,0))
+        assertEquals("",s.getString(PipelineSettingsKeys.KAKAO_LAST_ERROR));assertEquals(0L,s.optLong(KakaoReport.PLAIN_RETRIED,0))
+        assertEquals(1,beat().getInt("texts"));assertEquals("SEND_API_X",beat().getString("error"))
+        assertTrue(s.getBoolean(PipelineSettingsKeys.KAKAO_LINKED))
+    }
+    @Test fun withoutTheGuideThereIsNoDraftAndADeadTokenTakesTheLinkDown() = runBlocking {
+        val sender=clientOn(ClientSender { "TOKEN_INVALID" })
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE))
+        assertEquals(1,textsOf(sender.tried).size);assertEquals(0,beat().getInt("texts"));assertFalse(settings().getBoolean(PipelineSettingsKeys.KAKAO_LINKED))
+    }
+    @Test fun aDraftCutOffHalfWayIsNotSentAgain() = runBlocking {
+        val sender=clientOn(ClientSender { if(it.link==KakaoReport.NO_LINK) throw kotlinx.coroutines.CancellationException("stopped") else null })
+        assertTrue(runCatching { KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(ClientDraft.CUT_OFF,beat().getString("error"));val n=sender.tried.size
+        assertEquals(KakaoReport.ALREADY_SENT,KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE));assertEquals(n,sender.tried.size)
+    }
+    @Test fun aMorningThatDidNotGoTakesTheDraftWithTheNextTry() = runBlocking {
+        // One to-do: the report itself is texts. Nothing goes the first time.
+        var up=false
+        val sender=clientOn(ClientSender { if(up) null else "SEND_API_X" })
+        assertNotNull(KakaoReport.send(app,JSONObject(one.toString()).put("client",client(*said)),KakaoReport.SOURCE_ROUTINE))
+        assertTrue(textsOf(sender.tried).none { it.text.startsWith("[발주처 회의") });assertTrue(beat().isNull("day"))
+        up=true
+        assertNull(KakaoReport.send(app,JSONObject(one.toString()).put("client",client(*said)),KakaoReport.SOURCE_ROUTINE))
+        assertEquals(1,textsOf(sender.sent).count { it.text.startsWith("[발주처 회의") });assertEquals(2,beat().getInt("texts"))
+    }
+    @Test fun whereTheDraftDoesNotGo() = runBlocking {
+        val phone=clientOn(ClientSender())
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_PHONE));assertTrue(textsOf(phone.sent).none { "발주처" in it.text })
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        val off=clientOn(ClientSender(),ClientDraft.OFF)
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE));assertTrue(textsOf(off.sent).isEmpty());assertEquals("off",beat().getString("mode"))
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        val guide=clientOn(ClientSender(),ClientDraft.GUIDE)
+        assertNull(KakaoReport.send(app,meeting(),KakaoReport.SOURCE_ROUTINE));assertEquals(listOf(KakaoReport.HOME_LINK),textsOf(guide.sent).map { it.link })
+        SecureSettings(app).update { it.remove(PipelineSettingsKeys.REPORT_DAY) }
+        val bad=clientOn(ClientSender(),ClientDraft.ON)
+        assertNull(KakaoReport.send(app,tagged(8).put("client",client("비용은 1,450만 원입니다.")),KakaoReport.SOURCE_ROUTINE))
+        assertTrue(textsOf(bad.sent).isEmpty());assertEquals("MONEY",beat().getString("drop"))
+        ReportFetch.sourceFactory=null
+        assertEquals("the web view knows nothing of it",KakaoReport.webData(tagged(8),false).toString(),KakaoReport.webData(meeting(),false).toString())
+    }
+    @Test fun homeReadsTodaysDraftUnlessItIsOff() {
+        val s=JSONObject().put(ReportFetch.REPORT_BODY,meeting().toString())
+        assertEquals("10:00",ClientDraft.today(s,day)!!.at);assertNull(ClientDraft.today(s,day.plusDays(1)))
+        assertNotNull(ClientDraft.today(s.put(ClientDraft.SWITCH,ClientDraft.GUIDE),day));assertNull(ClientDraft.today(s.put(ClientDraft.SWITCH,ClientDraft.OFF),day))
+        assertNull(ClientDraft.today(JSONObject().put(ReportFetch.REPORT_BODY,"{broken"),day))
+    }
 }

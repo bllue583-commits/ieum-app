@@ -17,7 +17,9 @@ import java.util.concurrent.Executors
 internal object UseStats {
     const val OPENS="opens";const val HOME_SEC="homeSec";const val TASK_DONE="taskDone";const val NOTIF_TAP="notifTap"
     const val CARD_EXPAND="cardExpand";const val KAKAO_OPEN="kakaoOpen"
-    val KINDS=listOf(OPENS,HOME_SEC,TASK_DONE,NOTIF_TAP,CARD_EXPAND,KAKAO_OPEN)
+    /** v7.1: [복사] of the client's draft on home. */
+    const val CLIENT_COPY="clientCopy"
+    val KINDS=listOf(OPENS,HOME_SEC,TASK_DONE,NOTIF_TAP,CARD_EXPAND,KAKAO_OPEN,CLIENT_COPY)
 
     private val lock=Any()
     /** Not yet written: KST day -> kind -> count. */

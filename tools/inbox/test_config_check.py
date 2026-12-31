@@ -74,6 +74,12 @@ class ConfigCheckTest(unittest.TestCase):
         self.assertTrue(cc.problems({"kakao": {"max": 3000}}))
         self.assertTrue(cc.problems({"kakao": 3000}))
 
+    def test_the_client_draft_switch(self):
+        for ok in ("on", "guide", "off"):
+            self.assertEqual(cc.problems({"kakao": {"webMax": 5900, "client": ok}}), [], ok)
+        for bad in ("OFF", False, 0, None, ["off"]):
+            self.assertTrue(cc.problems({"kakao": {"client": bad}}), bad)
+
 
     def test_the_forecast_site(self):
         # v4.5 r26-1: latitude 33..39, longitude 124..132, a label of 12 Korean or Latin letters at most (optional); the

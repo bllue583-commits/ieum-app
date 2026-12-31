@@ -412,6 +412,8 @@ object KakaoReport {
     /** Execution parameters of the [이음에서 보기] button (r15-3 reads them in MainActivity). */
     internal fun callsLink(day:LocalDate)="screen=calls&dayMs="+day.minusDays(1).atStartOfDay(CallRecordStore.KST).toInstant().toEpochMilli()
     const val TASKS_LINK="screen=tasks"
+    /** v7.1: the button under the guide of the client's draft ([ClientDraft]); the draft stands on home. */
+    const val HOME_LINK="screen=home"
 
     /** [head] lines, then as many of [items] as fit in [limit]; the rest (and [more] left out before) is told as "외 n건".
      * Returns the text and how many items went in. A first item too long for the room left is cut, so a message always
@@ -699,6 +701,9 @@ object KakaoReport {
             }
             return@withLock out.error
         }
+        // v7.1: the draft for the client's meeting, after a report of the tidy that went (in part at least).
+        val client=if(source!=SOURCE_ROUTINE || out.sent==0 || out.error?.startsWith(TOKEN_PREFIX)==true || ClientDraft.mode(s)==ClientDraft.OFF) null
+            else ClientDraft.read(report).takeIf { it.draft!=null || it.drop!=null }
         save(app) { o ->
             noteStyle(o)
             if(out.sent>0) o.put(PipelineSettingsKeys.REPORT_DAY,day).put(PipelineSettingsKeys.REPORT_SOURCE,source)
@@ -716,8 +721,35 @@ object KakaoReport {
                     .put(PipelineSettingsKeys.KAKAO_LAST_ERROR,out.error)
                 if(out.error.startsWith(TOKEN_PREFIX)) o.put(PipelineSettingsKeys.KAKAO_LINKED,false)
             }
+            // v7.1: written with REPORT_DAY before the draft goes, so a send that dies half way is not made twice.
+            if(client!=null) o.put(ClientDraft.LAST,ClientDraft.note(day,client,error=if(client.draft==null) null else ClientDraft.CUT_OFF))
         }
+        if(client?.draft!=null) sendClient(app,sender,client,reportDay,day,ClientDraft.mode(s))
         out.error
+    }
+    /** v7.1: the guide, then the draft alone in a text or two, to copy. Its failure is no failure of the morning report (only a dead
+     * token takes the link down); a text that does not go ends it, and nothing of it goes a second time. */
+    private suspend fun sendClient(app:Context,sender:Sender,r:ClientDraft.Read,reportDay:LocalDate,day:String,mode:String) {
+        val d=r.draft ?: return
+        val list=listOf(Message.Text(ClientDraft.guide(reportDay,d,mode),HOME_LINK))+
+            if(mode==ClientDraft.ON) ClientDraft.texts(d).map { Message.Text(it,NO_LINK) } else emptyList()
+        var went=0;var error:String?=null
+        for(t in list) { pause(GAP_MS);error=plain(sender,t);if(error==null) went++ else break }
+        if(error!=null) Log.w(TAG,"client draft not sent ($error): $went of ${list.size}")
+        save(app) { o ->
+            o.put(ClientDraft.LAST,ClientDraft.note(day,r,went,error))
+            if(error?.startsWith(TOKEN_PREFIX)==true) o.put(PipelineSettingsKeys.KAKAO_LINKED,false).put(PipelineSettingsKeys.KAKAO_LAST_ERROR,error)
+        }
+    }
+    /** One text as it is, and the same once more when it did not go: unlike [deliver], never with the app's button instead (it would
+     * be copied or forwarded along). */
+    private suspend fun plain(sender:Sender,t:Message.Text):String? {
+        suspend fun once():String? =
+            runCatching { sender.send(t,null) }.getOrElse { if(it is kotlinx.coroutines.CancellationException) throw it;(it as? Failure)?.code ?: "SEND_"+it.javaClass.simpleName }?.let(::code)
+        val e=once() ?: return null
+        if(e.startsWith(TOKEN_PREFIX)) return e
+        pause(GAP_MS)
+        return once()
     }
     /** How a delivery went: messages that went out, and the first error that stayed (null: all went). */
     internal data class Outcome(val sent:Int,val error:String?,
