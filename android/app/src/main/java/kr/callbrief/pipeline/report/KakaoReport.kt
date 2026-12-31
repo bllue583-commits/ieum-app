@@ -649,14 +649,14 @@ object KakaoReport {
     /** [test] (settings [지금 보내 보기], r15-4 M1): guarded by [TEST_SENT_DAY] alone, once a day, and it writes neither
      * REPORT_DAY nor the last send nor the counters, so a press at 4 a.m. keeps the 05:30 report and the app notice as they
      * are. A token error still takes the link down (the next 05:30 would fail the same way). */
-    private suspend fun send(app:Context,report:JSONObject,source:String,test:Boolean):String? = sending.withLock {
+    private suspend fun send(app:Context,report:JSONObject,source:String,test:Boolean,late:Boolean=false):String? = sending.withLock {
         if(!available()) return@withLock UNAVAILABLE
         if(appContext==null) appContext=app.applicationContext
         val s=settings(app) ?: return@withLock "SETTINGS"
         val day=runCatching { LocalDate.parse(report.optString("day")) }.getOrNull()?.toString() ?: CallRecordStore.kstDay(clock()).toString()
         val today=CallRecordStore.kstDay(clock()).toString()
         if(test) { if(s.optString(TEST_SENT_DAY)==today) return@withLock ALREADY_SENT }
-        else if(s.optString(PipelineSettingsKeys.REPORT_DAY)==day) return@withLock ALREADY_SENT
+        else if(s.optString(PipelineSettingsKeys.REPORT_DAY)==day && !(late && s.optString(PipelineSettingsKeys.REPORT_SOURCE)==SOURCE_PHONE)) return@withLock ALREADY_SENT
         if(!s.optBoolean(PipelineSettingsKeys.KAKAO_LINKED,false)) return@withLock NOT_LINKED
         // v3.7 r17-2 (M3): right before the send the phone counts again what of yesterday still waits (the tidy counted at
         // night), so the first line says it as it is at 05:30. The report's own count stays when the store cannot be read.
@@ -674,9 +674,17 @@ object KakaoReport {
         val template=runCatching { listTemplateId() }.getOrDefault(0L).takeIf { it>0 && base.isNotEmpty() } ?: 0L
         val made=compose(sent,source==SOURCE_PHONE,picture,template,base,webMaxIn(s))
         val composed=if(picture || source==SOURCE_PHONE || made.chat.isEmpty()) made else made.copy(feed=null,todayText=null,fallback=made.chat)
-        val sender=senderFactory?.invoke(app) ?: KakaoSdkSender(app.applicationContext)
+        val sender=senderOf(app)
         val tags=read(sent,source==SOURCE_PHONE).items.groupingBy { it.tag }.eachCount()
         val useList=made.list.isNotEmpty() && (source==SOURCE_PHONE || !picture)
+        // v7.1.1: why a second report comes. When this does not go, nothing of it does.
+        if(late) {
+            save(app) { it.put(ReportFetch.LATE_DAY,day) } // before it goes, so a send that dies half way is not made twice
+            plain(sender,Message.Text(LATE_LINE,HOME_LINK))?.let { e ->
+                save(app) { o -> o.remove(ReportFetch.LATE_DAY);o.put(PipelineSettingsKeys.KAKAO_LAST_ERROR,e)
+                    if(e.startsWith(TOKEN_PREFIX)) o.put(PipelineSettingsKeys.KAKAO_LINKED,false) }
+                return@withLock e }
+        }
         val out=if(useList) {
             val cards=withThumbnails(app,s,sender,made.list)
             // v6.6: the phone's report goes on with yesterday's calls in a text after the bubbles; both as texts when the bubbles do not go.
@@ -704,6 +712,7 @@ object KakaoReport {
         // v7.1: the draft for the client's meeting, after a report of the tidy that went (in part at least).
         val client=if(source!=SOURCE_ROUTINE || out.sent==0 || out.error?.startsWith(TOKEN_PREFIX)==true || ClientDraft.mode(s)==ClientDraft.OFF) null
             else ClientDraft.read(report).takeIf { it.draft!=null || it.drop!=null }
+        val begun=late && ClientDraft.begun(client?.draft,now)
         save(app) { o ->
             noteStyle(o)
             if(out.sent>0) o.put(PipelineSettingsKeys.REPORT_DAY,day).put(PipelineSettingsKeys.REPORT_SOURCE,source)
@@ -722,10 +731,35 @@ object KakaoReport {
                 if(out.error.startsWith(TOKEN_PREFIX)) o.put(PipelineSettingsKeys.KAKAO_LINKED,false)
             }
             // v7.1: written with REPORT_DAY before the draft goes, so a send that dies half way is not made twice.
-            if(client!=null) o.put(ClientDraft.LAST,ClientDraft.note(day,client,error=if(client.draft==null) null else ClientDraft.CUT_OFF))
+            if(client!=null) o.put(ClientDraft.LAST,ClientDraft.note(day,client,error=if(client.draft==null) null else if(begun) ClientDraft.LATE else ClientDraft.CUT_OFF))
         }
-        if(client?.draft!=null) sendClient(app,sender,client,reportDay,day,ClientDraft.mode(s))
+        if(client?.draft!=null && !begun) sendClient(app,sender,client,reportDay,day,ClientDraft.mode(s))
         out.error
+    }
+    private fun senderOf(app:Context):Sender=senderFactory?.invoke(app) ?: KakaoSdkSender(app.applicationContext)
+    /** v7.1.1: the first text of a report that comes a second time ([sendLate]). */
+    const val LATE_LINE="아침 6시에는 어제 통화를 다 정리하지 못했어요. 이제 정리가 끝나서 아침 보고를 다시 보내요."
+    /** Less than half of yesterday's calls were analysed when the phone's own report of [day] went (not the lines it had room for:
+     * those are five at most). */
+    internal fun phoneFellShort(s:JSONObject?,day:LocalDate):Boolean {
+        if(s?.optString(PipelineSettingsKeys.REPORT_DAY)!=day.toString() || s.optString(PipelineSettingsKeys.REPORT_SOURCE)!=SOURCE_PHONE) return false
+        val c=ReportCoverage.snapshot(s)?.takeIf { it.optString(ReportCoverage.DAY)==day.toString() } ?: return false
+        return c.optInt(ReportCoverage.ANALYZED)*2<c.optInt(ReportCoverage.CALLS)
+    }
+    /** v7.1.1: the tidy's report after the phone's own ([ReportFetch.late]): once, since the day's source is "routine" after it. */
+    internal suspend fun sendLate(app:Context,report:JSONObject):String? = send(app,report,SOURCE_ROUTINE,test=false,late=true)
+    /** v7.1.1: the client's draft of a report read late, when no report of the tidy went today to carry it. After 09:00, or once the
+     * meeting has begun, it stands on home only (noted as [ClientDraft.LATE]). */
+    internal suspend fun sendClientLate(app:Context,report:JSONObject,reportDay:LocalDate):Unit = sending.withLock {
+        if(!available()) return@withLock
+        if(appContext==null) appContext=app.applicationContext
+        val s=settings(app) ?: return@withLock;val day=reportDay.toString();val mode=ClientDraft.mode(s)
+        if(mode==ClientDraft.OFF || !s.optBoolean(PipelineSettingsKeys.KAKAO_LINKED,false) || ClientDraft.lastDay(s)==day) return@withLock
+        val r=ClientDraft.read(report).takeIf { it.draft!=null || it.drop!=null } ?: return@withLock
+        val now=clock()
+        val home=CallRecordStore.kstDay(now)!=reportDay || ReportFetch.tooLate(reportDay,now) || ClientDraft.begun(r.draft,now)
+        save(app) { it.put(ClientDraft.LAST,ClientDraft.note(day,r,error=if(r.draft==null) null else if(home) ClientDraft.LATE else ClientDraft.CUT_OFF)) }
+        if(r.draft!=null && !home) sendClient(app,senderOf(app),r,reportDay,day,mode)
     }
     /** v7.1: the guide, then the draft alone in a text or two, to copy. Its failure is no failure of the morning report (only a dead
      * token takes the link down); a text that does not go ends it, and nothing of it goes a second time. */

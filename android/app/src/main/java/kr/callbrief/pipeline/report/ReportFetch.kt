@@ -38,6 +38,8 @@ import java.util.concurrent.TimeUnit
  * yet (404) it tries again at 05:35, 05:45 and 06:00; at 06:00 the phone sends its own short report (the open to-dos, the
  * home rule, and from v6.6 what it already knows of yesterday's calls) with `report.source="phone"`. Waits for a network (WorkManager), and after 09:00 sends nothing. Each day's
  * chain ends by queueing the next day's 05:30.
+ * v7.1.1: a tidy that ends later that day is read too ([late], hourly until [LATE_END]): home fills up, and before 09:00 KakaoTalk
+ * gets what 06:00 could not say.
  */
 object ReportFetch {
     const val NAME="ieum.report.morning"
@@ -164,14 +166,60 @@ object ReportFetch {
     /** The wait; tests give a virtual one (no test waits ten real seconds). */
     @Volatile internal var weatherWait:suspend (Long)->Unit={ kotlinx.coroutines.delay(it) }
 
+    // ---- v7.1.1: a tidy that ended after the phone's own report ----
+    const val LATE_NAME="ieum.report.late"
+    /** Settings: when a report was last read late (epoch ms), for the heartbeat's `report.lateMs`. */
+    const val LATE_MS="reportLateMs"
+    /** Settings: the day whose late report has had its turn over KakaoTalk (written before its first text; taken back when that one
+     * does not go, so the next look tries again). */
+    const val LATE_DAY="reportLateDay"
+    /** Between two looks before 09:00, in minutes: a tidy that ends at 08:10 still reaches KakaoTalk. */
+    const val LATE_AGAIN=15L
+    /** Home's morning board is of no use after this. */
+    val LATE_END:LocalTime=LocalTime.of(18,0)
+    /** The day whose report is still to be read, or null: the morning's own chain is over (the phone's report went, or it is past
+     * 09:00) and no report of today is on the phone, or before 09:00 its turn over KakaoTalk is still to come. */
+    internal fun lateDue(s:JSONObject?,nowMs:Long):LocalDate? {
+        if(s==null || !s.optBoolean(PipelineSettingsKeys.MORNING_KAKAO,true) || !s.optBoolean(PipelineSettingsKeys.KAKAO_LINKED,false)) return null
+        val t=Instant.ofEpochMilli(nowMs).atZone(KST);val day=t.toLocalDate()
+        val phone=s.optString(PipelineSettingsKeys.REPORT_DAY)==day.toString() && s.optString(PipelineSettingsKeys.REPORT_SOURCE)==KakaoReport.SOURCE_PHONE
+        if(!phone && !tooLate(day,nowMs) || !t.toLocalTime().isBefore(LATE_END)) return null
+        return day.takeIf { keptBody(s,day)==null || !tooLate(day,nowMs) && s.optString(LATE_DAY)!=day.toString() }
+    }
+    /** App start and the hourly tick (CallPipelineStartup.ensureWork): one read, only on a day that is [lateDue]. [again]: from inside
+     * that work, the next look in [LATE_AGAIN] minutes while KakaoTalk may still go; after 09:00 the hourly tick is enough. */
+    fun queueLate(app:Context,again:Boolean=false) {
+        val now=clock()
+        if(!KakaoReport.available()) return
+        val day=lateDue(settings(app),now) ?: return
+        if(again && tooLate(day,now)) return
+        WorkManager.getInstance(app.applicationContext).enqueueUniqueWork(LATE_NAME,if(again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<ReportLateWork>().setInitialDelay(if(again) LATE_AGAIN else 0L,TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+    }
+    /** Reads today's report when it is [lateDue]; true when one was found (home shows it from now on). Before 09:00 the report goes
+     * over KakaoTalk once more when less than half of yesterday's calls were analysed for the phone's own, and the client's draft goes if it has not. */
+    suspend fun late(app:Context):Boolean {
+        val day=lateDue(settings(app),clock()) ?: return false
+        val f=fetch(app,day) as? Fetch.Found ?: return false
+        save(app) { it.put(LATE_MS,clock()) }
+        if(!tooLate(day,clock()) && KakaoReport.phoneFellShort(settings(app),day)) {
+            KakaoReport.sendLate(app,withWeather(app,f.report,day))
+            // Its first text did not go: nothing went, and the next look tries the whole again.
+            if(settings(app)?.optString(LATE_DAY)!=day.toString()) return true
+        }
+        save(app) { it.put(LATE_DAY,day.toString()) }
+        KakaoReport.sendClientLate(app,f.report,day)
+        return true
+    }
+
     // ---- reading report/<day>.json ----
     internal fun path(day:LocalDate)="report/$day.json"
     /** Reads [day]'s report with the kept ETag; a 304 gives the kept copy. A report of another day is [Fetch.Missing]. */
     internal fun fetch(app:Context,day:LocalDate):Fetch {
         val source=(sourceFactory ?: ::githubSource)() ?: return Fetch.Failed("NO_INBOX")
         val s=settings(app)
-        val kept=s?.optString(REPORT_BODY)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?.takeIf { it.optString("day")==day.toString() }
+        val kept=keptBody(s,day)
         val etag=s?.optString(REPORT_ETAG)?.takeIf { it.isNotBlank() && kept!=null }
         val r=try { source.get(path(day),etag) } catch(e:IOException) { return Fetch.Failed("IO_"+e.javaClass.simpleName) }
         return when(r.code) {
@@ -188,8 +236,9 @@ object ReportFetch {
     }
     /** The report read today, if any (settings [지금 보내 보기]). */
     fun today(app:Context,day:LocalDate=CallRecordStore.kstDay(clock())):JSONObject? =
-        settings(app)?.optString(REPORT_BODY)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?.takeIf { it.optString("day")==day.toString() }
+        keptBody(settings(app),day)
+    private fun keptBody(s:JSONObject?,day:LocalDate):JSONObject? =
+        s?.optString(REPORT_BODY)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optString("day")==day.toString() }
 
     /** The inbox's contents API, as the results pass reads it (same repository, token and headers). */
     private fun githubSource():Source? {
@@ -260,6 +309,16 @@ internal class ReportMorningWork(context:Context,params:WorkerParameters):Corout
     override suspend fun doWork():Result {
         val day=runCatching { LocalDate.parse(inputData.getString("day")) }.getOrNull() ?: CallRecordStore.kstDay(System.currentTimeMillis())
         ReportFetch.run(applicationContext,day,inputData.getInt("attempt",0).coerceIn(0,ReportFetch.TRIES.lastIndex))
+        return Result.success()
+    }
+}
+
+/** v7.1.1: one [ReportFetch.late], and the next look while there is one to come. */
+internal class ReportLateWork(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
+    override suspend fun doWork():Result {
+        try { ReportFetch.late(applicationContext) } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(e:Exception) { Log.w("ieum.report","late report not read: ${e.javaClass.simpleName}") }
+        runCatching { ReportFetch.queueLate(applicationContext,again=true) }.onFailure { Log.w("ieum.report","next late look not queued: ${it.javaClass.simpleName}") }
         return Result.success()
     }
 }

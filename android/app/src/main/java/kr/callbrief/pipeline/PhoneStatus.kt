@@ -123,7 +123,9 @@ internal object PhoneStatus {
         /** r25 review: `kakao.webMax`, the fragment cap in force (app/config.json `kakao.webMax`, else the default). */
         val kakaoWebMax:Int=kr.callbrief.pipeline.report.KakaoReport.WEB_FRAGMENT_MAX,
         /** v7.1: `kakao.client{mode, day, texts, error, drop}`, the last draft for the client's meeting ([kr.callbrief.pipeline.report.ClientDraft]). */
-        val kakaoClientMode:String=kr.callbrief.pipeline.report.ClientDraft.DEFAULT,val kakaoClient:JSONObject?=null)
+        val kakaoClientMode:String=kr.callbrief.pipeline.report.ClientDraft.DEFAULT,val kakaoClient:JSONObject?=null,
+        /** v7.1.1: when the tidy's report was last read after the phone's own went ([kr.callbrief.pipeline.report.ReportFetch.LATE_MS]). */
+        val reportLateMs:Long?=null)
     /** v3.4 (DESIGN_V4 4.1-5, 4.3-4, 4.3-5, 4.3-8): [updateError] = [PipelineSettingsKeys.UPDATE_ERROR_CODE] (a code, heartbeat
      * `update.error`); [recordTime] = [PipelineSettingsKeys.RECORD_TIME] ({bucket: count}, `recordTime.fileVsRecordMin`), through
      * [counts]. v3.7 (DESIGN_V7 3.3): `messages.mailError` left with the mail intake. */
@@ -306,7 +308,7 @@ internal object PhoneStatus {
                 .put("drop",v.kakaoClient?.optString("drop")?.let(::code)?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL))
             .put("tags",JSONObject().apply { kr.callbrief.pipeline.report.KakaoReport.TAGS.forEach { put(it,(v.kakaoTags[it] ?: 0).coerceAtLeast(0)) } }))
         o.put("report",JSONObject().put("day",v.reportDay?.takeIf { Regex("""\d{4}-\d{2}-\d{2}""").matches(it) } ?: JSONObject.NULL)
-            .put("source",v.reportSource?.let(::code)?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL))
+            .put("source",v.reportSource?.let(::code)?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL).put("lateMs",v.reportLateMs ?: JSONObject.NULL))
     }
     private fun putV31(o:JSONObject,v:V31) {
         o.put("permissions",v.permissions?.let { p -> JSONObject().put("phoneState",p.phoneState).put("overlay",p.overlay)
@@ -401,7 +403,7 @@ internal object PhoneStatus {
         try {
             store ?: return
             // v5.2 (design v5.2 P4): the store format's totals and the once-a-day format-1 size, before the heartbeat is built.
-            kr.callbrief.DbFormat.note(context.applicationContext,now)
+            kr.callbrief.DbFormat.note(context.applicationContext)
             kr.callbrief.DbWrite.note(context.applicationContext) // v5.7
             val input=collect(context.applicationContext,now)
             store.replace(PATH,build(input).toString())
@@ -567,7 +569,8 @@ internal object PhoneStatus {
         jsonOf(s,kr.callbrief.pipeline.report.KakaoReport.LAST_TAGS)?.let { t -> kr.callbrief.pipeline.report.KakaoReport.TAGS.associateWith { t.optInt(it,0) } } ?: emptyMap(),
         s.optLong(kr.callbrief.pipeline.report.KakaoReport.LAST_WEB_LEN,0).coerceAtLeast(0),s.optLong(kr.callbrief.pipeline.report.KakaoReport.LAST_WEB_CUT,0).coerceAtLeast(0),
         kr.callbrief.pipeline.report.KakaoReport.webMaxIn(s),
-        kr.callbrief.pipeline.report.ClientDraft.mode(s),jsonOf(s,kr.callbrief.pipeline.report.ClientDraft.LAST))
+        kr.callbrief.pipeline.report.ClientDraft.mode(s),jsonOf(s,kr.callbrief.pipeline.report.ClientDraft.LAST),
+        s.optLong(kr.callbrief.pipeline.report.ReportFetch.LATE_MS,0).takeIf { it>0 })
     private val KAKAO_STYLES=setOf("list","text","picture")
     private fun jsonOf(s:JSONObject,key:String):JSONObject? = when(val v=s.opt(key)) {
         is JSONObject -> v

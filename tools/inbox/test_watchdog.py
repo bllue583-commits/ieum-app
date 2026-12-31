@@ -922,6 +922,28 @@ class V37RulesTest(unittest.TestCase):
         self.assertIn("72%", body)
         self.assertIn("call_records 123자", body)
 
+    def test_the_line_of_old_recordings_ran_ahead(self):
+        # v7.1.1: the phone counts from 30 days back at midnight KST at the latest.
+        midnight = w.kst_day_start(NOW)
+        def got(cutoff):
+            return titles(phone=phone(dbRetire={"storedCutoffMs": cutoff}))
+        self.assertEqual([], got(midnight - 30 * 24 * H))
+        self.assertEqual([], got(midnight - 29 * 24 * H))
+        self.assertEqual([w.T_CUTOFF_AHEAD], got(midnight - 28 * 24 * H))
+        self.assertEqual([w.T_CUTOFF_AHEAD], got(NOW + 60 * 24 * H))
+        self.assertIn(w.kst_date(midnight - 28 * 24 * H), problems(phone=phone(dbRetire={"storedCutoffMs": midnight - 28 * 24 * H}))[0]["body"])
+        self.assertEqual([], got(None))
+
+    def test_the_store_in_bytes_above_16_mib(self):
+        def got(plain, limit):
+            return problems(phone=phone(dbPercent=60, dbFormat={"plainBytes": plain, "limitMiB": limit}))
+        self.assertEqual([], got(14_999_999, 24))
+        self.assertEqual([], got(15_500_000, 16))  # the shares speak
+        self.assertEqual([w.T_DB_BYTES], [p["title"] for p in got(15_000_000, 24)])
+        self.assertNotIn("넘었어요", got(15_000_000, 24)[0]["body"])
+        self.assertIn("안전선을 넘었어요", got(17_825_792, 24)[0]["body"])
+        self.assertEqual([], titles(phone=phone(dbFormat={"plainBytes": None, "limitMiB": None})))
+
     def test_coverage_two_weekdays(self):
         # NOW is Friday 2027-01-15 17:00 KST: today's report covers Thursday, yesterday's Wednesday.
         rep = {"coverage": self.cov("2027-01-15", 7, 10), "recent": [self.cov("2027-01-14", 6, 10), self.cov("2027-01-15", 7, 10)]}

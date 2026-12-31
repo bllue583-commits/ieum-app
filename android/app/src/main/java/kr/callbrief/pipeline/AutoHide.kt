@@ -12,7 +12,7 @@ import org.json.JSONObject
  * v6.8 (design v6.6-v7.0 6절): six rules, counted each on its own ([STATS]), and a rule whose items come back too often gets
  * longer days, then stops ([judge]). Hiding is no success and coming back no proof of harm: the stop is an alarm. */
 internal object AutoHide {
-    /** Settings: {day, atMs, err, ids{item id: rule}, since{item id: when it was hidden}, met{item id: true: a call it could have been
+    /** Settings: {day, atMs, err, tries, ids{item id: rule}, since{item id: when it was hidden}, met{item id: true: a call it could have been
      * told in came since}}, a JSON text. */
     const val KEY="autoCloseHidden"
     /** v6.8. Settings: {on[]: the rules switched on, dup, by{rule: {sinceMs, hid, seen, upd, near, talk2, talk1, stage}}}. hid: hidden so
@@ -22,6 +22,8 @@ internal object AutoHide {
     const val DUP_DAYS=14
     /** The stop: not in the first days, not before so many were hidden, then when upd and near pass this share (%) of seen. */
     const val STOP_DAYS=14;const val STOP_HID=50;const val STOP_PCT=15
+    /** v7.1.1: a night's look that took too long or failed is tried again before the next state goes up, so often a day. */
+    const val TRIES=4
     /** stage: [LONGER] days (r2 21, r3 14), then [STOPPED]; a rule without days, or on those days already, stops at once. */
     const val LONGER=1;const val STOPPED=2
     private const val R2_LONG=21;private const val R3_LONG=14
@@ -75,9 +77,7 @@ internal object AutoHide {
             val n=stored(x.opt(STATS)) ?: JSONObject();val new=on-names(n.optJSONArray("on")).toSet()
             n.put("on",org.json.JSONArray(on)).optJSONObject("by")?.let { b -> new.forEach { b.remove(it) } };x.put(STATS,n.toString()) }
         val s=settings.snapshot();val had=idsOf(s.opt(KEY));if(had.isEmpty()) return
-        val left=allowed(had,rules(s))
-        // [had], not [ids]: with the switch already off [ids] may be empty, and the cards of what comes back would stay as they are.
-        if(left.size!=had.size) put(context,left,stored(s.opt(KEY)) ?: JSONObject(),had)
+        if(allowed(had,rules(s)).size!=had.size) change(context) { x,_,held -> allowed(held,rules(x)) }
     }
     private fun allowed(m:Map<String,String>,r:AutoClose.Rules)=m.filterValues { when(it) { "r1" -> r.said;"r1b" -> r.confirm!=null;"r2" -> r.quiet!=null;"r3" -> r.past!=null;"guard60" -> r.guard!=null;"now" -> r.now;else -> false } }
 
@@ -96,38 +96,56 @@ internal object AutoHide {
             runCatching { val s=kr.callbrief.SecureSettings(app).snapshot();allowed(idsOf(s.opt(KEY)),rules(s)) }.onSuccess { held=app to it }.getOrDefault(emptyMap())
         }
     }
-    /** Stores [ids] over [old]'s other fields; the cards of every item that came or went are worked out again. */
-    private fun put(context:Context,ids:Map<String,String>,old:JSONObject,before:Map<String,String> =ids(context),also:(JSONObject)->Unit={}) {
-        val app=context.applicationContext ?: context
+    /** One change of the set. v7.1.1: [work] gets the settings, the stored set and its items as they are at that moment, under the
+     * settings' own lock, so that what a call or the switch changed in the meantime is not written over; it returns the items to
+     * hold. The items are the stored ones, not [ids]: with the switch already off those may be empty, and the cards of what
+     * comes back would stay as they are. The cards of every item that came or went are worked out again, outside the lock. */
+    private fun change(context:Context,work:(JSONObject,JSONObject,Map<String,String>)->Map<String,String>) {
+        val app=context.applicationContext ?: context;var moved=emptySet<String>()
         synchronized(lock) {
-            val next=JSONObject(old.toString()).put("ids",JSONObject().apply { ids.forEach { (k,v) -> put(k,v) } })
-            for(k in listOf("since","met")) next.optJSONObject(k)?.let { o -> o.keys().asSequence().toList().filter { it !in ids }.forEach(o::remove) }
-            kr.callbrief.SecureSettings(app).update { it.put(KEY,next.toString());also(it) }
-            held=app to ids
+            var next=emptyMap<String,String>()
+            kr.callbrief.SecureSettings(app).update { x ->
+                val o=stored(x.opt(KEY))?.let { JSONObject(it.toString()) } ?: JSONObject();val before=idsOf(o)
+                next=work(x,o,before)
+                o.put("ids",JSONObject().apply { next.forEach { (k,v) -> put(k,v) } })
+                for(k in listOf("since","met")) o.optJSONObject(k)?.let { m -> m.keys().asSequence().toList().filter { it !in next }.forEach(m::remove) }
+                x.put(KEY,o.toString());moved=(before.keys-next.keys)+(next.keys-before.keys)
+            }
+            held=app to next
         }
-        val moved=(before.keys-ids.keys)+(ids.keys-before.keys)
         if(moved.isNotEmpty()) runCatching { val store=kr.callbrief.IeumApplication.store(CallPipelineStartup.storage(app));ContactCards.touch(store) { moved.flatMap { store.cardKeysOfItem(it) } } }
     }
     /** Once a day, before the night's state goes up: works the set out again. During a call: not now. A run that takes too long
-     * or fails leaves the set as it was and says so ([heartbeat] err). */
+     * or fails leaves the set as it was and says so ([heartbeat] err); it is tried again before the next state ([TRIES]).
+     * v7.1.1: the stages of [judge] are kept with the result they were used for. A run that failed keeps only the stops: with
+     * the longer days noted but nothing looked at, their count would begin without the items they hold. */
     fun nightly(context:Context,db:CallRecordStore,now:Long,inCall:()->Boolean={ OpenUpdate.inCall(context) },clock:()->Long=android.os.SystemClock::elapsedRealtime) { runCatching {
         val s=kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot()
-        val old=stored(s.opt(KEY)) ?: JSONObject();val day=Telemetry.day(now)
-        if(rules(s).none || old.optString("day")==day) return
-        val stages=NAMES.associateWith { by(stored(s.opt(STATS)),it)?.optInt("stage") ?: 0 }
-        judge(s,now)?.let { stats -> kr.callbrief.SecureSettings(context.applicationContext ?: context).update { it.put(STATS,stats.toString()) };s.put(STATS,stats.toString()) }
-        val rules=rules(s)
-        val began=clock()
+        val old=stored(s.opt(KEY)) ?: JSONObject();val day=Telemetry.day(now);val today=old.optString("day")==day
+        if(rules(s).none || today && (!old.has("err") || old.optInt("tries",TRIES)>=TRIES)) return
+        val start=idsOf(old).keys;val stages=moves(s,now)
+        judge(s,now)?.let { s.put(STATS,it.toString()) }
+        val rules=rules(s);val began=clock()
         val got=try { db.autoCloseQuiet(now,rules) { if(clock()-began>AutoClose.MAX_MS) throw AutoClose.Stopped(AutoClose.SLOW);if(inCall()) throw AutoClose.Stopped(AutoClose.IN_CALL) } }
             catch(e:AutoClose.Stopped) { if(e.code==AutoClose.IN_CALL) return;null } catch(e:Exception) { null }
-        val head=JSONObject().put("day",day).put("atMs",now).apply { if(got==null) put("err",AutoClose.FAILED);for(k in listOf("since","met")) old.optJSONObject(k)?.let { put(k,it) } }
-        // Counted as hidden: what was not before, what another rule holds now, and what the longer days hold still ([judge] began their
-        // count anew). Each may be met once more. When it was hidden stays.
-        val before=ids(context);val longer=NAMES.filter { stages[it]==0 && by(stored(s.opt(STATS)),it)?.optInt("stage")==LONGER }
-        val fresh=got.orEmpty().filter { (id,r) -> before[id]!=r || r in longer }
-        if(fresh.isNotEmpty()) { (head.optJSONObject("since") ?: JSONObject().also { head.put("since",it) }).let { o -> fresh.keys.filter { it !in before }.forEach { o.put(it,now) } }
-            head.optJSONObject("met")?.let { o -> fresh.keys.forEach(o::remove) } }
-        put(context,got ?: allowed(before,rules),head,idsOf(old)) { x -> if(fresh.isNotEmpty()) stats(x) { n -> fresh.values.forEach { r -> n(r).let { if(!it.has("sinceMs")) it.put("sinceMs",now);add(it,"hid") } } } }
+        change(context) { x,o,before ->
+            val kept=if(got!=null) stages else stages.filterValues { it==STOPPED }
+            if(kept.isNotEmpty()) stored(x.opt(STATS))?.let { x.put(STATS,moved(it,kept,now).toString()) }
+            val tries=if(today) o.optInt("tries",0)+1 else 1
+            o.remove("err");o.remove("tries");o.put("day",day).put("atMs",now);if(got==null) o.put("err",AutoClose.FAILED).put("tries",tries)
+            // Not what went back to the lists while this was worked out: a call spoke of it, or its rule was switched off.
+            val gone=start-before.keys
+            val next=allowed(got?.filterKeys { it !in gone } ?: before,rules(x))
+            // Counted as hidden: what was not before, what another rule holds now, and what the longer days hold still (their count
+            // began anew). Each may be met once more. When it was hidden stays.
+            val fresh=if(got==null) emptyMap() else next.filter { (id,r) -> before[id]!=r || kept[r]==LONGER }
+            if(fresh.isNotEmpty()) {
+                (o.optJSONObject("since") ?: JSONObject().also { o.put("since",it) }).let { m -> fresh.keys.filter { it !in before }.forEach { m.put(it,now) } }
+                o.optJSONObject("met")?.let { m -> fresh.keys.forEach(m::remove) }
+                stats(x) { n -> fresh.values.forEach { r -> n(r).let { if(!it.has("sinceMs")) it.put("sinceMs",now);add(it,"hid") } } }
+            }
+            next
+        }
     }.onFailure { Log.w(TAG,"not worked out: ${it.javaClass.simpleName}") } }
     private fun add(o:JSONObject,k:String) { o.put(k,o.optLong(k,0)+1) }
     /** Changes the stored numbers; [edit] gets each rule's by its name. */
@@ -135,35 +153,44 @@ internal object AutoHide {
         val n=stored(s.opt(STATS)) ?: JSONObject();val by=n.optJSONObject("by") ?: JSONObject().also { n.put("by",it) }
         n.edit { r -> by.optJSONObject(r) ?: JSONObject().also { by.put(r,it) } };s.put(STATS,n.toString())
     }
-    /** The stop, before each night's look: the numbers with the next stage of every rule that passed it, null when none did. The
-     * longer days start their own count; a stopped rule keeps the numbers that stopped it. Pure. */
-    internal fun judge(s:JSONObject,now:Long):JSONObject? {
-        val n=stored(s.opt(STATS))?.let { JSONObject(it.toString()) } ?: return null;var moved=false
+    /** The stop, before each night's look: the rules that passed it, each with its next stage. Pure. */
+    private fun moves(s:JSONObject,now:Long):Map<String,Int> {
+        val n=stored(s.opt(STATS)) ?: return emptyMap();val out=LinkedHashMap<String,Int>()
         for(r in wanted(s)) { val b=by(n,r) ?: continue;val stage=b.optInt("stage");val seen=b.optLong("seen")
             if(stage>=STOPPED || !b.has("sinceMs") || now-b.optLong("sinceMs")<STOP_DAYS*AutoClose.DAY || b.optLong("hid")<=STOP_HID) continue
             if((b.optLong("upd")+b.optLong("near"))*100<=seen*STOP_PCT) continue
-            moved=true
-            if(stage==0 && (r=="r2" && quietDays(s)<R2_LONG || r=="r3" && pastDays(s)<R3_LONG)) n.getJSONObject("by").put(r,JSONObject().put("sinceMs",b.optLong("sinceMs")).put("stage",LONGER))
-            else b.put("stage",STOPPED)
+            out[r]=if(stage==0 && (r=="r2" && quietDays(s)<R2_LONG || r=="r3" && pastDays(s)<R3_LONG)) LONGER else STOPPED
         }
-        return n.takeIf { moved }
+        return out
     }
+    /** [n] with [stages] ([moves]) put in. The longer days start their own count, and their own first [STOP_DAYS] (v7.1.1: before, the
+     * old start stood and they could be stopped the night after); a stopped rule keeps the numbers that stopped it. Pure. */
+    private fun moved(n:JSONObject,stages:Map<String,Int>,now:Long):JSONObject=JSONObject(n.toString()).apply { val by=optJSONObject("by") ?: return@apply
+        stages.forEach { (r,stage) -> if(stage==LONGER) by.put(r,JSONObject().put("sinceMs",now).put("stage",LONGER)) else by.optJSONObject(r)?.put("stage",stage) } }
+    /** The numbers with the next stage of every rule that passed the stop, null when none did. Pure. */
+    internal fun judge(s:JSONObject,now:Long):JSONObject? = moves(s,now).takeIf { it.isNotEmpty() }?.let { moved(stored(s.opt(STATS))!!,it,now) }
     /** What a call just applied says of the hidden items. [how]: the ones it mentions ([AutoClose.mention]); [met]: the ones it could
      * have been told in; [made]: for every new item, the hidden ones of the same counterpart or company. */
     class Said(val how:Map<String,Int>,val met:Set<String>,val made:List<Set<String>>) { companion object { val NOTHING=Said(emptyMap(),emptySet(),emptyList()) } }
     /** The mentioned ones show again now; the rest is counted. */
     fun heard(context:Context,said:Said,at:Long) { runCatching {
-        val now=ids(context);val back=said.how.filterKeys { it in now }
-        val old=stored(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot().opt(KEY)) ?: JSONObject()
-        val known=old.optJSONObject("met") ?: JSONObject();val since=old.optJSONObject("since") ?: JSONObject()
-        val met=(said.met+back.keys).filter { it in now && !known.has(it) }
-        val dup=said.made.count { l -> l.any { it in now && at-since.optLong(it,0)<=DUP_DAYS*AutoClose.DAY } }
-        if(back.isEmpty() && met.isEmpty() && dup==0) return
-        met.forEach { known.put(it,true) };old.put("met",known)
-        put(context,now-back.keys,old,now) { s -> stats(s) { n ->
-            met.forEach { add(n(now.getValue(it)),"seen") }
-            back.forEach { (id,k) -> WAYS[k]?.let { add(n(now.getValue(id)),it) } }
-            if(dup>0) put("dup",optLong("dup")+dup) } }
+        fun known(o:JSONObject)=o.optJSONObject("met") ?: JSONObject()
+        fun backOf(now:Map<String,String>)=said.how.filterKeys { it in now }
+        fun metOf(o:JSONObject,now:Map<String,String>)=known(o).let { k -> (said.met+backOf(now).keys).filter { it in now && !k.has(it) } }
+        fun dupOf(o:JSONObject,now:Map<String,String>):Int { val since=o.optJSONObject("since") ?: JSONObject()
+            return said.made.count { l -> l.any { it in now && at-since.optLong(it,0)<=DUP_DAYS*AutoClose.DAY } } }
+        // Most calls say nothing of a hidden item: the settings are not written for them.
+        val held=ids(context);val seen=stored(kr.callbrief.SecureSettings(context.applicationContext ?: context).snapshot().opt(KEY)) ?: JSONObject()
+        if(backOf(held).isEmpty() && metOf(seen,held).isEmpty() && dupOf(seen,held)==0) return
+        change(context) { x,o,before ->
+            val now=allowed(before,rules(x));val back=backOf(now);val met=metOf(o,now);val dup=dupOf(o,now)
+            val all=known(o);met.forEach { all.put(it,true) };o.put("met",all)
+            stats(x) { n ->
+                met.forEach { add(n(now.getValue(it)),"seen") }
+                back.forEach { (id,k) -> WAYS[k]?.let { add(n(now.getValue(id)),it) } }
+                if(dup>0) put("dup",optLong("dup")+dup) }
+            now-back.keys
+        }
     }.onFailure { Log.w(TAG,"not brought back: ${it.javaClass.simpleName}") } }
 
     // ---- the heartbeat ------------------------------------------------------------------------------------------------

@@ -365,6 +365,19 @@ class LedgerRetireTest {
         }
     }
 
+    /** v7.1.1: the days are counted from the fifth newest recording, so up to four calls recorded while the clock ran ahead
+     * do not raise the cutoff past the calls to come; with fewer than five recordings, from the newest. */
+    @Test fun R21FourRecordingsOfAClockThatRanAheadDoNotCount()=worker {
+        val src=Source();val t=Time()
+        fun newest(source:Source)=port().use { p -> p.requireProtectedPersistence();LedgerRetire.newestMs(LedgerRetire.queue(p,setOf(LedgerRetire.ROWS)),retire(source)) }
+        store().use{s->s.initializeEmpty()
+            for(i in 1..4) src.put("ahead$i",sample=i,modified=now-i*day)
+            session(s,src,t).use{n->repeat(3){stored(n,t)}};assertEquals(4,count("discovery_queue_rows"));assertEquals(now-day,newest(src))
+            src.put("right",sample=9,modified=now-40*day)
+            session(s,src,t).use{n->repeat(3){stored(n,t)}};assertEquals(5,count("discovery_queue_rows"));assertEquals(now-40*day,newest(src))
+        }
+    }
+
     /** v5.7: no recording time in the selection in force (its folder was never read): the cutoff is not raised. */
     @Test fun R17WithoutARecordingTimeTheCutoffIsNotRaised()=worker {
         val src=Source();val t=Time()

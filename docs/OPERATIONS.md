@@ -11,7 +11,7 @@
 폰(매시간 틱): 새 요청 올림 → status/phone.json 하트비트 → status/calllog.txt
 폰(밤 21:00~05:03, v3.7): 결과를 1건 이상 적용한 패스마다 곧바로, 그 밖에는 내용이 바뀌었을 때 30분에 한 번 tidy/state.json 올림(처음 정리 중이면 최근 14일만; v3.6까지는 21시대 하루 한 번)
 예약 작업(새벽 05:05, v3.6까지 04:46): 장부 정리 + tidy/proposal.json 제안 + report/YYYY-MM-DD.json 아침 보고서 → 폰이 받아 체크할 일에 반영 → 워치독(루틴 안)
-폰(05:30, 없으면 05:35·05:45·06:00, 09:00까지): report/<오늘>.json 받기 → 카카오톡 "나와의 채팅"으로 전송(v3.5; v3.7부터 보내기 직전에 아직 글자로 바꾸는 중인 어제 통화 수를 다시 세어 첫 줄에 적음) → 06:00 앱 알림
+폰(05:30, 없으면 05:35·05:45·06:00, 09:00까지): report/<오늘>.json 받기 → 카카오톡 "나와의 채팅"으로 전송(v3.5; v3.7부터 보내기 직전에 아직 글자로 바꾸는 중인 어제 통화 수를 다시 세어 첫 줄에 적음) → 06:00 앱 알림. v7.1.1: 06:00에 폰 보고가 나간 날은 18:00까지 매시간(09:00 전에는 15분마다) 다시 읽어 홈에 채우고, 09:00 전이면 폰 보고 때 분석된 어제 통화가 절반도 안 됐을 때만 보고를 한 번 더(이때 `report.source`와 `coverage`가 새 보고 것으로 바뀜, 늦은 날인지는 `report.lateMs`로), 발주처 초안은 안 갔을 때 보낸다
 ```
 
 우편함은 비공개 저장소 `bllue583-commits/ieum-inbox`이다. 앱 저장소는 `bllue583-commits/ieum-app`이다.
@@ -127,7 +127,7 @@
 | `guard` (v3.3) | 숫자 가드 계수(숫자만, 없으면 null). 함께 있던 `golden`과 `bench`, `samples`, `review`는 v6.1에서 지움 | |
 | `recordTime.fileVsRecordMin` (v3.4) | 기록 시각 차이 구간별 수 | |
 | `messages.mailError` (v3.4, **v3.7에서 지움**) | 메일 오류 코드별 수였다. 메일 기능을 지우면서 `messages` 묶음이 하트비트에서 빠졌다 | |
-| `kakao`, `report` (v3.5) | `kakao{on, linked, sent, failed, lastSentMs, error, texts(마지막 보고가 몇 통이었나, v3.7 빌드 1052), plainRetried(링크 없는 글이 안 가서 앱 링크로 다시 보낸 누계), **r18:** style(마지막 보고가 `list` 리스트 말풍선, `text` 글, `picture` 그림; 보낸 적 없으면 null), cards(마지막 보고의 리스트 말풍선 수), listFallback(리스트가 안 가서 글로 대신 보낸 누계), web(마지막 보고에 [웹으로 보기]가 붙었나), **v4.4 r25-2:** webLen(마지막 보고의 웹 보기 조각 `#d=` 글자 수), webCut(상한에 맞추느라 줄인 절 수), webMax(지금 쓰는 조각 상한, 기본 2,000, 아래 `kakao.webMax`), **v7.1:** client{mode(`on`/`guide`/`off`), day(마지막 발주처 회의 초안의 보고 날짜), texts(간 글 수, 안내 포함), error(안 간 까닭, `CUT_OFF`는 보내다 끊김), drop(폰이 초안을 버린 까닭 `SHAPE`/`MONEY`/`REASON`/`MASK`/`NUMBER`)}, tags{important, confirm, request, regular, optional}(마지막 보고의 챙길 일 분류별 건수, 숫자만)}`: 스위치 "카카오톡으로 받기", 연결, 다 나간 날 누계, 실패 누계, 마지막으로 다 나간 시각, 오류 코드. `report{day, source}`: 마지막으로 보낸 보고 날짜와 출처(`routine` 새벽 정리 보고서, `phone` 06:00 폰 폴백). **v3.7:** `report.coverage`{day(보고 날짜), yesterdayCalls(녹음 있고 개인 번호 아닌 어제 통화), inReport(보고에 들어간 수, 폰 폴백이면 0), pending(아직 글자로 바꾸거나 분석 중인 수), failed(v4.0 r21-1: 녹음을 글자로 바꾸지 못한 수 — 시도가 전부 FAILED이고 기다리거나 끝난 판이 없으며, 영구 실패이거나 다시 시도를 다 쓴 녹음(다시 시도될 것은 빼고, DESIGN.md 3.12 정의). yesterdayCalls에 들어 있고 inReport·pending에는 없다. 카톡 첫머리에 "어제 글자로 못 바꾼 통화 n건"), atMs, source}(마지막 보고, 없으면 null), `report.recent[]`{day, yesterdayCalls, inReport, pending, failed}(최근 7일 보고, 오래된 것부터) | `linked=true`인데 `lastSentMs`가 이틀 아침 연속 오늘이 아니면, 또는 `linked=false`에 `error`가 `TOKEN_*`이면 워치독 이슈. `inReport / yesterdayCalls` < 80%가 평일 이틀 연속이면 워치독 이슈 "아침 보고에 빠진 통화가 많아요" |
+| `kakao`, `report` (v3.5) | `kakao{on, linked, sent, failed, lastSentMs, error, texts(마지막 보고가 몇 통이었나, v3.7 빌드 1052), plainRetried(링크 없는 글이 안 가서 앱 링크로 다시 보낸 누계), **r18:** style(마지막 보고가 `list` 리스트 말풍선, `text` 글, `picture` 그림; 보낸 적 없으면 null), cards(마지막 보고의 리스트 말풍선 수), listFallback(리스트가 안 가서 글로 대신 보낸 누계), web(마지막 보고에 [웹으로 보기]가 붙었나), **v4.4 r25-2:** webLen(마지막 보고의 웹 보기 조각 `#d=` 글자 수), webCut(상한에 맞추느라 줄인 절 수), webMax(지금 쓰는 조각 상한, 기본 2,000, 아래 `kakao.webMax`), **v7.1:** client{mode(`on`/`guide`/`off`), day(마지막 발주처 회의 초안의 보고 날짜), texts(간 글 수, 안내 포함), error(안 간 까닭, `CUT_OFF`는 보내다 끊김, `LATE`는 정리가 늦게 끝나 홈에만 있음), drop(폰이 초안을 버린 까닭 `SHAPE`/`MONEY`/`REASON`/`MASK`/`NUMBER`)}, tags{important, confirm, request, regular, optional}(마지막 보고의 챙길 일 분류별 건수, 숫자만)}`: 스위치 "카카오톡으로 받기", 연결, 다 나간 날 누계, 실패 누계, 마지막으로 다 나간 시각, 오류 코드. `report{day, source}`: 마지막으로 보낸 보고 날짜와 출처(`routine` 새벽 정리 보고서, `phone` 06:00 폰 폴백), **v7.1.1:** lateMs(새벽 정리가 06:00 뒤에 끝나 그 보고서를 폰이 뒤늦게 읽은 마지막 시각). **v3.7:** `report.coverage`{day(보고 날짜), yesterdayCalls(녹음 있고 개인 번호 아닌 어제 통화), inReport(보고에 들어간 수, 폰 폴백이면 0), pending(아직 글자로 바꾸거나 분석 중인 수), failed(v4.0 r21-1: 녹음을 글자로 바꾸지 못한 수 — 시도가 전부 FAILED이고 기다리거나 끝난 판이 없으며, 영구 실패이거나 다시 시도를 다 쓴 녹음(다시 시도될 것은 빼고, DESIGN.md 3.12 정의). yesterdayCalls에 들어 있고 inReport·pending에는 없다. 카톡 첫머리에 "어제 글자로 못 바꾼 통화 n건"), atMs, source}(마지막 보고, 없으면 null), `report.recent[]`{day, yesterdayCalls, inReport, pending, failed}(최근 7일 보고, 오래된 것부터) | `linked=true`인데 `lastSentMs`가 이틀 아침 연속 오늘이 아니면, 또는 `linked=false`에 `error`가 `TOKEN_*`이면 워치독 이슈. `inReport / yesterdayCalls` < 80%가 평일 이틀 연속이면 워치독 이슈 "아침 보고에 빠진 통화가 많아요" |
 | `callCard` v4.6 r27-2·r27-3 | **키 뜻(세는 자리):** `shown`·`locked`은 통화마다 한 번, 창을 붙일 때 잠금이 아니었나(`shown`)·잠금이었나(`locked`). `drawn`·`fallback`·`unconfirmed`은 통화마다 한 번, 창을 붙이고 3초 뒤(잠금이면 풀린 뒤 3초, 또는 통화가 먼저 끝날 때) 내린 판정. `fallbackShown`은 통화마다 한 번, 그 통화에 카드 알림이 **한 번이라도** 올라갔고 1초 뒤 실제로 떠 있었으면 — 판정과 무관해 `drawn` 통화에도 세진다. `fallbackSeen`은 안 그려진 통화 중 알림이 떠 있던 통화만. `ignored`는 개인·제외 번호(카드도 알림도 띄우지 않고 아무것도 남기지 않음). **잠금 화면에서 울린 통화는 카드와 알림을 함께 올린다**(시스템이 창을 몰래 가릴 수 있어서). 그래서 카드가 그려진 날에도 `fallbackShown`은 `locked` 근처까지 오른다. **11/23:** drawn 31 = shown 25 + locked 6, fallbackShown 7(잠금 6 + 1건은 키로 못 가림 — 추정: 통화 중 권한 표시가 거짓이 된 때의 알림), ignored 2(calls 33 − drawn 31 − fallback 0의 나머지). **r27-3(검토 H2):** 3초 판정이 "그려짐"이어도 지금 권한 표시가 거짓이면(읽기 오류도 거짓) 떠 있던 알림을 내리지 않는다(그 전에는 붙인 뒤 3초 안에 거부로 바뀌어 올린 알림을 판정이 지울 수 있었다) | 채점 v5(`drawn + min(fallbackSeen 또는 fallbackShown, fallback+unconfirmed)`)는 알림 쪽을 안 그려진 통화 수까지만 세므로 잠금 곁 알림이 두 번 세지지 않는다(11/23도 31/31) |
 | `callCard.staleFirst` (v6.7) | 카드가 뜬 통화 중 첫 줄이 기한이 8일 넘게 지난 할 일이던 수(통화마다 한 번) | 지금은 숫자 확인 표시(`unsure`)가 붙은 할 일만 그럴 수 있다 |
 | `callCard` v4.7 재통화 줄 | v6.7에서 "오늘 09:12 통화(3분), 정리 중이에요" 줄과 `repeatToday`, `repeatPending`, `repeatFact`, `repeatShown`을 없앴다. 앞 통화의 내용이 아니라 통화가 있었다는 사실만 말하는 줄이라서다. 옛 폰의 숫자는 받아도 읽지 않는다 | 이 줄만 있던 카드가 사라지므로 채점표 3번의 도달률은 v6.7부터 내려간다(분모에 카드 없는 통화가 들어 있어서). 고장이 아니다 |
@@ -206,6 +206,8 @@ v3.4(11/6)부터 워치독은 Actions가 아니라 두 예약 작업 안에서 �
 | 새 버전이 설치되지 않아요 | 폰이 받아 둔 새 버전(`updateAvailableCode` > `versionCode`)이 `updateReadySinceMs`부터 24시간 넘게 그대로 |
 | 폰 저장 공간이 거의 찼어요 | `dbPercent`가 80 넘음 |
 | 폰 저장소를 70% 넘게 쓰고 있어요 (v3.7) | `dbPercent`가 70 이상 80 이하(80 넘으면 위 이슈 하나만). 본문에 `dbTables.top`의 큰 표 3개 v3.8부터 `dbPrune`의 마지막 정리 한 줄도 |
+| 옛 녹음을 거르는 날짜가 너무 앞서 있어요 (v7.1.1) | `dbRetire.storedCutoffMs`가 오늘 0시(KST)에서 29일 전보다 늦음. 새 통화가 빠질 수 있고, 날짜는 새 빌드로만 내린다 |
+| 폰 저장소 크기가 안전선에 가까워요 (v7.1.1) | `dbFormat.limitMiB`가 16보다 크고 `dbFormat.plainBytes`가 15,000,000 이상. 17,825,792부터는 본문에 안전선을 넘었다고 적는다 |
 | 폰 저장소가 다 차서 저장이 안 돼요 (v3.8) | 하트비트 `dbFull.lastMs`가 24시간 안(저장소가 크기 때문에 쓰기를 거절함). 본문에 누계와 `dbPrune`의 마지막 정리 한 줄(지운 행 수나 건너뛴 사유) |
 | 우편함 오류가 계속돼요 | 같은 `lastInboxError`가 `lastInboxErrorSinceMs`부터 2시간 넘음 |
 | 통화 카드가 통화 순간에 뜨지 않아요 (v3.6.1, 전 제목 "통화 카드 권한이 꺼져 있어요") | 하트비트 `callCard.today.fallback + unconfirmed`가 하루 1번 이상(v4.0 r21-2; 옛 앱의 `noPermission`만 있으면 3번 이상, 잠금이라 알림만 띄운 `locked`는 세지 않음). 본문에 `drawn`·`retried` 수, `recent[]`의 최근 원인 코드, `today.causes`의 오늘 실패한 순간 |
@@ -431,7 +433,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - **되돌릴 수 없다고 본다.** 끄면 삭제만 멈춘다. 지운 줄과 올라간 컷오프(`storedCutoffMs`)는 그대로이고, 사본은 복원 전용 빌드 없이는 쓸 수 없다. 첫 실행과 그 뒤 7일의 정상 값·끄는 기준은 설계 `ieum-design-dbcap.md` 2절(프로젝트 파일 `design/`).
 - **첫 삭제.** 켠 뒤 다음 정기 정리(하루 한 번) 때 일어난다. 판정은 `dbPrune.atMs`와 `dbPrune.deleted.queueRows`·`documents`로 한다. 첫 삭제 전에 봉인 파일 사본을 만든다(퇴역과 3일 보관이 각각 한 번, 같은 실행이면 한 번). 사본을 못 만들면 삭제하지 않고 기다린다(`dbRetire.copyWaitMs`).
 - **끄기.** `retireDays: 0`, `requestKeepDays: 14`를 **명시적으로** 넣는다. 키를 빼는 것은 끄기가 아니다: 폰은 저장된 마지막 값을 계속 쓴다(설정 검사기 `--previous`가 키가 빠지는 push를 거부한다). 0은 삭제만 멈춘다. 한 번 올라간 컷오프(`dbRetire.storedCutoffMs`)는 내려가지 않으므로, 그 앞 날짜의 녹음 파일은 계속 읽지 않는다.
-- **폰 시계.** v5.7부터 새 컷오프는 "가장 최근 녹음 시각(파일 이름의 시각, 없으면 수정 시각)의 날 − 일수"를 넘지 않는다. 폰 시계만 앞서 있던 날의 정리는 컷오프를 앞질러 올리지 않고, 녹음 시각을 하나도 모르면 올리지 않는다. 시계가 앞선 동안 실제로 녹음된 파일은 파일 시각도 앞서 있어 이 상한으로 막지 못한다. 이미 올라간 컷오프는 새 빌드로만 내릴 수 있다.
+- **폰 시계.** v5.7부터 새 컷오프는 "가장 최근 녹음 시각(파일 이름의 시각, 없으면 수정 시각)의 날 − 일수"를 넘지 않는다. 폰 시계만 앞서 있던 날의 정리는 컷오프를 앞질러 올리지 않고, 녹음 시각을 하나도 모르면 올리지 않는다. v7.1.1부터는 다섯 번째로 새 녹음의 시각에서 세므로, 시계가 앞선 동안 녹음된 파일이 넷까지는 컷오프를 올리지 못한다(다섯 개가 안 되는 폰은 가장 새 녹음). 이미 올라간 컷오프는 새 빌드로만 내릴 수 있다. 워치독이 `storedCutoffMs`가 오늘에서 29일 전보다 늦으면 이슈를 연다.
 - **사본에서 되살리기.** 먼저 `retireDays: 0`, `requestKeepDays: 14`를 넣고 폰이 받은 것을 `dbRetire.retireDays`·`keepDays`로 확인한 뒤, 위 "되돌리는 법"(강제 중지 → 사본을 원본 자리에 덮어쓰기 → 앱 열기)을 따른다. 사본은 7일 뒤 지워진다. 지금 빌드에는 되살리는 버튼이나 기능이 없다: 출시 빌드는 앱 개인 폴더에 손댈 수 없으므로 루팅이나 이 복사만 하는 별도 빌드가 필요하다. 되살려도 사본 뒤의 컷오프는 사본 시점 값으로 돌아간다.
 
 정기 점검: 달에 한 번 예약 작업 실행 기록 1건을 열어 통화 원문이 남지 않았는지 확인한다.
@@ -503,11 +505,11 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 ## 봉인 형식 2 (v5.2, DESIGN_V8 13)
 - 켜기: `ops/inbox-config.json`에 `"db": {"format": 2}`. 끄기: 명시적으로 `1`(다음 쓰기부터 형식 1). 통화 저장소만 해당.
   `db` 블록을 지우거나 설정 파일이 없어도 **끄기가 아니다**(저장된 형식 유지).
-- 하트비트 `dbFormat{want,limitMiB,heapMb,heapMaxMb,last,opened,plainBytes,proved,mismatches,errors,forced,proofMs,oneBytes,oneLeanBytes,oneAtMs}`(`proved`·`mismatches`·
+- 하트비트 `dbFormat{want,limitMiB,heapMb,heapMaxMb,last,opened,plainBytes,proved,mismatches,errors,forced,proofMs}`(`proved`·`mismatches`·
   `errors`·`forced`는 프로세스를 넘어 누적).
   `want:2`인데 `last:1`이면 이 빌드가 증명에 실패해 형식 1로 쓰는 중이다. `forced`는 형식 1이 상한(기본 16MiB)을 넘어 형식 2로 대신 쓴 횟수(DESIGN_V8 13-6 P6):
-  0보다 크면 선을 넘은 것이고 `format: 1`은 효과가 없다. `oneBytes`(형식 1이면 몇 바이트)와 `oneLeanBytes`(같은 순간의 형식 2 바이트)는 형식 2로
-  쓰는 동안 하루 한 번 함께 잰다. 절감 바이트 = `oneBytes − oneLeanBytes`. 스위치 전(형식 1로 쓰는 동안)에는 둘 다 null이다.
+  0보다 크면 선을 넘은 것이고 `format: 1`은 효과가 없다. 하루 한 번 재던 `oneBytes`·`oneLeanBytes`·`oneAtMs`는
+  v7.1.1에서 없앴다: 저장소 잠금을 쥔 채 저장소의 몇 배 메모리를 쓰고, 형식 2 유지가 정해져 볼 일이 없다.
 - **형식 2를 한 번이라도 켠 뒤로는 v5.2 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 형식 2 파일을 못 열어 DB가 막힌다).
 - `protected-databases-v1/<store>.lean-proved`(빌드 표시)와 `.lean-proof`(증명 중 표시, `빌드:시도 횟수`)는 내용 없는 작은 파일이다. v5.7부터 이 표시는 빌드 번호가 아니라
   고정값 `DbFormat.PROOF_TAG`(지금 `v5.8-line`)다. 새 빌드라고 다시 증명하지 않는다. `ProtectedDatabase.java`를 바꾸면
@@ -518,7 +520,7 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - 원격 설정 `db.limitMiB`: 16(기본), 24, 32. 쓰기 상한만 바꾸고 다음 쓰기부터 걸린다. 읽기는 값과 상관없이 32MiB까지다.
 - **올리기 전에 볼 것**: 하트비트 `dbFormat.heapMb`(이 프로세스에서 저장 직후 쓰던 자바 힙의 최댓값, 아직 안 치운 것 포함)와 `heapMaxMb`(앱이 쓸 수 있는 힙),
   device-test의 `t0_store_limit`(에뮬레이터에서 22MB 저장소의 쓰기·열기 시간과 힙). 폰 숫자 없이 32로 올리지 않는다.
-- **24는 실제 크기 17MiB(`dbFormat.plainBytes` 17,825,792)까지만 쓴다(7.2 전).** 그 위에서는 하루 한 번의 형식 1 세기와 메모리 부족 때 형식 1로 물러나는 길이 힙을 넘길 수 있다. 올린 뒤에는 `dbPercent`가 24MiB 기준이라 앱의 80% 경고와 워치독의 70·80%가 16.8·19.2MiB에서야 뜬다. 올리는 날부터 감시는 `plainBytes`로 한다(15MB 알림, 17,825,792 경보).
+- **24는 실제 크기 17MiB(`dbFormat.plainBytes` 17,825,792)까지만 쓴다(7.2 전).** 그 위에서는 메모리 부족 때 형식 1로 물러나는 길이 힙을 넘길 수 있다(하루 한 번의 형식 1 세기는 v7.1.1에서 없앴다). 올린 뒤에는 `dbPercent`가 24MiB 기준이라 앱의 80% 경고와 워치독의 70·80%가 16.8·19.2MiB에서야 뜬다. 올리는 날부터 감시는 `plainBytes`로 한다(워치독, 한도가 16보다 클 때 15,000,000부터 이슈, 17,825,792부터 안전선 넘음).
 - **내리기**: 명시적으로 `16`. 키를 빼면 폰은 저장된 값을 계속 쓴다(설정 검사기가 빠지는 push를 거부한다). 저장소가 이미 16MiB를 넘었으면 내려도 쓰기는 멈추지 않는다:
   저장소가 있는 단계(24 또는 32)까지는 계속 쓰고, 16MiB 아래로 줄어든 뒤부터 16이 걸린다. 설정을 못 읽는 프로세스도 같다.
 - **저장소가 한 번이라도 16MiB를 넘으면 v5.8 이전 코드로 되돌림 빌드를 만들지 않는다**(그 빌드는 파일을 못 연다).
@@ -538,11 +540,11 @@ update-smoke는 v3.8부터 새 APK를 release로 만들고(지금 배포본은 d
 - 원격 설정: `tasks.autoClose:"on"`과 `tasks.rules`(`r1`,`r1b`,`r2`,`r3`,`guard60`,`now` 중) **둘 다** 있어야 감춘다. **기한이 오늘이거나 앞인 일은 어느 규칙으로도 감추지 않는다(v6.8).** `tasks.quietDays` 14/21(v6.8부터 기본 14, r2), `tasks.pastDays` 3/7/14(기본 7, r3). 켜는 조건은 설계 v6.6~v7.0 6-3(v6.7의 `autoClose.plan`으로 사흘 밤 오류 0, 계산 5초 안, 통화 적용에 더 드는 시간 1초 안). `r1b`, `guard60`, `now`는 v6.8부터의 이름이고, **옛 빌드는 모르는 이름이 하나라도 있으면 목록 전체를 무시하므로 v6.8 설치를 확인한 뒤에 넣는다.** **v6.1 빌드(설계 v6.0 10절의 고침)가 폰에 깔리기 전에는 켜지 않는다.** 상대도 업체도 모르는 일은 감추지 않는다(다시 들릴 길이 없다).
 - 상태와 DB는 바꾸지 않는다. 밤에 새벽 정리 자료를 올리기 전 하루 한 번 감출 id를 계산해 설정(`autoCloseHidden`)에 두고, 모든 목록이 읽을 때 뺀다. 통화가 그 일을 말하면 결과를 적용한 직후 바로 다시 보인다. 새벽 정리 state에는 `quiet[]`로 따로 간다(tidy.md 버전 14).
 - **끄기**: `"count"`나 `"off"`로 바꾸면 다음 하트비트에 모두 보인다. 규칙 하나만 빼면 그 규칙에 걸린 것만 보인다. 옛 빌드로 되돌려도 모두 보인다.
-- 규칙(v6.8): `r1` 통화가 다 됐다고 했고 그 뒤 말이 없음. `r1b` "끝났는지 확인"이고 마지막 언급에서 3일(기한이 오늘 이후면 뺌). `r2` 기한 없이 14일. `r3` 기한과 마지막 언급 중 늦은 때에서 7일. `guard60` 돈·수량·안전·검사·계약 말이 든 일은 위 규칙에서 빠지고, 60일이면 감춘다. `now` 바로 도는 일로 표시됐고 만든 뒤 말이 없음.
+- 규칙(v6.8): `r1` 통화가 다 됐다고 했고 그 뒤 말이 없음. `r1b` "끝났는지 확인"이고 마지막 언급에서 3일(기한이 오늘 이후면 뺌). `r2` 기한 없이 14일. `r3` 기한과 마지막 언급 중 늦은 때에서 7일. `guard60` 돈·수량·안전·검사·계약 말이 든 일은 위 규칙에서 빠지고, 60일이면 감춘다. `now` 바로 도는 일로 표시됐고 만든 뒤 말이 없음(v7.1.1: 폰이 그 일을 안 날이 지난 뒤부터).
 - 겹친 `create`로 돌아온 일은 그 통화가 마지막 언급보다 새로우면 "끝났는지 확인"을 풀고 다시 연다(v6.8).
 - `guard60`이 켜져 있으면 기한이 8일 넘게 지난 일은 폰의 대신 보고에서 `important`를 받지 않고, 새벽 정리 state에 `demotePast:true`가 들어간다(v6.8).
-- 하트비트 `autoClose`에 mode, hidden{규칙별}(지금), back{upd,near,talk2,talk1}(다시 보이게 된 누계, talk1은 talk2 포함), at(마지막 계산), hideErr(`FAILED`: 5초를 넘었거나 실패, 전날 집합 그대로). v6.8: hide{규칙: hid 감춘 수, seen 감춘 뒤 같은 상대·업체의 통화가 있던 수, upd·near·talk2·talk1, stage(0 그대로, 1 날수를 늘림, 2 멈춤), sinceMs}, dupAfterHide(감춘 일과 같은 업체, 업체를 모르면 같은 상대에서 14일 안에 새로 생긴 일). 껐다 켠 규칙은 0부터 다시 센다.
-- 멈춤(v6.8, 폰이 밤마다 스스로 본다): 처음 감춘 때부터 14일은 세기만 한다. 그 뒤 규칙별로 hid가 50을 넘고 (upd+near) ÷ seen이 15%를 넘으면 r2는 21일, r3는 14일로 늘리고 0부터 다시 센다. 또 넘으면(또는 늘릴 날수가 없는 규칙이면) 그 규칙을 멈춘다(`stage` 2). 다시 켜려면 `tasks.rules`에서 한 번 뺐다가 넣는다. **`tasks.autoClose`를 `count`나 `off`로 바꿨다가 `on`으로 되돌려도 폰이 건 멈춤과 늘린 날수가 모두 풀리고 0부터 센다.** 끄기 전에 `hide`의 `stage`를 적어 두고, 2였던 규칙은 빼고 켠다. 규칙이 바뀐 일(예: `now`에서 `r2`로)은 새 규칙의 hid에 한 번 더 센다. 고장 경보이지 안전의 증거가 아니다. **감춘 수를 성과로 쓰지 않는다.**
+- 하트비트 `autoClose`에 mode, hidden{규칙별}(지금), back{upd,near,talk2,talk1}(다시 보이게 된 누계, talk1은 talk2 포함), at(마지막 계산), hideErr(`FAILED`: 5초를 넘었거나 실패, 전날 집합 그대로. v7.1.1부터 그날 정리 자료를 올릴 때마다 다시 해 보고, 하루 네 번까지). v6.8: hide{규칙: hid 감춘 수, seen 감춘 뒤 같은 상대·업체의 통화가 있던 수, upd·near·talk2·talk1, stage(0 그대로, 1 날수를 늘림, 2 멈춤), sinceMs}, dupAfterHide(감춘 일과 같은 업체, 업체를 모르면 같은 상대에서 14일 안에 새로 생긴 일). 껐다 켠 규칙은 0부터 다시 센다.
+- 멈춤(v6.8, 폰이 밤마다 스스로 본다): 처음 감춘 때부터 14일은 세기만 한다. 그 뒤 규칙별로 hid가 50을 넘고 (upd+near) ÷ seen이 15%를 넘으면 r2는 21일, r3는 14일로 늘리고 0부터 다시 센다(v7.1.1: 처음 14일도 새로 센다. 계산이 실패한 밤에는 늘리지 않고, 멈춤은 그대로 한다). 또 넘으면(또는 늘릴 날수가 없는 규칙이면) 그 규칙을 멈춘다(`stage` 2). 다시 켜려면 `tasks.rules`에서 한 번 뺐다가 넣는다. **`tasks.autoClose`를 `count`나 `off`로 바꿨다가 `on`으로 되돌려도 폰이 건 멈춤과 늘린 날수가 모두 풀리고 0부터 센다.** 끄기 전에 `hide`의 `stage`를 적어 두고, 2였던 규칙은 빼고 켠다. 규칙이 바뀐 일(예: `now`에서 `r2`로)은 새 규칙의 hid에 한 번 더 센다. 고장 경보이지 안전의 증거가 아니다. **감춘 수를 성과로 쓰지 않는다.**
 
 ## 끝난 것으로 보이는 일 접기 (v7.0.3, 설계 v7.0.3)
 - 상태가 `needs_confirmation`이고 기한이 오늘이거나 앞인 날짜가 아닌 일은 모든 목록과 개수, 홈, 업체·사람 화면, 통화 카드, 아침 알림, 폰의 대신 보고, 분석 요청에서 빠지고 체크할 일 맨 아래 "끝난 것으로 보이는 일 n개 보기"에만 있다. 끝났는지 묻지 않는다. 저장된 상태는 그대로다(`CallRecordStore.folded`, 읽을 때의 조건). 새벽 정리 state에는 지금처럼 실린다.

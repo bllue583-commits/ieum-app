@@ -1119,4 +1119,75 @@ class KakaoReportTest:ProtectedTextHostTestBase() {
         assertNotNull(ClientDraft.today(s.put(ClientDraft.SWITCH,ClientDraft.GUIDE),day));assertNull(ClientDraft.today(s.put(ClientDraft.SWITCH,ClientDraft.OFF),day))
         assertNull(ClientDraft.today(JSONObject().put(ReportFetch.REPORT_BODY,"{broken"),day))
     }
+
+    // ---- v7.1.1: a tidy that ended after the phone's own report ----
+    private fun at(h:Int,m:Int)=day.atTime(h,m).atZone(CallRecordStore.KST).toInstant().toEpochMilli()
+    private fun now(h:Int,m:Int) { val t=at(h,m);KakaoReport.clock={ t };ReportFetch.clock={ t } }
+    private fun inbox(body:JSONObject?)=Inbox { _,_ -> if(body==null) ReportFetch.Response(404,null,null) else ReportFetch.Response(200,body.toString(),"\"l\"") }
+        .also { i -> ReportFetch.sourceFactory={ i } }
+    /** 06:00: the phone's own report went, with [told] of [calls] calls analysed (and room for five lines). */
+    private fun phoneWent(told:Int,calls:Int=35) {
+        now(6,0)
+        SecureSettings(app).update { it.put(PipelineSettingsKeys.REPORT_DAY,day.toString()).put(PipelineSettingsKeys.REPORT_SOURCE,"phone")
+            ReportCoverage.note(it,day,CallRecordStore.DayCoverage(calls,told,calls-told,0,0),minOf(told,5),"phone",at(6,0),true) }
+    }
+    @Test fun aLateReportFillsHomeAndGoesOnceMoreWhenThePhoneFellShort() = runBlocking {
+        val sender=clientOn(ClientSender());phoneWent(1);now(6,48)
+        val none=inbox(null);assertFalse(ReportFetch.late(app));assertEquals(1,none.asked.size);assertTrue(sender.sent.isEmpty())
+        now(8,48);inbox(meeting());assertTrue(ReportFetch.late(app))
+        assertNotNull(ReportFetch.today(app,day));assertNotNull(ClientDraft.today(settings(),day))
+        val t=textsOf(sender.sent)
+        assertEquals(KakaoReport.LATE_LINE,(sender.sent.first() as KakaoReport.Message.Text).text)
+        assertEquals("the draft goes once, with the report",1,t.count { it.text.startsWith("1. ${said[0]}") })
+        assertEquals("routine",settings().getString(PipelineSettingsKeys.REPORT_SOURCE));assertEquals(2,beat().getInt("texts"))
+        val r=PhoneStatus.build(PhoneStatus.Input(1_000L,"v7.1.1",1104,0,null,5,6,"READY","","",12,v35=PhoneStatus.v35(settings()))).getJSONObject("report")
+        assertEquals(at(8,48),r.getLong("lateMs"))
+        // Never again that day: neither read nor sent.
+        val n=sender.tried.size;val again=inbox(meeting());assertFalse(ReportFetch.late(app));assertTrue(again.asked.isEmpty());assertEquals(n,sender.tried.size)
+    }
+    @Test fun aLateReportAfterAFullPhoneReportSendsTheDraftAlone() = runBlocking {
+        val sender=clientOn(ClientSender());phoneWent(24,24);now(7,48);inbox(meeting())
+        assertTrue(ReportFetch.late(app))
+        assertEquals("the guide and the draft",2,sender.sent.size);assertEquals("phone",settings().getString(PipelineSettingsKeys.REPORT_SOURCE))
+        assertEquals(2,beat().getInt("texts"))
+    }
+    @Test fun afterNineOrOnceTheMeetingBeganItStandsOnHomeOnly() = runBlocking {
+        val sender=clientOn(ClientSender());phoneWent(1);now(9,48);inbox(meeting())
+        assertTrue(ReportFetch.late(app));assertTrue(sender.tried.isEmpty())
+        assertNotNull(ClientDraft.today(settings(),day));assertEquals(ClientDraft.LATE,beat().getString("error"));assertEquals("phone",settings().getString(PipelineSettingsKeys.REPORT_SOURCE))
+        SecureSettings(app).update { it.remove(ReportFetch.REPORT_BODY);it.remove(ClientDraft.LAST) }
+        phoneWent(24,24);now(8,48);inbox(tagged(8).put("client",client(*said,at="08:30")))
+        assertTrue(ReportFetch.late(app));assertTrue(sender.tried.isEmpty());assertEquals(ClientDraft.LATE,beat().getString("error"))
+    }
+    @Test fun aLateReportThatDoesNotGoStillFillsHome() = runBlocking {
+        val sender=clientOn(ClientSender { "SEND_API_X" });phoneWent(1);now(8,48);inbox(tagged(8))
+        assertTrue(ReportFetch.late(app));assertTrue(sender.sent.isEmpty());assertEquals("only the first text was tried",2,sender.tried.size)
+        assertNotNull(ReportFetch.today(app,day));assertEquals("phone",settings().getString(PipelineSettingsKeys.REPORT_SOURCE))
+        assertEquals("SEND_API_X",settings().getString(PipelineSettingsKeys.KAKAO_LAST_ERROR))
+        // Nothing went, so the next look before 09:00 tries again; one that went is not made twice.
+        val up=clientOn(ClientSender());now(8,58);assertTrue(ReportFetch.late(app));assertEquals(KakaoReport.LATE_LINE,(up.sent.first() as KakaoReport.Message.Text).text)
+        assertEquals("routine",settings().getString(PipelineSettingsKeys.REPORT_SOURCE));assertFalse(ReportFetch.late(app))
+    }
+    @Test fun aLateReportThatDiesHalfWayIsNotMadeTwice() = runBlocking {
+        clientOn(ClientSender { throw kotlinx.coroutines.CancellationException("stopped") });phoneWent(1);now(7,48);inbox(meeting())
+        assertTrue(runCatching { ReportFetch.late(app) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        val sender=clientOn(ClientSender());now(8,3);assertFalse(ReportFetch.late(app));assertTrue(sender.tried.isEmpty());assertNotNull(ReportFetch.today(app,day))
+    }
+    @Test fun aLateReportAfterTheMeetingBeganGoesWithoutTheDraft() = runBlocking {
+        val sender=clientOn(ClientSender());phoneWent(1);now(8,48);inbox(tagged(8).put("client",client(*said,at="08:30")))
+        assertTrue(ReportFetch.late(app));assertEquals("routine",settings().getString(PipelineSettingsKeys.REPORT_SOURCE))
+        assertTrue(textsOf(sender.sent).none { it.text.startsWith("[발주처 회의") });assertEquals(ClientDraft.LATE,beat().getString("error"))
+    }
+    @Test fun whenALateReportIsLookedFor() {
+        val s=JSONObject().put(PipelineSettingsKeys.KAKAO_LINKED,true)
+        assertNull("the chain still runs",ReportFetch.lateDue(s,at(6,30)));assertEquals("nothing went all morning",day,ReportFetch.lateDue(s,at(9,0)))
+        s.put(PipelineSettingsKeys.REPORT_DAY,day.toString()).put(PipelineSettingsKeys.REPORT_SOURCE,"phone")
+        assertEquals(day,ReportFetch.lateDue(s,at(6,30)));assertNull(ReportFetch.lateDue(s,at(18,0)))
+        assertNull("the next day is its own",ReportFetch.lateDue(s,at(6,30)+86_400_000L))
+        assertNull(ReportFetch.lateDue(JSONObject(s.toString()).put(ReportFetch.REPORT_BODY,meeting().toString()),at(9,30)))
+        assertEquals("read, KakaoTalk still to come",day,ReportFetch.lateDue(JSONObject(s.toString()).put(ReportFetch.REPORT_BODY,meeting().toString()),at(6,30)))
+        assertNull(ReportFetch.lateDue(JSONObject(s.toString()).put(ReportFetch.REPORT_BODY,meeting().toString()).put(ReportFetch.LATE_DAY,day.toString()),at(6,30)))
+        assertNull(ReportFetch.lateDue(JSONObject(s.toString()).put(PipelineSettingsKeys.MORNING_KAKAO,false),at(6,30)))
+        assertNull(ReportFetch.lateDue(JSONObject(s.toString()).put(PipelineSettingsKeys.KAKAO_LINKED,false),at(6,30)))
+    }
 }
